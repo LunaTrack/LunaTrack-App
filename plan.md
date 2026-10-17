@@ -1,0 +1,205 @@
+# facial_v2_pc — pre-hardware app plan
+
+## Context
+
+The PCB hasn't arrived yet, so the PC app (Tauri 2 + Rust + SvelteKit/TS in this repository) has to be built and tested without the AG32 board or the C5. Before building, the PC↔C5 UDP control protocol gets redesigned:
+
+- C5 discovery broadcast
+- HANDSHAKE pairing and reconnect, using challenge-response
+- persistent session ids
+- per-connection keys with an authentication tag on every control packet
+- ping/pong liveness
+- no CRC
+
+After that comes the PC-side pipeline, running end to end against a simulated C5:
+
+- receive and validate v2 data records
+- track epochs and sequences
+- decode MED/Rice into three 224×224 grayscale images
+- drive capture
+- show it all in functional, unstyled Svelte views
+
+UI design will be discussed later.
+
+Decisions so far:
+
+- Protocol and decoder live in the Rust backend.
+- A Rust fake-C5 simulator is the test source.
+- Challenge-response is the key proof.
+- HANDSHAKE covers both pairing and reconnect.
+- Only one PC is active per C5.
+- Control packets are authenticated, not encrypted. Camera data stays plaintext and unauthenticated.
+
+Existing contracts (hdl repo, which remains the protocol authority):
+
+- `protocol/v2/DATA_RECORD.md` + `golden_vectors.json`: 18 B LE header plus a 1400 B payload, with CRC-32/ISO-HDLC. **This is unchanged.**
+- `protocol/v1/CONTROL_UDP.md`: v1 control. It stays frozen, and control v2 replaces it.
+- `docs/SHARED_IMAGE_CODEC.md` + `logic/sim/verilator/codec_reference.hpp`. The constants are NEAR=3, K=1 and FRAME_SIZE=224:
+    - MED predictor, quantizer `q = sign(r)·floor((|r|+3)/7)`, zigzag mapping
+    - Rice K=1 with a 16-bit escape at quotient ≥ 9
+    - frame delimiter `0x0000,0x0001`
+    - halfwords are rebuilt from `[lo,hi]` and read from bit 15 down; streams run continuously across records
+- Control types (`src/include/transport/transport_types.hpp`): STATUS 02, CONFIGURE 03, START 04, STOP 05, RESTART 06, ACK 80, NACK 81, EPOCH_STARTED 82.
+
+The old v1 PC crate (`git show 26948e6^:pc/crates/facial-protocol/src/lib.rs` in hdl) has CRC-32 and a continuity tracker worth porting.
+
+## On CRC and security
+
+- **Control v2: drop the CRC.** A UDP datagram is protected by the 802.11 FCS (CRC-32) on each Wi-Fi hop and by the UDP checksum end to end. lwIP generates and checks the UDP checksum by default, and the C5 must leave that enabled. Every control packet after DISCOVERY/PROBE also carries an HMAC tag, which is a stronger check than a CRC. The C5↔AG32 UART hop is a separate link and keeps its own CRC-16.
+- **Data record: keep the CRC-32.** It's generated on the AG32, so it is the only check covering the SPI hop into the C5, which the UDP checksum doesn't see. It's also part of the frozen v2 data contract that the HDL repo already implements.
+- **Session id is an identifier, not a secret.** It can travel in the clear. The secrets are the device key, the session key and the per-connection key, and none of them ever goes on the air.
+- **Control integrity.** After the handshake, every packet in both directions carries a truncated HMAC tag under a fresh per-connection key. A sliding replay window over the transaction id blocks replays. Commands aren't secret, so they aren't encrypted. The cost on the C5 is one hardware SHA-256 over less than 128 B per packet, at a few packets per second.
+- **Camera data** stays plaintext and unauthenticated, as in v2. The PC accepts records only from the paired C5's IP. CRC-32 catches corruption but not forgery. Encryption is deferred because it sits in the C5's forwarding hot path.
+
+## Control protocol v2 (summary; full spec in hdl `protocol/v2/CONTROL_UDP.md`)
+
+- **Datagram** = 12 B header (magic `0xC543`, version 2, type, flags, attempt, u32 txid, u16 body length) ‖ body ‖ 16 B auth trailer.
+    - DISCOVERY and PROBE have no trailer.
+    - Flags: bit0 RESPONSE, bit1 NACK, bit2 MODE (HANDSHAKE requests only).
+- **Types:**
+    - `0x20 DISCOVERY` (C5→PC): device_id, c5_nonce, name.
+    - `0x23 PROBE` (PC→C5): asks for a unicast DISCOVERY.
+    - `0x21 HANDSHAKE` request (PC→C5, key or session mode): device_id, c5_nonce, pc_nonce, session_id, data_port, pc_name.
+    - `0x21 HANDSHAKE` response (C5→PC): accepted, reason code, session_id, conn_id, reason text.
+    - `0x22 PING` / PONG.
+    - STATUS 02, CONFIGURE 03 (body TBD), START 04, STOP 05, RESTART 06.
+    - ACK 80, NACK 81, EPOCH_STARTED 82.
+    - Types 02–06 and 80–82 keep their UART values. HELLO is dropped.
+- **Keys:**
+    - `session_key = HMAC-SHA256(key, "FV2SK" ‖ device_id ‖ session_id)`.
+    - `conn_key = HMAC-SHA256(session_key, "FV2CK" ‖ c5_nonce ‖ pc_nonce)`.
+    - The PC stores `session_id` + `session_key`, never the key.
+- **Trailers:**
+    - HANDSHAKE request: `HMAC(credential, "FV2HS" ‖ header ‖ body)[:16]`, where the credential is the key in key mode or `session_key` in session mode.
+    - Everything else: `HMAC(conn_key, "FV2MS" ‖ header ‖ body)[:16]`.
+    - A rejected HANDSHAKE has a zero trailer. It is unauthenticated, so the PC treats it as advisory and never deletes a stored session because of one.
+- **Replay:**
+    - txid starts at 1 per connection and is strictly increasing.
+    - The C5 keeps a 64-wide sliding window: a retransmit of a seen txid replays the cached response (10 s), and anything older than the window is dropped.
+    - The C5 accepts a nonce only if it is one of its last 3, and only once.
+- **Flow:**
+    - The C5 broadcasts DISCOVERY every 1 s to PC port 47530 while it has no active PC, and answers PROBE on its control port 47531 at any time.
+    - A valid handshake always takes over from the previous PC (latest wins).
+    - The PC pings every 1 s and marks the C5 offline after 3 missed PONGs. It reconnects via PROBE, then a session handshake.
+    - The C5 ends the connection after 5 s without a valid packet, or on takeover. It then issues STOP_CAPTURE and resumes broadcasting.
+    - Data goes to `pc_ip:data_port`.
+- **Key requirement:** the key-mode proof allows offline guessing by anyone who sniffs it, so C5 keys must be high-entropy, device-generated secrets (≥ 128 bits).
+
+## Repository layout (target)
+
+```
+facial_v2_pc/
+  Cargo.toml          # [workspace]: src-tauri, crates/*
+  spec/               # vendored hdl protocol docs + golden vectors (v2 data, v2 control) + PROVENANCE.md (hdl commit)
+  crates/
+    protocol/         # pure: v2 data record, v2 control codec, CRC-32, key derivation + tags, replay window, continuity tracker
+    codec/            # pure: streaming decoder + reference encoder
+    sim/              # fake C5: lib + `sim` bin (discovery, probe, handshake/session store, ping, capture, data, faults)
+  src-tauri/          # app: discovery, device registry, control client, receiver, session, settings, IPC
+  src/lib/            # TS: typed API, runes state, canvas rendering, functional views
+```
+
+## Milestones
+
+Each milestone gets its own `feature/` branch, merged with `--no-ff`. M1 is on hdl.
+
+**M0: PC repo baseline (on `main`)**
+
+- Add a root Cargo workspace (`members = ["src-tauri"]`, later `crates/*`) and move `Cargo.lock` to the root.
+- Add `/target/` to the root `.gitignore`. `src-tauri/.gitignore` already covers `src-tauri/target/` and `gen/schemas`.
+- Make the initial commit: scaffold, `AGENTS.md` and this plan.
+
+**M1: Control v2 spec (hdl `feature/control-udp-v2`)**
+
+- Write `protocol/v2/CONTROL_UDP.md` as summarized above.
+- Add `protocol/v2/control_golden_vectors.json` with fixed key/nonces covering:
+    - derived keys
+    - DISCOVERY and PROBE
+    - key-mode HANDSHAKE request, accept and reject
+    - session-mode HANDSHAKE and accept
+    - PING/PONG
+    - START/EPOCH_STARTED
+    - CONFIGURE/NACK
+- Extend `tests/proto/test_transport_protocol.js`. It independently rebuilds every vector from its fields, checks the tags, and rejects tampered or replayed packets.
+- Update `protocol/README.md` so control is v2 and v1 is frozen. Note the C5 migration as pending.
+
+**M2: `protocol` crate**
+
+- Data record parse/build with typed errors.
+- Control v2 encode/decode, one Rust type per message direction.
+- `hmac`/`sha2` key derivation, handshake proof and message tags.
+- Replay window.
+- `StreamContinuity`, covering gaps, duplicates, reorders and wrap.
+- Tests: all golden vectors, CRC check value `0xCBF43926`, and negative cases (bad tag, wrong key, replayed txid, stale nonce).
+
+**M3: `codec` crate**
+
+- A `StreamDecoder` per camera. It keeps state across records, resets on a new epoch, and reports malformed streams.
+- A `StreamEncoder` ported from `codec_reference.hpp`.
+- Tests:
+    - round-trip with |err| ≤ NEAR
+    - chunk-boundary splits at every offset
+    - multi-frame streams
+    - optionally, a fixture from the hdl C++ reference model
+
+**M4: `sim` crate (fake C5)**
+
+- Does the DISCOVERY broadcast and answers PROBE. Holds a key and a session store (JSON file under the OS temp or a given dir).
+- Handles handshake accept/reject and takeover, connection keys and tag checks, the replay window, and the response cache.
+- Handles PING/PONG, STATUS/START/STOP/RESTART/CONFIGURE (NACK), and STOP on connection end.
+- Streams synthetic frames for 3 cameras at a configurable fps to the PC's `data_port`.
+- Fault injection: drop, dup, reorder, CRC corruption, payload bit-flip, dropped control replies, ping silence (going offline), forged/replayed control packets.
+- Runs as a CLI: `cargo run -p sim -- --key <key> --fps 30`.
+
+**M5: App backend (`src-tauri`)**
+
+- **Discovery listener, PROBE sender and device registry:** known devices with `session_id` + `session_key`, persisted in the app config dir.
+- **Control client:** connection key, tags, txid counter, retransmit, one state-changing request outstanding.
+- **Ping monitor:** Online/Offline, auto-reconnect.
+- **Receiver:** accepts only the paired C5's IP; validate, continuity, decode. On a fault it sends RESTART and drops data until EPOCH_STARTED.
+- **Session state machine:** Discovered → Pairing → Connected → Running(epoch) → Recovering → Offline.
+- **Stats.**
+- **IPC:**
+    - commands: `list_devices`, `pair(device, key)`, `forget`, `connect`, `start`, `stop`, `restart`, `status`, settings
+    - device/session/stats events, throttled to about 10 Hz
+    - frames as raw bytes over a `tauri::ipc::Channel`, latest frame wins
+- **Dev-only "embedded simulator" command**, so `pnpm tauri dev` works with no external process.
+
+**M6: Functional frontend (unstyled)**
+
+- `src/lib/api` holds typed wrappers that mirror the serde types.
+- `src/lib/state/*.svelte.ts` uses runes.
+- Views:
+    - a device list with a pair dialog (key prompt) and forget
+    - online indicator
+    - start/stop/restart
+    - three `CameraView` canvases
+    - stats and log
+
+**M7: End-to-end verification**
+
+- An integration test that runs the sim plus the backend core on loopback:
+    - discovery, then a key handshake, then a session handshake after a restart (persisted)
+    - a wrong key is rejected
+    - forged and replayed control packets are ignored
+    - a second PC takes over
+    - frames decode within NEAR
+    - an injected drop leads to RESTART and a new epoch
+    - ping silence shows the device Offline, then it reconnects
+- Manual run with `pnpm tauri dev` against the embedded or external sim.
+
+## Verification commands
+
+- `cargo test --workspace`, `cargo clippy --workspace -- -D warnings`, `cargo fmt --check`
+- `pnpm check`
+- `npm run test:protocol` in hdl, for the vectors
+- `cargo run -p sim -- …` + `pnpm tauri dev`
+
+## Open / deferred
+
+- The CONFIGURE_CAPTURE body is deferred; the sim NACKs it.
+- STATUS payload layout: until the C5 defines it, the PC shows the raw hex.
+- Camera data encryption and authentication: deferred until a C5 throughput budget exists.
+- Unpairing on the C5 (revoking a stored session): deferred. Forget is PC-local for now.
+- The C5 firmware still has to implement control v2. That work goes in the C5 repo.
+- Frame-rate target, recording/export and UI design are all deferred.
