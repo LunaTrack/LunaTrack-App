@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["src-tauri", "crates/protocol", "crates/codec"]
+members = ["src-tauri", "crates/protocol", "crates/codec", "crates/sim"]
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
 [profile.release]
