@@ -1,0 +1,690 @@
+# `client` crate and Tauri backend: code review notes (M5)
+
+A reviewer's guide to [`crates/client`](../crates/client), the PC networking core, and to the Tauri layer in [`src-tauri`](../src-tauri). It is checked against the source and the tests. The control and data protocols are in [`spec/v2/CONTROL_UDP.md`](../spec/v2/CONTROL_UDP.md) and [`spec/v2/DATA_RECORD.md`](../spec/v2/DATA_RECORD.md). The sibling notes are [`codec-crate.md`](codec-crate.md), [`protocol-crate.md`](protocol-crate.md) and [`sim-crate.md`](sim-crate.md).
+
+Terminology follows the repository: the **client** is the PC, the **server** is the C5. Section 10 is the contract the Svelte frontend (M6) is built against.
+
+## 1. Purpose and scope
+
+The M5 milestone delivers two things.
+
+- **`client`** is a library with no UI dependency. It finds C5 devices, pairs with them, keeps an authenticated control session, and decodes the three camera streams into 224 x 224 grayscale frames.
+- **`src-tauri`** wraps `client::Client` for a Tauri 2 window. It exposes commands, forwards every `ClientEvent` as a Tauri event, and sends frames as raw binary over a channel.
+
+The frontend is not wired to these commands yet. The GUI has not been driven end to end, which is M6 and M7 work.
+
+```text
+ Svelte UI (M6)
+   |  invoke("<command>", args)          ^  listen("client-event")  { type, data }
+   |  Channel<ArrayBuffer> (frames)      |
+   v                                     |
+ Tauri layer  src-tauri/src
+   commands.rs  --> state.rs AppState --> client::Client   (Arc, behind Mutex<Option>)
+   frames.rs    FrameHub thread  <-- frame channel <-- client's forwarder
+   lib.rs       forward_events task: Client::subscribe() --> app.emit("client-event")
+   |
+ client::Client  crates/client/src/session.rs
+   |- Discovery      UDP 47530 (PC discovery port), DISCOVERY in, PROBE out
+   |- ControlClient  UDP ephemeral, C5 control port 47531, handshake + requests
+   |- DataReceiver   UDP ephemeral (announced as data_port), records in
+   |- Registry       devices.json in the state directory
+   v
+ C5 (server)  or  sim::Simulator (embedded-sim feature, dev only)
+```
+
+## 2. `client` module map
+
+| File | Contents |
+| --- | --- |
+| [`lib.rs`](../crates/client/src/lib.rs) | Crate docs and the public re-exports. Modules `receiver`, `supervisor` and `util` are private. |
+| [`config.rs`](../crates/client/src/config.rs) | `ClientConfig`, `Timing`, `DEFAULT_DISCOVERY_PORT`, `DEFAULT_CONTROL_PORT`. |
+| [`error.rs`](../crates/client/src/error.rs) | `ClientError`. It serializes to its `Display` text. `reason_name` maps a reason code to its spec name. |
+| [`events.rs`](../crates/client/src/events.rs) | UI-facing types: `ClientEvent`, `DeviceView`, `SessionState`, `SessionView`, `StatsView`, `StreamStatsView`, `ControlStatsView`, `LogLine`, `LogLevel`, `CaptureView`, `FrameUpdate`. |
+| [`registry.rs`](../crates/client/src/registry.rs) | `Registry` (the `devices.json` file), `KnownDevice`, `format_device_id`, `parse_device_id`. |
+| [`discovery.rs`](../crates/client/src/discovery.rs) | `Discovery`: the discovery socket, the table of heard devices, probes and fresh nonces. |
+| [`control.rs`](../crates/client/src/control.rs) | `ControlClient`: the control socket, handshakes, session requests, pending-txid routing. `Connection`, `Credential`, `HandshakeParams`, `Established`, `RequestResult`. |
+| [`receiver.rs`](../crates/client/src/receiver.rs) | `DataReceiver`: the data socket, the receiver thread, three decode workers and the frame forwarder. |
+| [`session.rs`](../crates/client/src/session.rs) | `Client` (the public entry point) and `Inner`: the session state machine, connect, pair, capture operations, views. |
+| [`supervisor.rs`](../crates/client/src/supervisor.rs) | Background tasks: device list, auto-connect, restart handling, stats and the per-connection ping loop. |
+| [`util.rs`](../crates/client/src/util.rs) | Hex helpers, `unix_ms`, `random_bytes`, `truncate_utf8`, `lock` (ignores poisoning), `ShutdownTrigger` and `Shutdown`. |
+
+Public re-exports (`lib.rs`) are: `Client`, `ClientConfig`, `Timing`, the two default ports, `ClientError`, `reason_name`, every event and view type, `KnownDevice`, `Registry`, `format_device_id` and `parse_device_id`. The UI uses only `Client` and the event and view types.
+
+## 3. Configuration
+
+### 3.1 `ClientConfig`
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `discovery_bind` | `0.0.0.0:47530` | Where `DISCOVERY` is received and `PROBE` is sent from. |
+| `probe_target` | `255.255.255.255:47531` | Destination of broadcast `PROBE`s. |
+| `control_bind` | `0.0.0.0:0` | Local control socket. Port 0 picks a free port. |
+| `data_bind` | `0.0.0.0:0` | Local data socket. The bound port is announced to the C5 as `data_port`. |
+| `pc_name` | `COMPUTERNAME`, else `HOSTNAME`, else `facial-pc` | Name sent in the handshake, truncated to 32 bytes. |
+| `ping_interval_ms` | `1000` | Interval between `PING`s. |
+| `offline_after_missed_pings` | `3` | Missed `PONG`s in a row before the device counts as offline. |
+| `pipeline` | `PipelineConfig::default()` | Sequencer and loss-policy tunables. See [codec notes, section 6](codec-crate.md#6-stream-loss-monitor) and [protocol notes, section 7](protocol-crate.md#7-sequencer). |
+| `frame_rate_limit_hz` | `30.0` | Per-stream maximum rate of frames handed to the UI. Zero or non-finite disables the limit. |
+| `state_dir` | `.` | Directory of `devices.json`. The Tauri layer overrides it (section 11). |
+| `timing` | `Timing::default()` | Timers and limits (3.2). |
+
+Ports are the only addresses that come from configuration. The spec ports are the defaults. The data port is ephemeral and never configured.
+
+### 3.2 `Timing`
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `retransmit_ms` | `[100, 200, 400, 800, 1600]` | Wait after each transmission of a handshake or request. The length is the number of transmissions. The total wait is 3.1 s. |
+| `reconnect_interval_ms` | `2000` | Pause between automatic connection attempts, and between probes while idle or offline. |
+| `nonce_max_age_ms` | `2000` | Oldest `DISCOVERY` whose nonce a handshake may use. A C5 keeps its last three nonces, about 3 s at 1 Hz, so older ones are refreshed first. |
+| `discovery_expiry_ms` | `5000` | A device unseen for this long leaves the table. |
+| `discovery_wait_ms` | `3000` | How long a handshake waits for a usable `DISCOVERY`. |
+| `stats_interval_ms` | `100` | Interval of `Stats` events. The loop clamps it to at least 10 ms. |
+
+### 3.3 What is configurable
+
+Only Rust code can change `ClientConfig`. The Tauri layer uses `ClientConfig::default()` and sets only `state_dir`, so the UI cannot change ports or timers, and there is no environment override. The test helper in `crates/client/tests/common/mod.rs` shortens the timers and binds to loopback.
+
+## 4. Threading model
+
+### 4.1 Tokio tasks
+
+| Task | Spawned by | Owns and does |
+| --- | --- | --- |
+| Discovery receive loop | `Discovery::start` | Receives `DISCOVERY` on the discovery socket, updates the table, prunes entries every 500 ms. |
+| Control read loop | `ControlClient::start` | Receives every datagram on the control socket and routes it (4.3). |
+| `devices_loop` | `supervisor::spawn_all` | On each discovery change, updates the idle state and publishes `Devices`. |
+| `auto_connect_loop` | `supervisor::spawn_all` | Runs on each `DISCOVERY` and on each reconnect tick. Probes known devices while idle or offline and starts automatic connections (7.3). |
+| `notice_loop` | `supervisor::spawn_all` | Handles restart notices from the receiver one at a time (7.4). |
+| `stats_loop` | `supervisor::spawn_all` | Computes per-second rates and emits `Stats` when the values change. |
+| `ping_loop` | `Inner::finish_connect`, one per connection | Sends `PING`s, reconciles the capture state, declares the device offline (6.4). Aborted by `teardown`. |
+| Event forwarder (Tauri) | `lib.rs::forward_events` | Reads `Client::subscribe()` and calls `app.emit("client-event", ...)`. Lives in `src-tauri`. |
+
+The discovery and control read loops are started in `Client::start`. The four supervisor tasks are started in `supervisor::spawn_all`. All six handles are kept in `Inner::tasks`. `Client::shutdown` aborts them and waits for them.
+
+### 4.2 OS threads (data plane)
+
+| Thread | Owns | Loop |
+| --- | --- | --- |
+| `client-receiver` | The data socket and `ReceiveFront` (the reorder front). | Drains the socket in bursts of at most 512 datagrams, handles `Command`s first, ticks every 5 ms (`front.poll` and worker ticks), handles worker restart reports, sleeps 1 ms when the socket is empty. |
+| `client-decode-0`, `-1`, `-2` | One `StreamPipeline` each (decoder and loss monitor for one camera). | Receives `WorkerMsg` (`Start`, `Stop`, `Event`, `Tick`, `Shutdown`). Writes frames into the shared frame slots. |
+| `client-frames` | The frame slots and the bounded channel to the UI. | Forwards the newest frame per stream, paced (4.4). |
+| `frame-forwarder` (Tauri) | The client's frame receiver. | Packs each frame and sends it to the current subscriber (section 10.4). Lives in `src-tauri/src/frames.rs`. |
+
+### 4.3 Channels
+
+| Channel | Type | Between |
+| --- | --- | --- |
+| Event bus | `tokio::sync::broadcast`, capacity 256 | `Inner` and every subscriber. |
+| Notices | `tokio` unbounded `mpsc` | `ReceiverThread` and `notice_loop`. |
+| Receiver commands | `std::sync::mpsc` | `DataReceiver` handle and `client-receiver`. Carries `SetPeer`, `StartEpoch`, `Stop`, `Shutdown`. |
+| Worker messages | `std::sync::mpsc`, one per worker | `client-receiver` and each worker. |
+| Restart reports | `std::sync::mpsc` | Workers and `client-receiver`. Each report carries the run's generation. |
+| Frame slots | `Mutex` plus `Condvar`, one slot per stream | Workers (offer) and `client-frames` (take). |
+| Frame channel | `std::sync::mpsc::sync_channel`, depth 4 | `client-frames` and the Tauri `frame-forwarder`. |
+| Control routing | `oneshot` per request; `mpsc` for handshake replies | Read loop and the requesting task. |
+| Shutdown | `tokio::sync::watch` | Every task and loop. |
+| Discovery signals | `watch` counters `heard` and `changes` | Discovery and the supervisor tasks. |
+
+The control and session state use `std::sync::Mutex` values that are never held across an `await`. Operations that span awaits use `tokio::sync::Mutex`: the `op_lock` for connection changes and the state lock for capture changes.
+
+### 4.4 Latest-frame, rate limit and back-pressure
+
+- **Decoding never waits for the UI.** A worker calls `FrameSlots::offer`, which replaces the undelivered frame of its stream. The replaced frame increments `frames_superseded`.
+- **Pacing.** `client-frames` sends a stream's frame only if at least `1 / frame_rate_limit_hz` has passed since that stream's last send (33 ms at the default 30 Hz). It waits up to 2 ms when nothing is due, or until woken.
+- **Full channel.** If `try_send` finds the channel full, the frame goes back into its slot, unless a newer frame already took the slot. In that case it counts as superseded.
+- **No receiver.** If the channel is disconnected, the frame is dropped and not counted as forwarded. Decoding goes on.
+- **Tauri side.** `frame-forwarder` drains the channel as fast as it can. If no subscriber is set it drops frames without copying them. The client's `frames_forwarded` counter has already counted them by then, so it counts frames handed to the Tauri layer, not frames the webview received.
+- **Events.** The broadcast has capacity 256. A slow subscriber gets `Lagged`, which the Tauri layer logs as a warning. Events are not replayed.
+- **Change suppression.** `Devices` and `Session` are sent only when the value differs from the last one sent. `Stats` is sent only when it differs. The rate of `Stats` is at most 10 Hz.
+
+### 4.5 Windows socket notes
+
+- The receiver polls non-blocking sockets. It does not use `SO_RCVTIMEO`. The comment in `receiver.rs` says a datagram can be lost when a receive timeout expires on Windows.
+- Windows reports an ICMP "port unreachable" from an earlier send as `ConnectionReset` on the next receive. The discovery, control and data receive loops all ignore that error.
+- The data socket asks for a 4 MiB receive buffer (`SO_RCVBUF`). Three cameras burst at once. The OS may clamp the value, which is only logged as a warning.
+- The discovery socket sets `SO_REUSEADDR` and `SO_BROADCAST`. See section 14 for what that means for a second instance.
+
+## 5. Discovery and device registry
+
+### 5.1 Discovery table
+
+`Discovery` keeps one `DiscoveredDevice` per device id:
+
+| Field | Meaning |
+| --- | --- |
+| `device_id`, `name` | From the `DISCOVERY`. |
+| `addr` | Source of the `DISCOVERY`, which is the C5 control endpoint. |
+| `active` | The C5 currently serves a PC. |
+| `last_seen` | Arrival time of the latest `DISCOVERY`. |
+| `nonce` | Nonce of the latest `DISCOVERY`. |
+| `nonce_spent` | Set after a handshake uses the nonce. Cleared by the next `DISCOVERY`. |
+
+- **Updates.** Each valid `DISCOVERY` replaces the entry. The `heard` counter moves on every `DISCOVERY`. The `changes` counter moves when a device appears or disappears, or when its name, address or `active` flag changes.
+- **Expiry.** Every 500 ms the table drops entries with `last_seen` older than `discovery_expiry_ms`.
+- **Forget.** `Discovery::forget` removes an entry. `go_offline` calls it, because the old `active` flag says nothing about who holds the device after a loss.
+- **Probes.** `probe()` broadcasts a `PROBE` with a zero filter to the probe target. `probe_at(target, filter)` sends one to a given address.
+- **`fresh_offer`.** It returns the entry if its nonce is unspent and no older than `nonce_max_age_ms`. Otherwise it probes the device's known address, the registry's `last_addr` (the hints), and the probe target. It repeats this every 300 ms until a new `DISCOVERY` arrives or `discovery_wait_ms` (3 s) passes, which returns `DeviceNotFound`.
+
+### 5.2 `DeviceView` merge
+
+`Inner::device_views` (in `session.rs`) builds the list the UI sees, keyed by device id:
+
+1. Each registry entry becomes a view with `paired = true`, `discovered = false`, `addr` from `last_addr`, and `lastSeenUnixMs` from the registry.
+2. Each discovered device overlays its entry, or creates one with `paired = false` and `autoConnect = false`. Its `name`, `addr`, `active` and `discovered` replace the registry values. `lastSeenUnixMs` is the wall-clock time of the last `DISCOVERY`.
+3. The device id of the session, when the state is `Connected` or `Recovering`, sets `connected = true` and `active = true`. `needsPairing` comes from the session's set.
+
+`Offline` is not `connected`. A recovering device still counts as connected.
+
+### 5.3 Registry file
+
+`devices.json` in the state directory, written by `Registry` in `registry.rs`:
+
+```json
+{
+  "version": 1,
+  "devices": [
+    {
+      "device_id": "53494dc500000001",
+      "name": "facial-sim",
+      "session_id": "16 hex digits",
+      "session_key": "64 hex digits",
+      "last_addr": "127.0.0.1:47531",
+      "last_seen_unix_ms": 1760000000000,
+      "auto_connect": true
+    }
+  ]
+}
+```
+
+- The file uses snake_case names. The events use camelCase. Nothing in the registry has a serde rename.
+- `auto_connect` defaults to `true` when missing. Malformed hex, a bad address or a missing field makes the whole file an error.
+- A repeated `device_id` keeps its last entry.
+- **Atomic write.** `save` writes `devices.json.tmp` and renames it over the target. If either step fails, the temporary file is removed. Every mutator (`upsert`, `remove`, `set_auto_connect`) changes memory first. A failed save leaves the change in memory for the rest of the run, and the error is logged.
+- **Damaged file.** `open` returns `ClientError::Registry` and does not touch the file, so the stored sessions are not silently destroyed.
+- **Plaintext session key.** The `session_key` is stored in plaintext, as the registry's module doc states. Anyone who can read the file can resume the session. Section 14 lists this as open.
+- **Device key never stored.** `pair` validates the key length (16 to 64 bytes), uses it for the handshake, and drops it. Only the derived session key is written. `pairing.rs` checks that the file does not contain the key.
+
+### 5.4 `auto_connect`, `needs_pairing` and `suppressed`
+
+- `auto_connect` is a registry flag per device. Only registry devices with the flag set are candidates for automatic connection. `set_auto_connect` changes it and saves. A new pairing takes the flag from the existing entry, or `true`.
+- `needs_pairing` is a session set (not persisted). A session handshake that fails with `BAD_PROOF` or `UNKNOWN_SESSION` adds the device. Such a rejection is unauthenticated, so the code keeps the stored session and only flags the device. The set is cleared on a successful connection or on `forget`. While the flag is set, automatic connection skips the device. The user must pair again with the key.
+- `suppressed` is also a session set (not persisted). `disconnect` adds the device, so there is no automatic reconnect. `connect` removes it.
+
+## 6. Control client
+
+### 6.1 Handshake (`ControlClient::handshake`, `session::Inner::handshake`)
+
+`control.rs` sends one handshake and waits for an answer:
+
+- The client makes a random `pc_nonce` once per handshake. Every retransmission reuses it, with txid `1` (`HANDSHAKE_TXID`). The attempt number in the header counts from 1.
+- **Key mode** (pairing): the secret is the device key, the session id is the default (zero), and the packet is authenticated with the key.
+- **Session mode** (reconnect): the secret is the stored session key, and the session id is the stored one.
+- Replies are accepted only from the source address of the handshake's server. The txid must be `1`.
+- A rejection (`accepted = false`) is returned as `ClientError::Rejected`. It carries no tag, so the caller treats it as advisory.
+- An accept needs `conn_id != 0`. In key mode the C5 must issue a non-zero session id, and the session key is derived from the device key, the device id and that session id. In session mode the C5 must echo the stored session id, and the stored key is reused.
+- The connection key is derived from the session key, the C5 nonce and the PC nonce. The accept is trusted only if `verify_message` passes under that key. Anything else is ignored, and the wait continues.
+- On success the connection is installed. Installing a connection fails every pending request of the old one.
+- **Nonce freshness.** `Inner::handshake` takes a fresh offer with `fresh_offer` (5.1) before each attempt, and marks the nonce as spent after every attempt, whatever the answer. A `STALE_NONCE` rejection causes a retry with a new nonce. There are at most `HANDSHAKE_TRIES = 3` attempts. Other rejections are returned at once.
+- Handshakes are serialized by `handshake_lock`.
+
+### 6.2 Session requests (`ControlClient::request`, `transact`)
+
+- A `Connection` holds the C5 endpoint, `conn_id`, the connection key and an atomic txid counter. Txids start at 2 and increase strictly.
+- `transact` registers a pending entry for the txid, with the expected response type. It sends the request on the schedule, reusing the txid and the attempt count. Each request is authenticated with the connection key.
+- The read loop (`Shared::dispatch`) checks, in order: the datagram decodes; the source is the connection's server; `conn_id` matches; `verify_message` passes under the connection key; a pending entry exists for the txid with the expected type. Only the first authentic answer resolves the request. Later copies find no waiter and are ignored. `PONG` answers `PING`.
+- If no answer arrives, the pending entry is removed and the result is `Timeout`. The total wait is the sum of the schedule (3.1 s by default).
+- `transact` first checks that the connection is still the installed one. If it is not, the result is `Disconnected`, which keeps txids from being reused on an old connection.
+- **Serialization.** `Configure`, `Start`, `Stop` and `Restart` take the state lock for the whole exchange, so only one state change is outstanding. The C5's `BUSY` cannot come from concurrent calls on one client. Callers that check state before acting use `lock_state` and `request_locked`. `Ping` and `Status` do not take the lock.
+- `RequestResult` maps to `ClientError` in `session.rs::request_error`: `Nack` becomes `ClientError::Nack` (with its reason and text), `Timeout` becomes `Timeout`, `Disconnected` becomes `Disconnected`, and anything unexpected becomes `Protocol`.
+
+### 6.3 Ping and liveness (`supervisor::ping_loop`)
+
+- One loop per connection. Every `ping_interval_ms` it sends one `PING`. It is not retransmitted. It waits up to one interval for the `PONG`.
+- A `PONG` resets the miss counter, records the round-trip time, and updates the capture state the UI shows (`on_pong`).
+- A timeout adds one to the miss counter. At `offline_after_missed_pings` (3 by default) the loop calls `go_offline`.
+- Any other result ends the loop. This covers a closed or replaced connection.
+
+### 6.4 `PONG` reconciliation
+
+`on_pong` compares the device's capture state with what the client follows. It returns a `PongCheck`, which is acted on only when it persists:
+
+| Check | Condition | Action |
+| --- | --- | --- |
+| `NoEpoch` | The device is `Running` or `Starting`, and the client has no epoch. | `reconcile_restart`: under the state lock, if the state is still `Connected` with no epoch, send `RESTART`. On `EPOCH_STARTED`, record it and start the receiver on it. A running epoch is never adopted, because the decoders need sequence 0 and a frame start. |
+| `DeviceStopped` | The device is `Stopped`, and the client follows an epoch. | `reconcile_stopped`: under the state lock, stop the receiver and set `Connected { capture: stopped, epoch: null }`. No message is sent to the C5. |
+| `Consistent` | Anything else. | Resets the mismatch counter. |
+
+- **Persistence.** The mismatch counter must reach two in a row. The counter then resets, and the action runs.
+- **Races.** While a state change is in flight (`state_change_in_flight`), the check returns `Consistent`, because a `PONG` may predate the change. The check also does nothing unless the state is `Connected` (not `Recovering`).
+
+### 6.5 Disconnect
+
+`disconnect_locked` (called by `disconnect`, `forget` of the active device):
+
+1. If the state is `Connected` or `Recovering`, it sends `STOP` under the state lock. The wait is at most 500 ms, and a failure is ignored.
+2. `teardown` aborts the ping task, stops the receiver, clears the receiver's peer, and closes the control connection.
+3. The device goes into `suppressed` (no automatic reconnect). The active device is cleared. The state becomes `idle_state()`, which is `Discovered` or `Idle` depending on the discovery table.
+
+The protocol has no message that ends a session. The C5 learns of the departure only from silence. The comment in `session.rs` says the C5 stops by itself after 5 s of silence, which this review did not check against the spec. The owner's note says the spec does not define a disconnect message.
+
+## 7. Session supervisor and state machine
+
+### 7.1 `SessionState` variants
+
+The UI sees these as `state.kind` (section 9):
+
+| Variant | Meaning |
+| --- | --- |
+| `idle` | No device is discovered or connected. |
+| `discovered` | Devices are visible, none is connected. |
+| `pairing` | A key handshake is in progress. |
+| `connecting` | A session handshake is in progress. |
+| `connected { capture, epoch }` | Connected. `epoch` is the epoch being decoded, or `null` while the device is stopped. |
+| `recovering { reason }` | The loss monitor asked for a restart. Waiting for the new epoch. |
+| `offline` | The device stopped answering. Reconnecting. |
+
+### 7.2 Transitions
+
+```text
+Idle <--> Discovered        refresh_idle_state: discovery table became empty or non-empty
+
+Idle | Discovered
+   |  pair() -> Pairing          connect() / auto-connect -> Connecting
+   v
+Pairing | Connecting --handshake ok (finish_connect)--> Connected { Stopped, None }
+   |   |                                                      |        ^
+   |   | failure, not quiet: active = None,                   |        |
+   |   |   state = idle_state(); a refusal of a stored        |        | EPOCH_STARTED
+   |   |   session may set needs_pairing                      |        | (START, RESTART,
+   |   v                                                      |        |  reconcile)
+   +-> Idle | Discovered                     sustained loss    v        |
+                                             (receiver Notice)  Recovering { reason }
+                                                              (no epoch is followed)
+
+PING: 3 missed PONGs, from Connected or Recovering --> Offline (conn dropped, receiver
+      stopped, discovery entry forgotten)
+Offline --automatic connect succeeds (quiet attempt)--> Connected
+disconnect() or forget() of the active device --> idle_state()
+```
+
+`Offline` is entered only from a live state. A failed automatic attempt leaves the state `Offline`, because `quiet` is set. `Connected` and `Recovering` both count as connected for `connect`, for `device_views` and for `require_connection`. The stored `generation` counter changes with each new connection, so a task from an old connection cannot change the current state (`set_connected`, `go_offline`).
+
+### 7.3 Automatic connection rules (`supervisor::auto_connect_loop`)
+
+- The loop runs on every `DISCOVERY` and on every reconnect tick (2 s by default). On a tick, while the state is `Idle`, `Discovered` or `Offline`, it also probes the probe target and the last known address of each auto-connect device.
+- A **candidate** is a discovered device that:
+  - is in the registry with `auto_connect` set;
+  - is not `active` (serving another PC);
+  - is not in `needs_pairing` or `suppressed`;
+  - has not been tried within the last reconnect interval (`last_attempt`).
+- Automatic connection runs only in `Idle`, `Discovered` or `Offline`. It takes `op_lock` with `try_lock`, so a user's `pair` or `connect` that is in flight wins. The attempt is quiet (state stays `Offline`) only when the state is `Offline` and the candidate is the active device.
+- **No steal-back.** A device that is `active` is never a candidate, so the client that was taken over stays `Offline` while another PC holds the device. Its discovery entry was forgotten when it went offline. The test `a_second_client_takes_the_device_over` checks this.
+- Taking over is a deliberate `pair` or `connect` from a second client. Its handshake replaces the first connection, and the first connection's teardown sends no `STOP`.
+
+### 7.4 Automatic restart on sustained loss
+
+1. A worker's `StreamPipeline::check` returns a `RestartReason`. The variants are `LossRate`, `ChunkLoss` and `Stall`. The worker stops its pipeline, marks the run as reported, and sends a `Report` with the run's generation.
+2. `ReceiverThread::handle_reports` ignores a report whose generation is stale. Otherwise it stops the receiver (records are dropped until the next epoch) and sends `Notice::RestartRequested { epoch, reason }` to `notice_loop`.
+3. `notice_loop` calls `recover`. If the state is `Connected` with that same epoch, `recover` increments `restarts`, records the reason as the `Debug` text of the `RestartReason`, and sets `Recovering { reason }`.
+4. `recover` retries `RESTART` under the state lock. On `EPOCH_STARTED` it sets `Connected { Running, new epoch }` and starts the receiver on that epoch. Failures are logged and retried after a pause of 250 ms, doubling up to 5 s. The loop ends when the state is no longer `Recovering`, the generation changed, the connection is gone, or the reply is `Disconnected`.
+
+A user's `start`, `stop` or `restart` while recovering is serialized behind the same state lock. It is not rejected (section 14). A successful answer ends the recovery.
+
+### 7.5 The early-record stash
+
+The C5 starts sending records of a new epoch right after it answers `START` or `RESTART`. Those records travel on the data socket, and the `EPOCH_STARTED` reply travels on the control socket. Their arrival order is not guaranteed. The front rejects records of an epoch it has not accepted yet (`PushOutcome::OtherEpoch`), so without a remedy the first records would be lost, and the stream would not start at sequence 0.
+
+`keep_early` therefore stores each `OtherEpoch` record, with its epoch and arrival time. The store holds at most 256 records (the oldest is dropped first). `replay_early` runs on `start_epoch`. It feeds in the records of the new epoch that are at most 1 s old, in arrival order, and drops the rest. The store also fills while the receiver is stopped, so records of old epochs can be present. Replay ignores them.
+
+## 8. Data plane
+
+### 8.1 Source filter and framing
+
+- The data socket is non-blocking. A datagram is accepted only if its source IP (in canonical form, so an IPv4-mapped address matches) equals the connected C5's IP. The port is not checked. Other datagrams are counted in `foreign_datagrams` and dropped. `set_peer(None)` (on teardown) drops everything.
+- Camera data carries no authentication. The IP check is the only gate, as the receiver's module doc says.
+- A datagram that does not parse as a record is counted in `bad_datagrams` and changes no state. The front reports the parse error.
+
+### 8.2 `ReceiveFront` and `StreamPipeline`
+
+- `ReceiveFront` (in the receiver thread) parses each record and reorders it per camera with the protocol `Sequencer`. It emits `SequencerEvent::Chunk` and `SequencerEvent::Lost`. `event_stream` gives the camera, and the receiver routes the event to that camera's worker.
+- `poll` runs every 5 ms while an epoch is set. It releases gaps that have timed out.
+- Each worker owns a `StreamPipeline`. `handle` turns an event into `PipelineEvent::Frame`, `FrameDiscarded` (with a reason and an estimated count) or `ChunksLost`. `check` is the loss monitor, which is the restart source. For how the decoder and monitor work, see the [codec notes](codec-crate.md).
+
+### 8.3 `frame_index`
+
+Each worker keeps `next_index`, which starts at 0 for each epoch run:
+
+- every `Frame` event adds one to `next_index` before the frame is offered;
+- every `FrameDiscarded` event adds its `frames` estimate.
+
+The index therefore counts decoded and estimated-discarded frames since the epoch started. On a clean stream it is exact: the n-th frame of an epoch has index n. After a loss, the decoder's estimate may be off by a frame or two.
+
+The index does not count frames that were superseded or dropped before the UI. A gap in the indices a UI sees can therefore mean superseded frames, not loss. The loss counters (`chunksLost`, `framesDiscarded`) are the place to look for loss.
+
+### 8.4 Statistics
+
+`StatsView` is built from the receiver snapshot, the rate state and the session.
+`recordsPerS` is the change in `released + duplicates + stale` per second, and
+`decodeFps` is the change in `framesDecoded` per second. `chunksLost`, `duplicates`
+and `stale` come from the sequencer, the frame counters from the pipeline,
+`framesForwarded` and `framesSuperseded` from the forwarder (4.4), and the
+datagram counts from the receiver. `control` holds `pingRttMs`, `restarts` and
+`lastRestartReason`.
+
+## 9. Events and views
+
+### 9.1 Serde shapes
+
+The serializable types in `events.rs` use camelCase field names. `FrameUpdate` is not serializable; it travels as binary (section 10.4). Two attributes matter:
+
+- `ClientEvent` is **adjacently tagged**: `#[serde(tag = "type", content = "data")]`.
+- `SessionState` is **internally tagged** by `kind`, and its struct-variant fields are camelCase (`rename_all_fields`).
+
+`ClientError` serializes to its `Display` string, not to an object.
+
+### 9.2 TypeScript sketch
+
+```ts
+// Event payload of "client-event" (ClientEvent, adjacently tagged).
+type ClientEvent =
+  | { type: "devices"; data: DeviceView[] }
+  | { type: "session"; data: SessionView }
+  | { type: "stats"; data: StatsView }
+  | { type: "log"; data: LogLine };
+
+interface DeviceView {
+  deviceId: string;            // 16 lower-case hex digits
+  name: string;
+  addr: string | null;         // "ip:port"
+  discovered: boolean;
+  active: boolean;             // serving a PC (this one or another)
+  paired: boolean;             // stored in devices.json
+  connected: boolean;          // this client is connected (Connected or Recovering)
+  needsPairing: boolean;
+  autoConnect: boolean;
+  lastSeenUnixMs: number | null;
+}
+
+type CaptureView = "stopped" | "starting" | "running" | "stopping" | "fault";
+
+// SessionState: internally tagged by "kind".
+type SessionState =
+  | { kind: "idle" }
+  | { kind: "discovered" }
+  | { kind: "pairing" }
+  | { kind: "connecting" }
+  | { kind: "connected"; capture: CaptureView; epoch: number | null }
+  | { kind: "recovering"; reason: string }
+  | { kind: "offline" };
+
+interface SessionView {
+  state: SessionState;
+  deviceId: string | null;
+  deviceName: string | null;
+}
+
+interface StreamStatsView {
+  stream: number;              // 0 to 2
+  recordsPerS: number;
+  chunksLost: number;
+  duplicates: number;
+  stale: number;
+  framesDecoded: number;
+  framesDiscarded: number;
+  windowDecoded: number;
+  windowDiscarded: number;
+  decodeFps: number;
+  framesForwarded: number;
+  framesSuperseded: number;
+}
+
+interface ControlStatsView {
+  pingRttMs: number | null;
+  restarts: number;
+  lastRestartReason: string | null;   // Debug text, not a stable format
+}
+
+interface StatsView {
+  streams: StreamStatsView[];  // always three entries
+  control: ControlStatsView;
+  badDatagrams: number;
+  foreignDatagrams: number;
+}
+
+interface LogLine {
+  tsUnixMs: number;
+  level: "info" | "warn" | "error";
+  message: string;             // human text, not a stable code
+}
+```
+
+Notes for M6:
+
+- `epoch`, `addr`, `lastSeenUnixMs`, `pingRttMs` and `lastRestartReason` are always present in the JSON, with `null` for no value. The serde attributes do not skip them.
+- `recovering.reason` and `lastRestartReason` contain the `Debug` text of a `RestartReason`. Display them, do not parse them.
+- Counters are JSON numbers. They are exact in JavaScript up to 2^53.
+
+## 10. IPC contract (for M6)
+
+This section is the contract the frontend is built against. Tauri 2 converts the Rust argument names from snake_case to camelCase on the JavaScript side, as `commands.rs` documents. Every command rejects with a plain string (section 10.2).
+
+### 10.1 Commands
+
+Every command is registered in `lib.rs` through `tauri::generate_handler!`. The `embedded-sim` feature adds the last three rows.
+
+| Command (`invoke` name) | Arguments (JS) | Returns (TS) | Errors and notes |
+| --- | --- | --- | --- |
+| `get_build_info` | none | `{ embeddedSim: boolean; version: string; startupError: string \| null }` | Never fails. Works when the client did not start. |
+| `list_devices` | none | `DeviceView[]` | Rejects with the startup error if the client is down. |
+| `get_session` | none | `SessionView` | As above. |
+| `get_stats` | none | `StatsView` | As above. |
+| `probe` | none | `void` | Broadcasts a `PROBE`. |
+| `pair` | `deviceId: string, key: string` | `void` | Bad id: `invalid device id "...": expected 16 hexadecimal digits`. Key length outside 16 to 64 bytes: `invalid device key: <n> bytes, expected 16 to 64`. Wrong key: `handshake rejected: BAD_PROOF (...)`. Undiscovered device: `device not found on the network`. |
+| `connect` | `deviceId: string` | `void` | Not paired: `device is not paired`. Already connected to it: succeeds. |
+| `disconnect` | none | `void` | Succeeds even when nothing is connected. |
+| `forget` | `deviceId: string` | `void` | Unknown device: `unknown device`. Disconnects first if it is the active device. |
+| `set_auto_connect` | `deviceId: string, enabled: boolean` | `void` | Unknown device: `unknown device`. |
+| `start_capture` | none | `number` (epoch) | Not connected: `not connected`. Timeout: `no response from the device`. |
+| `stop_capture` | none | `void` | As above. |
+| `restart_capture` | none | `number` (epoch) | As above. |
+| `get_status` | none | `string` (lower-case hex) | `ACK` bytes, opaque (section 14). |
+| `get_network_info` | none | `{ discoveryAddr: string; controlAddr: string; dataPort: number }` | Addresses as bound, for example `0.0.0.0:47530`. |
+| `subscribe_frames` | `channel: Channel<ArrayBuffer>` | `void` | Replaces the earlier subscriber. Frame layout in 10.4. |
+| `start_embedded_sim` | `key?: string \| null` | `{ key: string; controlAddr: string }` | `embedded-sim` only. Empty or missing key generates one. |
+| `stop_embedded_sim` | none | `void` | `embedded-sim` only. |
+| `set_sim_faults` | `faults: FaultsArg` | `void` | `embedded-sim` only. Rejects with `the embedded simulator is not running` if none runs. |
+
+`FaultsArg` (camelCase, every field optional, default 0 or `false`):
+
+```ts
+interface FaultsArg {
+  dropRate?: number;              // record not sent
+  duplicateRate?: number;         // record sent twice
+  reorderRate?: number;           // record swaps with the next one
+  crcCorruptRate?: number;        // bit flip the CRC catches
+  bitFlipRate?: number;           // bit flip with a repaired CRC
+  dropControlReplyRate?: number;  // control reply not sent
+  silent?: boolean;               // ignore all control packets
+}
+```
+
+The epoch values are `u16`, and JavaScript receives them as numbers.
+
+### 10.2 Errors
+
+Every command returns `Result<T, CommandError>`. `CommandError` is `#[serde(transparent)]`, so `invoke` rejects with a bare string: the `ClientError` `Display` text, or the parse message. The rejection is a `string`, not an `Error` object, so the UI must not read `.message` from it.
+
+### 10.3 The `client-event` event
+
+- Name: `client-event` (constant `CLIENT_EVENT` in `lib.rs`).
+- Payload: a `ClientEvent` (section 9), `{ type, data }`.
+- Emitted with `app.emit`, so every window receives it. Only the `main` window exists.
+- Emitted events are not replayed. An event sent before the page has called `listen` is lost. After a `Lagged` gap in the Rust subscriber, the Tauri layer logs a warning and sends nothing else, so the UI cannot rely on events alone.
+
+**Load sequence (recommendation for M6).** This is a suggestion, not existing code. Call `get_build_info` first, and show `startupError` if it is set. Then call `listen("client-event")`, then `get_session`, `list_devices` and `get_stats`, then `subscribe_frames`. Repeat the three getters after a `Lagged` warning or after a reload.
+
+### 10.4 The frame channel
+
+`subscribe_frames` takes a `Channel<InvokeResponseBody>`, and each message is `InvokeResponseBody::Raw`, which arrives as an `ArrayBuffer`. One message is one frame. Its size is `FRAME_MESSAGE_BYTES` = 12 + 50 176 = **50 188 bytes**.
+
+| Offset | Size | Type | Field |
+| --- | --- | --- | --- |
+| 0 | 1 | `u8` | `stream`: camera 0 to 2 |
+| 1 | 1 | `u8` | reserved, always 0 |
+| 2 | 2 | `u16`, little-endian | `epoch` |
+| 4 | 8 | `u64`, little-endian | `frame_index` (section 8.3) |
+| 12 | 50 176 | `u8[224 x 224]` | pixels, grayscale, row-major |
+
+- **Header size.** `FRAME_HEADER_BYTES` is 12, a multiple of four (`frames.rs` asserts it). The pixel region therefore starts on a 4-byte boundary, and the pixels can be viewed as `new Uint8Array(buffer, 12)`.
+- **Reading the header.** The `epoch` and `frame_index` fields are little-endian and not aligned to their size, so read them with a `DataView`, not with typed arrays.
+- **Re-subscribing.** A second `subscribe_frames` replaces the first subscriber at once. The old `Channel` is dropped without an error. If a send fails (the webview reloaded or closed), the Tauri layer forgets the channel. The frontend must call `subscribe_frames` again after a reload. There is no unsubscribe command.
+- **No subscriber.** Frames are dropped, and the thread skips the copy. The frame thread runs from startup, so the client's queue is always drained.
+- **Startup failure.** `FrameHub::idle()` is used. `subscribe_frames` still succeeds, and no frames arrive.
+
+### 10.5 Startup failure and `startupError`
+
+`build_state` runs in `setup`. If `Client::start` fails, the error is logged and the state holds `AppState::failed(message)`. The app keeps running. Then:
+
+- `get_build_info` returns `startupError` with the message. It is the one command that works.
+- Every other client command rejects with the same message.
+- No `client-event` events are emitted, because there is no client.
+
+The message has the form `cannot start the network client: I/O error: discovery: ...`. The usual cause is the discovery port being unavailable. Section 14 has a caveat about how that works on Windows.
+
+### 10.6 Embedded simulator (`embedded-sim` feature)
+
+- Build and run: `pnpm tauri:dev:sim`, which runs `tauri dev --features embedded-sim`. Without the feature, the three `sim` commands are not registered, and `invoke` rejects with an unknown-command error. `get_build_info().embeddedSim` says which build the UI has.
+- `start_embedded_sim` requires a running client. It drops any earlier simulator first. It starts `sim::Simulator` with:
+  - `control_bind` on `127.0.0.1:0`;
+  - `discovery_target` set to the client's discovery address, with an unspecified address changed to loopback (`loopback_target`), so `DISCOVERY` reaches the client without a broadcast;
+  - the session store `sim-sessions.json` in the app config directory.
+- The simulator's device id is `53494dc500000001` (`sim::DEFAULT_DEVICE_ID`), and its name is `facial-sim`. The UI pairs with the key returned by `start_embedded_sim`.
+- The simulator's session store is a separate file. It is not reviewed here. The store of the simulator's own sessions is described in [sim-crate section 6.4](sim-crate.md#64-session-store).
+
+Typical sequence: `start_embedded_sim()` (returns the key), then `pair(id, key)`, then `start_capture()`. Faults are changed with `set_sim_faults`.
+
+### 10.7 npm scripts
+
+Scripts in [`package.json`](../package.json) that matter for M5 and M6:
+
+- `dev` and `build` run `vite dev` and `vite build`. `preview` serves a build.
+- `check` runs `svelte-kit sync` and `svelte-check` (`check:watch` watches).
+- `tauri` passes arguments to the Tauri CLI.
+- `tauri:dev:sim` runs `tauri dev --features embedded-sim`, the desktop app with the embedded simulator.
+
+`tauri.conf.json` runs `pnpm dev` before a dev build and `pnpm build` before a release build.
+
+## 11. Tauri layer internals
+
+### 11.1 Startup
+
+1. `main.rs` sets the Windows subsystem for release builds and calls `facial_v2_pc_lib::run()`.
+2. `run()` calls `init_logging()`. The filter comes from `RUST_LOG`, with `info` as the default. Output goes to stderr. A second initialization is ignored.
+3. The builder registers `setup`, then the invoke handler. The handler list depends on the feature (section 10.1).
+4. `setup` calls `build_state`:
+   - `start_client` takes `app.path().app_config_dir()`, creates the directory, and builds `ClientConfig { state_dir, ..ClientConfig::default() }`.
+   - `tauri::async_runtime::block_on(start_client)` waits for the start. This is brief, because starting only binds sockets and spawns tasks.
+   - On success, `forward_events` subscribes and spawns the event task. `client.take_frame_receiver()` is taken once. `FrameHub::start` spawns the `frame-forwarder` thread. The state is `AppState::new(client, hub)`.
+   - On failure, `AppState::failed(message)`.
+5. `setup` calls `app.manage(state)`.
+
+### 11.2 State
+
+`AppState` (in `state.rs`) holds:
+
+- `client: Mutex<Option<Arc<Client>>>`. Commands clone the `Arc` through `AppState::client()`. `take_client()` removes it on exit.
+- `startup_error: Option<String>`.
+- `frames: FrameHub`.
+- With `embedded-sim`, `sim: Mutex<Option<sim::SimHandle>>`.
+
+`state::lock` ignores poisoning. The same policy appears in the client's `util::lock`.
+
+### 11.3 Shutdown
+
+`RunEvent::Exit` calls `shutdown(app)`:
+
+1. With `embedded-sim`, the simulator handle is dropped.
+2. The client is taken out of the state. `Arc::try_unwrap` runs. If that succeeds, `block_on(client.shutdown())` stops the tasks and joins them. If a command still holds an `Arc`, it is dropped, and `Client`'s `Drop` stops everything when the last reference goes.
+
+The client's `Drop` aborts the tasks and joins the receiver threads, which may block the caller briefly.
+
+### 11.4 Capabilities
+
+[`capabilities/default.json`](../src-tauri/capabilities/default.json) grants `core:default` to the `main` window and nothing else. The app's own commands are registered through `generate_handler!` and are not listed in the capability file. This review did not check Tauri's default rules for app commands beyond that. `tauri.conf.json` sets `"csp": null`, so no content security policy applies to the M6 page. That is open (section 14).
+
+### 11.5 Template leftovers
+
+The `greet` command and the opener plugin of the Tauri template are gone. There is no `tauri-plugin-opener` in `Cargo.toml`, nothing registers an opener plugin in `lib.rs`, and the capability file has no opener permission. `Cargo.toml` still lists `authors = ["you"]` and the template description, which are cosmetic.
+
+### 11.6 Tracing
+
+Client `tracing` events go to stderr. `Inner::log` also sends each line as a
+`ClientEvent::Log`, with levels mapped one to one. Simulator lines go to the `sim`
+target at `info`. `RUST_LOG` overrides the default filter, for example
+`RUST_LOG=client=debug`.
+
+## 12. Windows test-harness note
+
+- `src-tauri/Cargo.toml` sets `test = false` for both the `[lib]` and the `[[bin]]` targets (and `doctest = false` for the lib). Unit-test executables built from them link the webview stack, and on Windows such executables do not start without a Common Controls v6 manifest. The error is `STATUS_ENTRYPOINT_NOT_FOUND`, as `build.rs` notes.
+- Application binaries get their manifest from `tauri_build`. Test executables do not.
+- `build.rs` covers the test executables: on the MSVC target it emits `cargo:rustc-link-arg-tests=/MANIFEST:EMBED` and `cargo:rustc-link-arg-tests=/MANIFESTINPUT:<path>` for [`windows-tests.manifest`](../src-tauri/windows-tests.manifest). The manifest requests `Microsoft.Windows.Common-Controls` 6.0.0.0. The step reruns when the manifest changes.
+- Cargo applies `rustc-link-arg-tests` only to integration tests. That is why the tests live in `src-tauri/tests/`. Unit tests in `src/` would not run on Windows.
+- The step runs only for the MSVC target. A GNU target gets no manifest from this file. This was not tested.
+- **Rule for future Rust tests in `src-tauri`: put them in `src-tauri/tests/`.**
+
+## 13. Tests
+
+### 13.1 Counts
+
+Counted from the sources (`#[test]` and `#[tokio::test]`).
+
+| File | Tests | What it covers |
+| --- | --- | --- |
+| `crates/client/src/events.rs` (unit) | 2 | Serde shape of `ClientEvent` and `SessionState` (adjacent and internal tags, camelCase). `ClientError` serializes to its text. |
+| `crates/client/src/registry.rs` (unit) | 4 | Save and load round trip, no temp file left, damaged file untouched, forget persists, device id hex. |
+| `crates/client/tests/pairing.rs` | 8 | Discovery lists the simulator. Probe finds a quiet one. Silent devices expire. Pairing stores a derived session, never the key. Wrong key gives `BAD_PROOF` and stores nothing. Short key refused locally. A restarted client resumes with the stored session, and disconnect stops auto-reconnect. Forget removes the entry. |
+| `crates/client/tests/liveness.rs` | 4 | A silent device goes offline and reconnects by itself. A second client takes over, and the first does not steal it back. Simultaneous state changes never meet `BUSY`. Junk datagrams on the control socket are ignored. |
+| `crates/client/tests/capture.rs` | 6 | Frames of all streams equal the reference reconstruction, and stop with capture. Sustained loss causes a restart, and frames resume. Isolated loss does not restart. Foreign datagrams are counted and ignored. A running device without a known epoch gets a restart. A stopped device ends the followed epoch. |
+| **client total** | **24** | |
+| `src-tauri/tests/commands.rs` | 5 | Device id validation. Errors serialize as bare strings. Status bytes are hex. Commands answer through a mock app. A failed startup is reported. |
+| `src-tauri/tests/frames.rs` | 2 | Packed frame layout and offsets. Header size keeps pixels word-aligned. |
+| `src-tauri/tests/sim.rs` | 2 | Only with `--features embedded-sim` (`#![cfg(feature = "embedded-sim")]`). Loopback target for an unspecified address. Missing fault fields default to zero. |
+| **src-tauri total** | **9** (7 without the feature) | |
+
+`crates/client/tests/common/mod.rs` is a helper module with no tests. It starts the simulator and clients on loopback, reserves ports, and waits for conditions.
+
+### 13.2 How to run
+
+```text
+cargo test -p client
+cargo test -p facial_v2_pc
+cargo test -p facial_v2_pc --features embedded-sim
+```
+
+- `cargo test -p client` runs the 24 client tests. The integration tests use real loopback sockets and the `sim` crate (a dev dependency).
+- `cargo test -p facial_v2_pc` runs `commands.rs` and `frames.rs`. `--features embedded-sim` adds `sim.rs`.
+- The brief gives about 6 s for the client suite. This review did not run it.
+
+## 14. Known limitations and open items
+
+Each item is checked against the source. Items marked **(spec)** come from the protocol.
+
+1. **GUI not driven end to end.** The Svelte frontend has not used these commands yet. That is M6 and M7 work.
+2. **Plaintext session key on disk.** `devices.json` stores `session_key` in plaintext (section 5.3). The simulator's own session store is a separate file, not reviewed here. Moving the key into the OS keychain is a possible later step.
+3. **The device key crosses IPC as a string and is not wiped.** `pair` takes the key as a `String`. The client keeps it in a `Credential::Key` while handshakes retry, and then drops it. Nothing zeroes it.
+4. **Disconnect does not notify the C5 (spec).** Only a best-effort `STOP` is sent, and only when connected (6.5). The protocol has no message that ends a session.
+5. **`STATUS` payload opaque.** `get_status` returns the `ACK` bytes as hex. No layout is decoded. The simulator's five-byte layout is described in [sim-crate section 6.8](sim-crate.md#68-decisions-where-the-spec-is-silent).
+6. **`CONFIGURE` unspecified (spec).** `RequestKind::Configure` exists, and it takes the state lock and maps to `CONFIGURE_CAPTURE`. No public `Client` method and no command sends it. The spec says the C5 answers `NACK UNSUPPORTED` until the body is specified.
+7. **`BUSY` for recovering is never reported.** `require_connection(true)` is used by every public capture call and by `status`. So the `Busy("capture is restarting")` error is unreachable from the UI. A user's start, stop or restart during recovery waits for the state lock and succeeds. That success ends the recovery, which may be the intended behaviour, but it is not documented.
+8. **Restart reasons are `Debug` text.** `recovering.reason` and `lastRestartReason` carry the `Debug` form of `RestartReason`. It is not a stable format.
+9. **Port-in-use startup failure on Windows is unverified.** `lib.rs` documents "the discovery port is taken by another instance" as a startup failure. The discovery socket sets `SO_REUSEADDR`. On Windows that option can let a second socket bind the same UDP port, so a second instance might start instead of failing. This was not tested.
+10. **No configuration in the UI.** Ports, timers and the state directory are fixed in the Tauri layer (3.3). The `state_dir` default of `.` applies to other embedders that forget to set it.
+11. **Lagged events are not resynchronized.** A `Lagged` gap is logged, but the Tauri layer does not resend state. The UI must reload its state itself (10.3).
+12. **`frame_index` gaps are ambiguous.** A gap can be superseded frames, not loss (8.3). Only the loss counters tell the two apart.
+13. **`frames_forwarded` is not what the webview received.** It counts frames handed to the Tauri layer (4.4).
+14. **No unsubscribe for frames.** A subscriber stays until a send fails (10.4).
+15. **Camera data is unauthenticated.** Only the source IP gates it (8.1). The receiver's own comment says so.
+16. **A forged refusal can block automatic connection.** `needs_pairing` is set by an unauthenticated `BAD_PROOF` or `UNKNOWN_SESSION`. Automatic connection then skips the device until a manual `connect` succeeds or the device is forgotten (5.4). The code comment says the refusal is advisory.
+17. **Handshake and request latency.** A handshake or request that gets no answer takes 3.1 s to fail (`retransmit_ms` sums to 3100 ms). A `pair` to a device that is not discovered waits `discovery_wait_ms`, 3 s, before `DeviceNotFound`.
+18. **Security settings for M6.** `tauri.conf.json` sets `"csp": null`, so the webview has no content security policy (11.4). Review this before the frontend loads anything from outside the app.

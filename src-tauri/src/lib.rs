@@ -1,14 +1,188 @@
-// Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
-#[tauri::command]
-fn greet(name: &str) -> String {
-    format!("Hello, {}! You've been greeted from Rust!", name)
+//! Tauri backend of the facial_v2 PC app.
+//!
+//! The app wraps the `client` crate. At startup it opens the client with its
+//! state under the app config directory, forwards every `ClientEvent` to the
+//! frontend as the `client-event` event (serde form: `{ type, data }`), and
+//! exposes the client's operations as commands. Decoded frames travel as raw
+//! binary over a channel, see [`frames`].
+
+pub mod commands;
+pub mod frames;
+#[cfg(feature = "embedded-sim")]
+pub mod sim;
+pub mod state;
+
+use std::sync::Arc;
+
+use client::{Client, ClientConfig, ClientEvent};
+use tauri::{AppHandle, Emitter, Manager, RunEvent};
+use tokio::sync::broadcast::error::RecvError;
+use tracing_subscriber::EnvFilter;
+
+use frames::FrameHub;
+use state::AppState;
+
+/// Name of the event that carries every `ClientEvent` to the frontend.
+pub const CLIENT_EVENT: &str = "client-event";
+
+/// Logs to stderr; `RUST_LOG` overrides the default `info` level.
+fn init_logging() {
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+
+    // A second initialisation (tests, embedding) is harmless.
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_writer(std::io::stderr)
+        .try_init();
 }
 
+/// Starts the client with its state in the app config directory.
+async fn start_client(app: &AppHandle) -> Result<Client, String> {
+    let state_dir = app
+        .path()
+        .app_config_dir()
+        .map_err(|error| format!("no config directory: {error}"))?;
+    std::fs::create_dir_all(&state_dir)
+        .map_err(|error| format!("cannot create {}: {error}", state_dir.display()))?;
+
+    let config = ClientConfig {
+        state_dir,
+        ..ClientConfig::default()
+    };
+
+    Client::start(config)
+        .await
+        .map_err(|error| format!("cannot start the network client: {error}"))
+}
+
+/// Forwards client events to the frontend until the client goes away.
+fn forward_events(app: AppHandle, client: &Client) {
+    let mut events = client.subscribe();
+
+    tauri::async_runtime::spawn(async move {
+        loop {
+            match events.recv().await {
+                Ok(event) => emit_event(&app, &event),
+
+                // The UI fell behind; newer events carry the current state.
+                Err(RecvError::Lagged(skipped)) => {
+                    tracing::warn!("dropped {skipped} client events");
+                }
+                Err(RecvError::Closed) => break,
+            }
+        }
+    });
+}
+
+/// Emits one event; a failure only means the window is gone.
+fn emit_event(app: &AppHandle, event: &ClientEvent) {
+    if let Err(error) = app.emit(CLIENT_EVENT, event) {
+        tracing::debug!("cannot emit {CLIENT_EVENT}: {error}");
+    }
+}
+
+/// Builds the application state, starting the client and its forwarders.
+///
+/// A client that cannot start (typically the discovery port is taken by another
+/// instance) must not crash the app: the error is logged and every command
+/// reports it, and `get_build_info` exposes it as `startupError`.
+fn build_state(app: &AppHandle) -> AppState {
+    // Starting only binds sockets and spawns tasks, so waiting here is brief
+    // and guarantees the state exists before the first command.
+    let client = match tauri::async_runtime::block_on(start_client(app)) {
+        Ok(client) => client,
+        Err(message) => {
+            tracing::error!("{message}");
+            return AppState::failed(message);
+        }
+    };
+
+    forward_events(app.clone(), &client);
+
+    // The receiver is taken once; the hub keeps it so frontends can re-subscribe.
+    match client.take_frame_receiver() {
+        Some(receiver) => AppState::new(client, FrameHub::start(receiver)),
+        None => AppState::new(client, FrameHub::idle()),
+    }
+}
+
+/// Best-effort shutdown of the client and the simulator when the app exits.
+fn shutdown(app: &AppHandle) {
+    let state = app.state::<AppState>();
+
+    #[cfg(feature = "embedded-sim")]
+    drop(state::lock(&state.sim).take());
+
+    // Shutdown needs ownership; if a command still holds the client, dropping
+    // our reference lets the client's `Drop` stop its tasks instead.
+    if let Some(client) = state.take_client()
+        && let Ok(client) = Arc::try_unwrap(client)
+    {
+        tauri::async_runtime::block_on(client.shutdown());
+    }
+}
+
+/// Runs the application.
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
-        .plugin(tauri_plugin_opener::init())
-        .invoke_handler(tauri::generate_handler![greet])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+    init_logging();
+
+    let builder = tauri::Builder::default().setup(|app| {
+        let state = build_state(app.handle());
+        app.manage(state);
+
+        Ok(())
+    });
+
+    #[cfg(not(feature = "embedded-sim"))]
+    let builder = builder.invoke_handler(tauri::generate_handler![
+        commands::get_build_info,
+        commands::list_devices,
+        commands::get_session,
+        commands::get_stats,
+        commands::probe,
+        commands::pair,
+        commands::connect,
+        commands::disconnect,
+        commands::forget,
+        commands::set_auto_connect,
+        commands::start_capture,
+        commands::stop_capture,
+        commands::restart_capture,
+        commands::get_status,
+        commands::get_network_info,
+        commands::subscribe_frames,
+    ]);
+
+    #[cfg(feature = "embedded-sim")]
+    let builder = builder.invoke_handler(tauri::generate_handler![
+        commands::get_build_info,
+        commands::list_devices,
+        commands::get_session,
+        commands::get_stats,
+        commands::probe,
+        commands::pair,
+        commands::connect,
+        commands::disconnect,
+        commands::forget,
+        commands::set_auto_connect,
+        commands::start_capture,
+        commands::stop_capture,
+        commands::restart_capture,
+        commands::get_status,
+        commands::get_network_info,
+        commands::subscribe_frames,
+        sim::start_embedded_sim,
+        sim::stop_embedded_sim,
+        sim::set_sim_faults,
+    ]);
+
+    builder
+        .build(tauri::generate_context!())
+        .expect("error while running tauri application")
+        .run(|app, event| {
+            if let RunEvent::Exit = event {
+                shutdown(app);
+            }
+        });
 }
