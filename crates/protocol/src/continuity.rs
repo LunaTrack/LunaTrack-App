@@ -7,6 +7,7 @@ use crate::data::STREAM_COUNT;
 pub enum SequenceFaultKind {
     /// Records were skipped (or the first record was not sequence 0).
     Gap,
+
     /// Duplicate or reordered record.
     Stale,
 }
@@ -16,10 +17,13 @@ pub enum SequenceFaultKind {
 pub struct SequenceFault {
     /// Stream that faulted.
     pub stream: u8,
+
     /// Sequence that was expected.
     pub expected: u32,
+
     /// Sequence that arrived.
     pub received: u32,
+
     /// Fault classification.
     pub kind: SequenceFaultKind,
 }
@@ -29,10 +33,13 @@ pub struct SequenceFault {
 pub enum Continuity {
     /// The record is next in order; the expectation advanced.
     Accept,
+
     /// The record is not from the accepted epoch (or none started); discard it.
     OtherEpoch,
+
     /// The stream id is not 0-2.
     InvalidStream,
+
     /// A discontinuity; the expectation is unchanged. The app restarts the epoch.
     Fault(SequenceFault),
 }
@@ -41,6 +48,7 @@ pub enum Continuity {
 #[derive(Clone, Debug, Default)]
 pub struct StreamContinuity {
     epoch: Option<u16>,
+
     /// Next expected sequence per stream; `None` until the stream's first record.
     expected: [Option<u32>; STREAM_COUNT as usize],
 }
@@ -67,9 +75,12 @@ impl StreamContinuity {
         let Some(slot) = self.expected.get_mut(usize::from(stream_id)) else {
             return Continuity::InvalidStream;
         };
+
+        // Records outside the accepted epoch never touch the expectation.
         if self.epoch != Some(epoch) {
             return Continuity::OtherEpoch;
         }
+
         let fault = |expected, kind| {
             Continuity::Fault(SequenceFault {
                 stream: stream_id,
@@ -78,19 +89,26 @@ impl StreamContinuity {
                 kind,
             })
         };
+
+        // The first record must be 0. Afterwards, a sequence within half the u32
+        // range ahead is a gap and anything else is stale, with wraparound.
         match *slot {
             None if sequence == 0 => {
                 *slot = Some(1);
                 Continuity::Accept
             }
+
             None => fault(0, SequenceFaultKind::Gap),
+
             Some(expected) if sequence == expected => {
                 *slot = Some(expected.wrapping_add(1));
                 Continuity::Accept
             }
+
             Some(expected) if sequence.wrapping_sub(expected) < 0x8000_0000 => {
                 fault(expected, SequenceFaultKind::Gap)
             }
+
             Some(expected) => fault(expected, SequenceFaultKind::Stale),
         }
     }
@@ -100,14 +118,18 @@ impl StreamContinuity {
 mod tests {
     use super::*;
 
+    // Checks that sequence comparison wraps modulo 2^32 for accept, gap and stale.
     #[test]
     fn sequence_wraps_modulo_2_pow_32() {
         let mut c = StreamContinuity::new();
         c.start_epoch(1);
         c.expected[0] = Some(u32::MAX);
+
+        // Accepting u32::MAX wraps the expectation to 0.
         assert_eq!(c.observe(0, 1, u32::MAX), Continuity::Accept);
         assert_eq!(c.observe(0, 1, 0), Continuity::Accept);
         assert_eq!(c.observe(0, 1, 1), Continuity::Accept);
+
         // Behind across the wrap is stale, ahead across the wrap is a gap.
         c.expected[1] = Some(2);
         assert_eq!(
@@ -119,6 +141,7 @@ mod tests {
                 kind: SequenceFaultKind::Stale
             })
         );
+
         c.expected[2] = Some(u32::MAX);
         assert_eq!(
             c.observe(2, 1, 3),

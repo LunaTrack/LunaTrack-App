@@ -1,8 +1,10 @@
 //! Key derivation. Key bytes never appear in `Debug` output.
+//!
+//! Spec field names keep the device names (`c5_nonce`, `pc_nonce`).
 
 use core::fmt;
 
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 
 use super::types::{DeviceId, Nonce, SessionId};
@@ -19,6 +21,7 @@ pub struct KeyError(pub usize);
 
 /// Checks that a device key is 16 to 64 bytes long.
 pub fn validate_device_key(key: &[u8]) -> Result<(), KeyError> {
+    // Ranges include both ends, so 16 and 64 bytes are accepted.
     if DEVICE_KEY_LEN.contains(&key.len()) {
         Ok(())
     } else {
@@ -48,6 +51,7 @@ macro_rules! key_newtype {
             }
         }
 
+        // Redacted on purpose: key bytes must never reach logs.
         impl fmt::Debug for $name {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 write!(f, concat!(stringify!($name), "(..)"))
@@ -61,14 +65,18 @@ key_newtype!(ConnKey);
 
 /// Creates an HMAC-SHA256 instance. HMAC accepts keys of any length, so this cannot fail.
 pub(crate) fn new_mac(key: &[u8]) -> HmacSha256 {
+    // `KeyInit` comes from the `digest` 0.11 re-export in `hmac` 0.13.
     HmacSha256::new_from_slice(key).expect("HMAC accepts keys of any length")
 }
 
+/// HMAC-SHA256 over the concatenation of `parts`, keyed by `key`.
 fn hmac_parts(key: &[u8], parts: &[&[u8]]) -> [u8; 32] {
     let mut mac = new_mac(key);
+
     for part in parts {
         mac.update(part);
     }
+
     mac.finalize().into_bytes().into()
 }
 

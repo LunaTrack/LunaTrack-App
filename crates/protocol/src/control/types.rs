@@ -33,26 +33,37 @@ pub struct UnknownValue(pub u8);
 pub enum ControlType {
     /// `STATUS` request.
     Status = 0x02,
+
     /// `CONFIGURE_CAPTURE` request.
     ConfigureCapture = 0x03,
+
     /// `START_CAPTURE` request.
     StartCapture = 0x04,
+
     /// `STOP_CAPTURE` request.
     StopCapture = 0x05,
+
     /// `RESTART_CAPTURE` request.
     RestartCapture = 0x06,
+
     /// `DISCOVERY` announcement.
     Discovery = 0x20,
+
     /// `HANDSHAKE` request and response.
     Handshake = 0x21,
+
     /// `PING` request / `PONG` response.
     Ping = 0x22,
+
     /// `PROBE` request.
     Probe = 0x23,
+
     /// `ACK` response.
     Ack = 0x80,
+
     /// `NACK` response.
     Nack = 0x81,
+
     /// `EPOCH_STARTED` response.
     EpochStarted = 0x82,
 }
@@ -61,6 +72,7 @@ impl TryFrom<u8> for ControlType {
     type Error = UnknownValue;
 
     fn try_from(value: u8) -> Result<Self, UnknownValue> {
+        // Exhaustive table of defined values; anything else is reported back.
         Ok(match value {
             0x02 => Self::Status,
             0x03 => Self::ConfigureCapture,
@@ -85,20 +97,28 @@ impl TryFrom<u8> for ControlType {
 pub enum ReasonCode {
     /// Accepted handshake.
     Ok = 0,
+
     /// Handshake proof did not verify.
     BadProof = 1,
+
     /// Session id is not stored on the C5.
     UnknownSession = 2,
+
     /// `c5_nonce` is stale or already consumed.
     StaleNonce = 3,
+
     /// `device_id` is not this C5.
     WrongDevice = 4,
+
     /// Request not supported.
     Unsupported = 5,
+
     /// Another state change is pending.
     Busy = 6,
+
     /// The AG32 rejected the command.
     Failed = 7,
+
     /// The AG32 did not answer.
     Timeout = 8,
 }
@@ -128,12 +148,16 @@ impl TryFrom<u8> for ReasonCode {
 pub enum CaptureState {
     /// Capture stopped.
     Stopped = 0,
+
     /// Capture starting.
     Starting = 1,
+
     /// Capture running.
     Running = 2,
+
     /// Capture stopping.
     Stopping = 3,
+
     /// Capture faulted.
     Fault = 4,
 }
@@ -158,6 +182,7 @@ impl TryFrom<u8> for CaptureState {
 pub enum HandshakeMode {
     /// First pairing; signed with the device key.
     Key,
+
     /// Reconnect; signed with the stored session key.
     Session,
 }

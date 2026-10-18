@@ -5,8 +5,10 @@
 pub enum ReplayVerdict {
     /// First sighting; the window has been updated.
     New,
+
     /// Already seen inside the window; replay a cached response if any.
     Duplicate,
+
     /// Too old or txid 0; discard.
     Drop,
 }
@@ -18,6 +20,7 @@ pub enum ReplayVerdict {
 #[derive(Clone, Debug, Default)]
 pub struct ReplayWindow {
     highest: u32,
+
     /// Bit `i` set means txid `highest - i` was seen.
     seen: u64,
 }
@@ -30,9 +33,12 @@ impl ReplayWindow {
 
     /// Classifies `txid` and records it when new.
     pub fn check(&mut self, txid: u32) -> ReplayVerdict {
+        // Txid 0 is reserved and never valid.
         if txid == 0 {
             return ReplayVerdict::Drop;
         }
+
+        // A new highest txid slides the window forward; older bits fall off the end.
         if txid > self.highest {
             let shift = txid - self.highest;
             self.seen = if shift >= 64 { 0 } else { self.seen << shift };
@@ -40,11 +46,14 @@ impl ReplayWindow {
             self.highest = txid;
             return ReplayVerdict::New;
         }
+
+        // Otherwise the txid is inside or behind the window.
         let age = self.highest - txid;
         if age >= 64 {
             return ReplayVerdict::Drop;
         }
         let bit = 1u64 << age;
+
         if self.seen & bit != 0 {
             ReplayVerdict::Duplicate
         } else {

@@ -5,15 +5,28 @@ the vendored specs [`DATA_RECORD.md`](../spec/v2/DATA_RECORD.md) and
 [`CONTROL_UDP.md`](../spec/v2/CONTROL_UDP.md) (provenance in
 [`PROVENANCE.md`](../spec/PROVENANCE.md)).
 
+## Terminology
+
+The **client** is the PC application and the **server** is the ESP32-C5.
+`C2S` means client-to-server (PC to C5) and `S2C` means server-to-client
+(C5 to PC). Type and function names use these terms (`C2S`, `S2C`,
+`encode_c2s`, `decode_s2c`). Field names defined by the spec keep the device
+names: `c5_nonce`, `pc_nonce` and `pc_name`.
+
 ## 1. Purpose and scope
 
 The crate implements the AG32 data record v2 (parse and encode) and the
 PC-to-C5 UDP control protocol v2 (encode, decode, trailer verification, key
 derivation, replay window), plus per-stream continuity tracking for records.
 
-- **Pure.** Dependencies are `hmac`, `sha2` and `thiserror`. No I/O, no async.
-  Callers own sockets, timers, retransmission and persistence
-  ([`lib.rs`](../crates/protocol/src/lib.rs)).
+- **Pure.** No I/O, no async. Callers own sockets, timers, retransmission and
+  persistence ([`lib.rs`](../crates/protocol/src/lib.rs)).
+- **Dependencies.** `byteorder` 1.5, `hmac` 0.13, `sha2` 0.11 and `thiserror` 2.
+  Tests also use `hex` 0.4 and `serde_json` 1.
+- **Buffers.** Datagrams and records are read with `byteorder::ReadBytesExt`
+  over `std::io::Cursor` and written with `WriteBytesExt` (to a `Vec<u8>` or a
+  `Cursor<&mut [u8]>`). A short read on untrusted input maps to a typed error
+  (`BadLength`, `TooShort` or `BadBody`), never a panic.
 - **Decoding is separate from verification.** `decode_*` returns the raw trailer
   unchecked. Image decoding is out of scope; the payload is 1,400 raw bytes.
 - **Not included.** Key storage, response caching, the C5's device, nonce and
@@ -29,7 +42,7 @@ derivation, replay window), plus per-stream continuity tracking for records.
 | [`data.rs`](../crates/protocol/src/data.rs) | Record layout, parse, encode | `DataRecord`, `DataError`, `encode_record`, constants |
 | [`continuity.rs`](../crates/protocol/src/continuity.rs) | Epoch and sequence tracking | `StreamContinuity`, `Continuity`, `SequenceFault`, `SequenceFaultKind` |
 | [`control/types.rs`](../crates/protocol/src/control/types.rs) | Constants, enums, identifiers | `ControlType`, `ReasonCode`, `CaptureState`, `HandshakeMode`, `DeviceId`, `SessionId`, `Nonce`, `UnknownValue`, `FLAG_*` |
-| [`control/codec.rs`](../crates/protocol/src/control/codec.rs) | Messages, encode, decode, verify | `PcToC5`, `C5ToPc`, `Header`, `Decoded`, `Auth`, `ControlError`, `encode_*`, `decode_*`, `verify_*` |
+| [`control/codec.rs`](../crates/protocol/src/control/codec.rs) | Messages, encode, decode, verify | `C2S`, `S2C`, `Header`, `Decoded`, `Auth`, `ControlError`, `encode_*`, `decode_*`, `verify_*` |
 | [`control/keys.rs`](../crates/protocol/src/control/keys.rs) | Key length check, HMAC derivations | `SessionKey`, `ConnKey`, `KeyError`, `validate_device_key`, `derive_*_key` |
 | [`control/replay.rs`](../crates/protocol/src/control/replay.rs) | 64-entry txid window | `ReplayWindow`, `ReplayVerdict` |
 
@@ -69,7 +82,7 @@ and a non-consuming `finish`). `parse` feeds bytes 0–13 and then 18 onward.
 
 ### 4.1 Messages
 
-`PcToC5` has three variants:
+`C2S` (client to server, sent by the PC) has three variants:
 
 | Variant | Wire type | Body |
 | --- | --- | --- |
@@ -80,7 +93,7 @@ and a non-consuming `finish`). `parse` feeds bytes 0–13 and then 18 onward.
 `RequestKind`: `Ping` (`0x22`), `Status` (`0x02`), `Configure(Vec<u8>)` (`0x03`,
 opaque body), `Start` (`0x04`), `Stop` (`0x05`), `Restart` (`0x06`).
 
-`C5ToPc` has six variants: `Discovery { device_id, nonce, active, name }`
+`S2C` (server to client, sent by the C5) has six variants: `Discovery { device_id, nonce, active, name }`
 (`0x20`), `Handshake(HandshakeResponse)` (`0x21`), `Pong { conn_id,
 capture_state, epoch }` (`0x22` with `RESPONSE`), `Ack { conn_id,
 request_type, result }` (`0x80`, opaque `result`), `EpochStarted { conn_id,
@@ -114,8 +127,8 @@ Any other pairing fails with `AuthMismatch`.
 
 ### 4.4 Encoding
 
-`encode_pc_to_c5(&PcToC5, attempt, txid, Auth)` and
-`encode_c5_to_pc(&C5ToPc, attempt, txid, Auth)` both return
+`encode_c2s(&C2S, attempt, txid, Auth)` and
+`encode_s2c(&S2C, attempt, txid, Auth)` both return
 `Result<Vec<u8>, ControlError>`. Checks run in this order: string lengths
 (`StringTooLong`), attempt nonzero (`ZeroAttempt`), body at most 96 bytes
 (`BodyTooLong`), `Auth` class (`AuthMismatch`). The encoder does not apply the
@@ -123,7 +136,7 @@ decoder's data-port and session-id rules (section 8).
 
 ### 4.5 Decoding
 
-`decode_pc_to_c5(&[u8])` and `decode_c5_to_pc(&[u8])` return
+`decode_c2s(&[u8])` and `decode_s2c(&[u8])` return
 `Result<Decoded<M>, ControlError>`. Checks run in this order:
 
 1. At least 12 bytes, magic `0xC543`, version 2 (`TooShort`, `BadMagic`, `BadVersion`).
@@ -134,25 +147,25 @@ decoder's data-port and session-id rules (section 8).
 6. Datagram length is 12 + body, plus 16 for types with a trailer (`BadLength`).
 7. Body matches the type's layout, with no trailing bytes (`BadBody`, `StringTooLong`, `InvalidUtf8`).
 
-Direction rules ([`pc_rules`](../crates/protocol/src/control/codec.rs),
-[`c5_rules`](../crates/protocol/src/control/codec.rs)):
+Direction rules ([`c2s_rules`](../crates/protocol/src/control/codec.rs),
+[`s2c_rules`](../crates/protocol/src/control/codec.rs)):
 
 | Decoder (receiver) | Allowed types and flags | Trailer | Wrong-direction types |
 | --- | --- | --- | --- |
-| `decode_pc_to_c5` (C5) | `STATUS`, `CONFIGURE`, `START`, `STOP`, `RESTART`, `PING`: flags `0`. `HANDSHAKE`: `FLAG_MODE` only. `PROBE`: flags `0` | Yes, except `PROBE` | `DISCOVERY`, `ACK`, `NACK`, `EPOCH_STARTED` |
-| `decode_c5_to_pc` (PC) | `DISCOVERY`: flags `0`. `HANDSHAKE`: `RESPONSE` or `RESPONSE\|NACK`. `PING`, `ACK`, `EPOCH_STARTED`: `RESPONSE`. `NACK`: `RESPONSE\|NACK` | Yes, except `DISCOVERY` | `STATUS`, `CONFIGURE`, `START`, `STOP`, `RESTART`, `PROBE` |
+| `decode_c2s` (server, the C5) | `STATUS`, `CONFIGURE`, `START`, `STOP`, `RESTART`, `PING`: flags `0`. `HANDSHAKE`: `FLAG_MODE` only. `PROBE`: flags `0` | Yes, except `PROBE` | `DISCOVERY`, `ACK`, `NACK`, `EPOCH_STARTED` |
+| `decode_s2c` (client, the PC) | `DISCOVERY`: flags `0`. `HANDSHAKE`: `RESPONSE` or `RESPONSE\|NACK`. `PING`, `ACK`, `EPOCH_STARTED`: `RESPONSE`. `NACK`: `RESPONSE\|NACK` | Yes, except `DISCOVERY` | `STATUS`, `CONFIGURE`, `START`, `STOP`, `RESTART`, `PROBE` |
 
 Because `PING` and `HANDSHAKE` exist in both directions, decoding one with the
 wrong direction's flags gives `BadFlags`, not `WrongDirection`.
 
 Body layouts:
 
-- **PC to C5.** `PROBE`: 8-byte filter. `HANDSHAKE`: `device_id` (8), `c5_nonce`
+- **C2S (PC to C5).** `PROBE`: 8-byte filter. `HANDSHAKE`: `device_id` (8), `c5_nonce`
   (16), `pc_nonce` (16), `session_id` (8), `data_port` (u16, nonzero), then
   `session_id` must be zero in key mode, then `pc_name` (at most 32 bytes).
   `PING`, `STATUS`, `START`, `STOP`, `RESTART`: exactly `conn_id` (u32).
   `CONFIGURE`: `conn_id`, then all remaining bytes as opaque data.
-- **C5 to PC.** `DISCOVERY`: `device_id`, `nonce`, `active` (0 or 1), `name`
+- **S2C (C5 to PC).** `DISCOVERY`: `device_id`, `nonce`, `active` (0 or 1), `name`
   (at most 32 bytes). `HANDSHAKE`: `accepted` (0 or 1, must equal "no NACK
   flag"), `reason`, `session_id`, `conn_id`, `reason_text` (at most 48 bytes).
   `PING`: `conn_id`, `capture_state`, `epoch`. `ACK`: `conn_id`, `request_type`,
@@ -190,16 +203,16 @@ zero trailer, which verifies under no key, so callers treat it as advisory.
 
 ### 4.8 Usage sketches
 
-C5 side: decode a `HANDSHAKE` request, choose the credential by mode, verify.
+Server (C5) side: decode a `HANDSHAKE` request, choose the credential by mode, verify.
 
 ```rust
-use protocol::{DeviceId, HandshakeMode, PcToC5, decode_pc_to_c5, derive_session_key, verify_handshake};
+use protocol::{C2S, DeviceId, HandshakeMode, decode_c2s, derive_session_key, verify_handshake};
 
 fn handshake_is_authentic(datagram: &[u8], device_key: &[u8], my_id: DeviceId) -> bool {
-    let Ok(decoded) = decode_pc_to_c5(datagram) else {
+    let Ok(decoded) = decode_c2s(datagram) else {
         return false;
     };
-    let PcToC5::Handshake(req) = &decoded.message else {
+    let C2S::Handshake(req) = &decoded.message else {
         return false;
     };
     if req.device_id != my_id {
@@ -218,23 +231,23 @@ fn handshake_is_authentic(datagram: &[u8], device_key: &[u8], my_id: DeviceId) -
 }
 ```
 
-PC side: encode a `PING` with `Auth::Conn`, then verify the reply. After an
+Client (PC) side: encode a `PING` with `Auth::Conn`, then verify the reply. After an
 accepted handshake, the PC derives the connection key with
 `derive_conn_key(&session_key, &c5_nonce, &pc_nonce)`.
 
 ```rust
 use protocol::{
-    Auth, C5ToPc, ConnKey, ControlError, PcToC5, RequestKind, SessionRequest,
-    decode_c5_to_pc, encode_pc_to_c5, verify_message,
+    Auth, C2S, ConnKey, ControlError, RequestKind, S2C, SessionRequest, decode_s2c, encode_c2s,
+    verify_message,
 };
 
 fn encode_ping(conn_id: u32, conn_key: &ConnKey, txid: u32) -> Result<Vec<u8>, ControlError> {
-    let ping = PcToC5::Session(SessionRequest { conn_id, kind: RequestKind::Ping });
-    encode_pc_to_c5(&ping, 1, txid, Auth::Conn(conn_key))
+    let ping = C2S::Session(SessionRequest { conn_id, kind: RequestKind::Ping });
+    encode_c2s(&ping, 1, txid, Auth::Conn(conn_key))
 }
 
-fn read_reply(datagram: &[u8], conn_key: &ConnKey, txid: u32) -> Option<C5ToPc> {
-    let decoded = decode_c5_to_pc(datagram).ok()?; // verify only after a successful decode
+fn read_reply(datagram: &[u8], conn_key: &ConnKey, txid: u32) -> Option<S2C> {
+    let decoded = decode_s2c(datagram).ok()?; // verify only after a successful decode
     if decoded.header.txid != txid || !verify_message(datagram, conn_key) {
         return None;
     }
@@ -263,9 +276,14 @@ with no terminators:
   (`DEVICE_KEY_LEN`), the spec's 128-bit minimum. Nothing calls it internally.
 - **What the PC persists.** Per the spec, `device_id`, `session_id` and
   `session_key` for each paired C5, never the device key. Not enforced here.
-- **The one `expect`.** `new_mac` in [`keys.rs`](../crates/protocol/src/control/keys.rs)
-  line 64. HMAC accepts keys of any length, so it cannot fail. It is the only
-  `expect`, `unwrap`, `panic!` or `unsafe` in `src/`.
+- **The `expect` calls.** There are three, none reachable from untrusted input,
+  and no `unwrap`, `panic!` or `unsafe` in `src/`:
+  - `new_mac` in [`keys.rs`](../crates/protocol/src/control/keys.rs): HMAC
+    accepts keys of any length. It needs the `hmac::KeyInit` trait in scope.
+  - `infallible` in [`codec.rs`](../crates/protocol/src/control/codec.rs): the
+    one place that unwraps writes to a `Vec<u8>`, which cannot fail.
+  - `encode_record` in [`data.rs`](../crates/protocol/src/data.rs): writes into
+    a buffer of exactly `RECORD_BYTES`.
 
 ## 6. Replay window
 
@@ -330,19 +348,20 @@ Until then, the stream keeps faulting.
 
 Each item is enforced in the decoder ([`codec.rs`](../crates/protocol/src/control/codec.rs)) unless marked otherwise.
 
-- A `HANDSHAKE` response whose `accepted` disagrees with the NACK flag is rejected (around line 777).
-- `HANDSHAKE` with `data_port == 0` is rejected (around line 726). Key-mode
-  `HANDSHAKE` with a nonzero `session_id` is rejected (around line 729).
+- A `HANDSHAKE` response whose `accepted` disagrees with the NACK flag is
+  rejected (`decode_s2c`).
+- `HANDSHAKE` with `data_port == 0` is rejected, as is a key-mode `HANDSHAKE`
+  with a nonzero `session_id` (`decode_c2s`).
 - `DISCOVERY` `active` other than 0 or 1 is rejected (`BodyReader::flag`).
 - Unknown reason, capture-state and request-type values are rejected as
-  `BadBody` (around lines 704, 793 and 700).
+  `BadBody` (`request_type`, `reason` and `decode_s2c`).
 - `PING` and `STATUS` bodies must be exactly `conn_id`. `CONFIGURE_CAPTURE` and
   `ACK` keep every byte after `conn_id` opaque.
-- A type valid only in the other direction gives `WrongDirection` (around lines
-  663 and 686). The encoder needs no such check, because `PcToC5` and `C5ToPc`
+- A type valid only in the other direction gives `WrongDirection` (`c2s_rules`
+  and `s2c_rules`). The encoder needs no such check, because `C2S` and `S2C`
   contain only their own types.
 - The encoder checks only string lengths, body size, attempt and `Auth`, not
-  `data_port` or `session_id` (section 4.4). The `expect` is described in section 5.
+  `data_port` or `session_id` (section 4.4). The `expect` calls are described in section 5.
 
 ## 9. Tests
 
