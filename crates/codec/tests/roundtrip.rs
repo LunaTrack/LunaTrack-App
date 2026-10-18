@@ -212,7 +212,10 @@ fn frame_pixel_count_is_exact() {
     assert!(matches!(events[0], DecodeEvent::Frame(_)));
     assert!(!matches!(
         events[0],
-        DecodeEvent::Discarded(DiscardReason::EarlyDelimiter)
+        DecodeEvent::Discarded {
+            reason: DiscardReason::EarlyDelimiter,
+            ..
+        }
     ));
     assert_eq!(FRAME_PIXELS, 224 * 224);
 }

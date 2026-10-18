@@ -3,8 +3,8 @@
 #![allow(dead_code)]
 
 use codec::{
-    CHUNK_BYTES, DecodeEvent, FRAME_PIXELS, FRAME_SIZE, Frame, StreamDecoder, StreamEncoder,
-    reconstruct,
+    CHUNK_BYTES, DecodeEvent, DiscardReason, FRAME_PIXELS, FRAME_SIZE, Frame, StreamDecoder,
+    StreamEncoder, reconstruct,
 };
 
 /// A full frame of pixels.
@@ -149,7 +149,18 @@ pub fn frames_of(events: Vec<DecodeEvent>) -> Vec<Frame> {
         .into_iter()
         .filter_map(|e| match e {
             DecodeEvent::Frame(f) => Some(f),
-            DecodeEvent::Discarded(_) => None,
+            DecodeEvent::Discarded { .. } => None,
+        })
+        .collect()
+}
+
+/// Discards of an event list as (reason, frames), with frames removed.
+pub fn discards_of(events: &[DecodeEvent]) -> Vec<(DiscardReason, u32)> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            DecodeEvent::Discarded { reason, frames } => Some((*reason, *frames)),
+            DecodeEvent::Frame(_) => None,
         })
         .collect()
 }

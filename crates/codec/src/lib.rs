@@ -10,11 +10,17 @@
 //! - [`StreamDecoder`] turns chunks of that stream into [`Frame`]s and recovers
 //!   from loss by hunting for the next delimiter.
 //! - [`StreamEncoder`] is the reference encoder used by the simulator and tests.
-//! - [`LossMonitor`] turns decode outcomes into restart requests.
-//! - [`ReceivePipeline`] chains the protocol sequencer, the decoders and the
-//!   monitor behind one datagram-in, frames-out interface.
+//! - [`StreamLossMonitor`] turns the decode outcomes of one stream into restart
+//!   requests.
+//! - [`ReceiveFront`] parses datagrams and reorders them, and
+//!   [`StreamPipeline`] decodes and monitors one camera. The front's
+//!   [`SequencerEvent`](protocol::SequencerEvent)s are routed by stream, so each
+//!   camera can run on its own worker thread.
+//! - [`ReceivePipeline`] composes one front and three stream pipelines on the
+//!   calling thread behind one datagram-in, frames-out interface.
 //!
-//! The crate is pure: no I/O, no clocks. Time is injected by the caller.
+//! The crate is pure: no I/O, no threads, no clocks. Time is injected by the
+//! caller.
 
 mod decoder;
 mod encoder;
@@ -28,5 +34,8 @@ pub use model::{
     CHUNK_BYTES, DELIMITER_FIRST_WORD, DELIMITER_SECOND_WORD, ESCAPE_BITS, FRAME_PIXELS,
     FRAME_SIZE, K, NEAR, NEAR_DENOM, Q_THRESH, SQ_SIZE, SYNC_ZERO_RUN,
 };
-pub use monitor::{LossMonitor, LossPolicy, RestartReason};
-pub use pipeline::{PipelineConfig, PipelineEvent, ReceivePipeline, StreamStats};
+pub use monitor::{LossPolicy, RestartReason, StreamLossMonitor};
+pub use pipeline::{
+    PipelineConfig, PipelineEvent, ReceiveFront, ReceivePipeline, StreamPipeline, StreamStats,
+    event_stream,
+};

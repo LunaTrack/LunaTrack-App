@@ -23,10 +23,21 @@ fn decode_prefixed(prefix: &[u8], frames: &[Pixels]) -> Vec<DecodeEvent> {
     decode_pieces(&pack(&bits), 2)
 }
 
-/// Asserts that `events` starts with a discard of `reason` followed by the
-/// frame `want`.
+/// A decoder that has seen `frames` complete, so it has a frame length
+/// estimate, and is then reset to a frame start like at an epoch start.
+fn warmed(frames: &[Pixels]) -> StreamDecoder {
+    let mut decoder = StreamDecoder::new();
+
+    decoder.push_chunk(&encode_stream(frames), &mut Vec::new());
+    decoder.reset();
+
+    decoder
+}
+
+/// Asserts that `events` starts with a one-frame discard of `reason` followed
+/// by the frame `want`.
 fn assert_discard_then_frame(events: &[DecodeEvent], reason: DiscardReason, want: &Pixels) {
-    assert_eq!(events[0], DecodeEvent::Discarded(reason));
+    assert_eq!(events[0], DecodeEvent::Discarded { reason, frames: 1 });
     assert_eq!(
         events[1],
         DecodeEvent::Frame(Frame {
@@ -55,11 +66,14 @@ fn resync_after_loss_at_every_chunk() {
 
         for (index, chunk) in bytes.as_chunks::<CHUNK_BYTES>().0.iter().enumerate() {
             if index == dropped {
-                decoder.mark_loss(&mut events);
+                decoder.mark_loss(BITS_PER_CHUNK);
             } else {
                 decoder.push_chunk(chunk, &mut events);
             }
         }
+
+        // One gap is reported at most once, when the hunt ends.
+        assert!(discards_of(&events).len() <= 1, "drop {dropped}");
 
         let got = frames_of(events);
 
@@ -84,23 +98,29 @@ fn resync_after_loss_at_every_chunk() {
     }
 }
 
-// mark_loss on a decoder that has consumed nothing of a frame only switches to
-// hunting, with no event.
+// mark_loss never emits: a gap at a frame start only switches to hunting, and
+// the discard is reported once, when the next delimiter ends the hunt.
 #[test]
-fn loss_at_frame_start_emits_nothing() {
+fn loss_at_frame_start_is_reported_at_resync() {
+    let frames = [random(1), smooth_noise(2)];
+    let bytes = encode_stream(&frames);
     let mut decoder = StreamDecoder::new();
     let mut events = Vec::new();
 
-    decoder.mark_loss(&mut events);
+    decoder.mark_loss(BITS_PER_CHUNK);
 
     assert!(events.is_empty());
     assert!(decoder.is_hunting());
+
+    decoder.push_chunk(&bytes, &mut events);
+
+    assert_discard_then_frame(&events, DiscardReason::Loss, &frames[1]);
 }
 
-// A loss in the middle of a frame discards it exactly once; a second loss while
-// hunting adds no event.
+// A loss in the middle of a frame is reported exactly once, at resync; a second
+// loss while hunting extends the span but adds no event.
 #[test]
-fn loss_mid_frame_emits_one_loss() {
+fn loss_mid_frame_is_reported_once_at_resync() {
     let bytes = encode_stream(&[random(7)]);
     let mut decoder = StreamDecoder::new();
     let mut events = Vec::new();
@@ -108,11 +128,15 @@ fn loss_mid_frame_emits_one_loss() {
     decoder.push_chunk(&bytes[..CHUNK_BYTES], &mut events);
     assert!(!decoder.is_hunting());
 
-    decoder.mark_loss(&mut events);
-    decoder.mark_loss(&mut events);
+    decoder.mark_loss(BITS_PER_CHUNK);
+    decoder.mark_loss(BITS_PER_CHUNK);
 
-    assert_eq!(events, vec![DecodeEvent::Discarded(DiscardReason::Loss)]);
+    assert!(events.is_empty(), "nothing is reported before the resync");
     assert!(decoder.is_hunting());
+
+    decoder.push_chunk(&bytes[CHUNK_BYTES..], &mut events);
+
+    assert_eq!(discards_of(&events), vec![(DiscardReason::Loss, 1)]);
 }
 
 // Hunting consumes arbitrary bits silently and syncs after the delimiter, so
@@ -125,7 +149,7 @@ fn hunting_skips_garbage_then_decodes_next_frame() {
     let mut decoder = StreamDecoder::new();
     let mut events = Vec::new();
 
-    decoder.mark_loss(&mut events);
+    decoder.mark_loss(BITS_PER_CHUNK);
     decoder.push_chunk(&bytes, &mut events);
 
     // The first frame is skipped while hunting; only the second decodes.
@@ -200,6 +224,51 @@ fn early_delimiter_keeps_sync() {
     assert_discard_then_frame(&events, DiscardReason::EarlyDelimiter, &frames[0]);
 }
 
+// A discard that starts a hunt waits for the resync, so a malformed frame and
+// the content skipped after it are reported once, with the original reason and
+// one frame's worth of span (the bad frame's start up to the next delimiter).
+#[test]
+fn malformed_discard_is_deferred_to_resync() {
+    let warm: Vec<Pixels> = (0..4).map(|i| smooth_noise(60 + i)).collect();
+    let frames = [smooth_noise(70), smooth_noise(71)];
+
+    // A bad escape at a frame start, then the skipped frame and a good one.
+    let mut prefix = Vec::new();
+    push_bits(&mut prefix, 0, 9);
+    push_bits(&mut prefix, 5, 7);
+
+    let mut decoder = warmed(&warm);
+    let mut events = Vec::new();
+
+    decoder.push_chunk(&pack(&prefix), &mut events);
+
+    assert!(events.is_empty(), "the discard waits for the resync");
+    assert!(decoder.is_hunting());
+
+    decoder.push_chunk(&encode_stream(&frames), &mut events);
+
+    assert_discard_then_frame(&events, DiscardReason::BadEscape, &frames[1]);
+    assert_eq!(discards_of(&events).len(), 1);
+}
+
+// A corrupted delimiter of 32 zeros must not resync at the following 0x0001:
+// the zeros of the malformed frame do not count, so the frame behind them is
+// skipped to its own delimiter instead of being decoded from the middle.
+#[test]
+fn zero_run_is_reset_when_a_malformed_frame_starts_a_hunt() {
+    let mut prefix = Vec::new();
+    push_bits(&mut prefix, 0, ESCAPE_BITS);
+    push_bits(&mut prefix, 0, ESCAPE_BITS);
+    push_bits(&mut prefix, 1, ESCAPE_BITS);
+
+    let frames = [random(30), smooth_noise(31)];
+    let events = decode_prefixed(&prefix, &frames);
+
+    // Frame 0 is skipped, not decoded: only the discard and frame 1 remain.
+    assert_discard_then_frame(&events, DiscardReason::BadDelimiter, &frames[1]);
+    assert_eq!(frames_of(events).len(), 1, "only frame 1 decodes");
+}
+
 // reset() in the middle of a frame (or while hunting) drops everything, and a
 // fresh stream then decodes completely.
 #[test]
@@ -219,10 +288,122 @@ fn reset_mid_frame_then_fresh_stream() {
     assert_eq!(got[..2], expected(&frames)[..]);
 
     // The same holds when the decoder was hunting before the reset.
-    decoder.mark_loss(&mut Vec::new());
+    decoder.mark_loss(BITS_PER_CHUNK);
     assert!(decoder.is_hunting());
     decoder.reset();
     assert!(!decoder.is_hunting());
+}
+
+// reset() drops a pending discard (nothing is reported for it later) but keeps
+// the frame length history, which a gap right after the reset still uses.
+#[test]
+fn reset_drops_pending_discard_and_keeps_history() {
+    let warm: Vec<Pixels> = (0..4).map(|i| smooth_noise(80 + i)).collect();
+    let (_, ends) = encode_stream_with_ends(&warm);
+    let frame_bits = ends[3] - ends[2];
+    let fresh = [smooth_noise(90), smooth_noise(91)];
+
+    let mut decoder = warmed(&warm);
+    let mut events = Vec::new();
+
+    // A pending discard is dropped: the fresh stream decodes with no report.
+    decoder.mark_loss(BITS_PER_CHUNK);
+    decoder.reset();
+    decoder.push_chunk(&encode_stream(&fresh), &mut events);
+
+    assert!(discards_of(&events).is_empty());
+    assert_eq!(frames_of(events)[..2], expected(&fresh)[..]);
+
+    // The kept history turns a gap of three frames into an estimate of about
+    // three (plus the frame skipped up to the delimiter); with no history it
+    // would be 1.
+    let mut decoder = warmed(&warm);
+    let mut events = Vec::new();
+
+    decoder.mark_loss(3 * frame_bits);
+    decoder.push_chunk(&encode_stream(&fresh), &mut events);
+
+    let discards = discards_of(&events);
+    assert!(
+        (3..=5).contains(&discards[0].1),
+        "estimate {} ignores the history",
+        discards[0].1
+    );
+}
+
+// The lost frames are estimated from the stream bits destroyed: with 14 frames
+// of similar size and about three of them swallowed by a gap, the single
+// report is within one of the number of frames that really did not decode.
+#[test]
+fn loss_estimate_counts_swallowed_frames() {
+    let frames: Vec<Pixels> = (0..14).map(|i| smooth_noise(100 + i)).collect();
+    let (bytes, ends) = encode_stream_with_ends(&frames);
+    let want = expected(&frames);
+
+    // The gap starts in the middle of frame 5 and ends in the middle of frame 8.
+    let first = ((ends[4] + ends[5]) / 2 / BITS_PER_CHUNK) as usize;
+    let last = ((ends[7] + ends[8]) / 2 / BITS_PER_CHUNK) as usize;
+
+    let mut decoder = StreamDecoder::new();
+    let mut events = Vec::new();
+
+    for (index, chunk) in bytes.as_chunks::<CHUNK_BYTES>().0.iter().enumerate() {
+        if index == first {
+            decoder.mark_loss((last - first) as u64 * BITS_PER_CHUNK);
+        }
+        if !(first..last).contains(&index) {
+            decoder.push_chunk(chunk, &mut events);
+        }
+    }
+
+    let discards = discards_of(&events);
+    let got = frames_of(events);
+    let missing = want.iter().filter(|w| !got.contains(w)).count();
+
+    assert!(missing >= 3, "the gap should swallow at least 3 frames");
+    assert_eq!(discards.len(), 1, "one gap is one report");
+    assert_eq!(discards[0].0, DiscardReason::Loss);
+    assert!(
+        discards[0].1.abs_diff(missing as u32) <= 1,
+        "estimated {} frames, {missing} did not decode",
+        discards[0].1
+    );
+}
+
+// One chunk lost inside a frame body costs one frame, however large the chunk
+// is compared with the frame.
+#[test]
+fn one_chunk_loss_inside_a_frame_is_one_frame() {
+    let frames: Vec<Pixels> = (0..12).map(|i| smooth_noise(120 + i)).collect();
+    let (bytes, ends) = encode_stream_with_ends(&frames);
+
+    let victim = ((ends[5] + ends[6]) / 2 / BITS_PER_CHUNK) as usize;
+    let mut decoder = StreamDecoder::new();
+    let mut events = Vec::new();
+
+    for (index, chunk) in bytes.as_chunks::<CHUNK_BYTES>().0.iter().enumerate() {
+        if index == victim {
+            decoder.mark_loss(BITS_PER_CHUNK);
+        } else {
+            decoder.push_chunk(chunk, &mut events);
+        }
+    }
+
+    assert_eq!(discards_of(&events), vec![(DiscardReason::Loss, 1)]);
+}
+
+// Before any frame has decoded there is no length to compare with, so even a
+// huge gap is reported as one frame.
+#[test]
+fn loss_before_any_frame_is_one_frame() {
+    let frames = [random(40), smooth_noise(41)];
+    let mut decoder = StreamDecoder::new();
+    let mut events = Vec::new();
+
+    decoder.mark_loss(100 * BITS_PER_CHUNK);
+    decoder.push_chunk(&encode_stream(&frames), &mut events);
+
+    assert_discard_then_frame(&events, DiscardReason::Loss, &frames[1]);
 }
 
 // The encoder's pending tail plus chunks reproduces the decoder input for a
@@ -246,4 +427,36 @@ fn encoder_chunks_feed_decoder() {
     decoder.push_chunk(encoder.pending_bytes(), &mut events);
 
     assert_eq!(frames_of(events)[..2], expected(&frames)[..]);
+}
+
+// The estimate never inflates an isolated loss: with smooth and noisy frames
+// alternating, one chunk lost inside a noisy frame is still one frame, even
+// though the frames decoded before it were much shorter.
+#[test]
+fn one_chunk_loss_in_a_noisy_frame_is_one_frame_with_mixed_content() {
+    let frames: Vec<Pixels> = (0..12)
+        .map(|i| {
+            if i % 2 == 0 {
+                smooth_noise(140 + i)
+            } else {
+                random(140 + i)
+            }
+        })
+        .collect();
+    let (bytes, ends) = encode_stream_with_ends(&frames);
+
+    // The middle of noisy frame 7, long after the decoder has seen smooth ones.
+    let victim = ((ends[6] + ends[7]) / 2 / BITS_PER_CHUNK) as usize;
+    let mut decoder = StreamDecoder::new();
+    let mut events = Vec::new();
+
+    for (index, chunk) in bytes.as_chunks::<CHUNK_BYTES>().0.iter().enumerate() {
+        if index == victim {
+            decoder.mark_loss(BITS_PER_CHUNK);
+        } else {
+            decoder.push_chunk(chunk, &mut events);
+        }
+    }
+
+    assert_eq!(discards_of(&events), vec![(DiscardReason::Loss, 1)]);
 }
