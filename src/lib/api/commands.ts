@@ -1,0 +1,77 @@
+import { invoke } from '@tauri-apps/api/core'
+import type { BuildInfo, DeviceView, NetworkInfo, SessionView, SimFaults, SimStarted, StatsView } from './types'
+
+/**
+ * Convert a rejection into an `Error`. Tauri rejects with a bare string (the Rust error's Display text).
+ *
+ * @param reason The rejection value.
+ */
+export function toError(reason: unknown): Error {
+    if (reason instanceof Error) return reason
+    if (typeof reason === 'string') return new Error(reason)
+
+    return new Error(String(reason))
+}
+
+/** `invoke` with the rejection normalized to `Error`. */
+async function call<T>(command: string, args?: Record<string, unknown>): Promise<T> {
+    try {
+        return await invoke<T>(command, args)
+    } catch (reason) {
+        throw toError(reason)
+    }
+}
+
+/** Build info; the only command that works when the client failed to start. */
+export const getBuildInfo = () => call<BuildInfo>('get_build_info')
+
+/** All known devices. */
+export const listDevices = () => call<DeviceView[]>('list_devices')
+
+/** Current session snapshot. */
+export const getSession = () => call<SessionView>('get_session')
+
+/** Current statistics snapshot. */
+export const getStats = () => call<StatsView>('get_stats')
+
+/** Broadcast a PROBE. */
+export const probe = () => call<void>('probe')
+
+/** Pair with a discovered device using its key (16 to 64 bytes). */
+export const pair = (deviceId: string, key: string) => call<void>('pair', { deviceId, key })
+
+/** Connect to a paired device. */
+export const connect = (deviceId: string) => call<void>('connect', { deviceId })
+
+/** Disconnect from the active device. */
+export const disconnect = () => call<void>('disconnect')
+
+/** Forget a device (disconnects first if active). */
+export const forget = (deviceId: string) => call<void>('forget', { deviceId })
+
+/** Enable or disable auto-connect for a device. */
+export const setAutoConnect = (deviceId: string, enabled: boolean) => call<void>('set_auto_connect', { deviceId, enabled })
+
+/** Start capture; resolves with the new epoch. */
+export const startCapture = () => call<number>('start_capture')
+
+/** Stop capture. */
+export const stopCapture = () => call<void>('stop_capture')
+
+/** Restart capture; resolves with the new epoch. */
+export const restartCapture = () => call<number>('restart_capture')
+
+/** Raw device status as lower-case hex. */
+export const getStatus = () => call<string>('get_status')
+
+/** Bound discovery and control addresses plus the data port. */
+export const getNetworkInfo = () => call<NetworkInfo>('get_network_info')
+
+/** Start the embedded simulator (embedded-sim builds only); an empty key generates one. */
+export const startEmbeddedSim = (key: string | null) => call<SimStarted>('start_embedded_sim', { key })
+
+/** Stop the embedded simulator. */
+export const stopEmbeddedSim = () => call<void>('stop_embedded_sim')
+
+/** Apply fault injection to the running embedded simulator. */
+export const setSimFaults = (faults: SimFaults) => call<void>('set_sim_faults', { faults })
