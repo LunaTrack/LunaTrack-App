@@ -11,6 +11,8 @@
 //!   from loss by hunting for the next delimiter.
 //! - [`StreamEncoder`] is the reference encoder used by the simulator and tests.
 //! - [`LossMonitor`] turns decode outcomes into restart requests.
+//! - [`ReceivePipeline`] chains the protocol sequencer, the decoders and the
+//!   monitor behind one datagram-in, frames-out interface.
 //!
 //! The crate is pure: no I/O, no clocks. Time is injected by the caller.
 
@@ -18,6 +20,7 @@ mod decoder;
 mod encoder;
 mod model;
 mod monitor;
+mod pipeline;
 
 pub use decoder::{DecodeEvent, DiscardReason, Frame, StreamDecoder};
 pub use encoder::{StreamEncoder, reconstruct};
@@ -26,3 +29,4 @@ pub use model::{
     FRAME_SIZE, K, NEAR, NEAR_DENOM, Q_THRESH, SQ_SIZE, SYNC_ZERO_RUN,
 };
 pub use monitor::{LossMonitor, LossPolicy, RestartReason};
+pub use pipeline::{PipelineConfig, PipelineEvent, ReceivePipeline, StreamStats};
