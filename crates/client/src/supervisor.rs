@@ -1,0 +1,508 @@
+//! Background tasks of the session.
+//!
+//! - `devices_loop` keeps the device list and the idle state current.
+//! - `auto_connect_loop` connects paired devices that show up (and reconnects
+//!   an offline one), probing while it waits.
+//! - `notice_loop` answers the receiver's restart requests with `RESTART_CAPTURE`.
+//! - `stats_loop` emits `Stats` events.
+//! - `ping_loop` (one per connection) pings the device and declares it offline.
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use codec::RestartReason;
+use protocol::{DeviceId, RequestKind};
+use tokio::sync::mpsc::UnboundedReceiver;
+use tokio::time::MissedTickBehavior;
+
+use crate::control::{Connection, RequestResult};
+use crate::events::{CaptureView, ClientEvent, LogLevel, SessionState};
+use crate::receiver::{Notice, ReceiverSnapshot};
+use crate::registry::format_device_id;
+use crate::session::{Inner, PongCheck};
+use crate::util::lock;
+
+/// First pause between failed `RESTART_CAPTURE` attempts; doubles up to the cap.
+const RESTART_BACKOFF_START: Duration = Duration::from_millis(250);
+
+/// Longest pause between failed `RESTART_CAPTURE` attempts.
+const RESTART_BACKOFF_MAX: Duration = Duration::from_secs(5);
+
+/// Starts the long-lived tasks.
+pub(crate) fn spawn_all(inner: &Arc<Inner>, notices: UnboundedReceiver<Notice>) {
+    let handles = vec![
+        tokio::spawn(devices_loop(Arc::clone(inner))),
+        tokio::spawn(auto_connect_loop(Arc::clone(inner))),
+        tokio::spawn(notice_loop(Arc::clone(inner), notices)),
+        tokio::spawn(stats_loop(Arc::clone(inner))),
+    ];
+
+    lock(&inner.tasks).extend(handles);
+}
+
+/// Publishes the device list whenever discovery changes it.
+async fn devices_loop(inner: Arc<Inner>) {
+    let mut shutdown = inner.shutdown_listener.clone();
+    let mut changes = inner.discovery.subscribe_changes();
+
+    // A device heard before this task subscribed would otherwise go unnoticed.
+    inner.refresh_idle_state();
+    inner.publish_devices();
+
+    loop {
+        tokio::select! {
+            () = shutdown.wait() => return,
+            changed = changes.changed() => {
+                if changed.is_err() {
+                    return;
+                }
+            }
+        }
+
+        inner.refresh_idle_state();
+        inner.publish_devices();
+    }
+}
+
+/// Connects to paired devices as they appear.
+///
+/// Every `DISCOVERY` and every reconnect interval it looks for a paired device
+/// that is free (not serving another PC), has auto-connect on, and is not
+/// suppressed or refused. While idle or offline it also probes, because a
+/// device serving nobody still answers a `PROBE`.
+async fn auto_connect_loop(inner: Arc<Inner>) {
+    let mut shutdown = inner.shutdown_listener.clone();
+    let mut heard = inner.discovery.subscribe_heard();
+    let interval = Duration::from_millis(inner.config.timing.reconnect_interval_ms.max(1));
+
+    let mut tick = tokio::time::interval(interval);
+    tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+
+    loop {
+        let periodic = tokio::select! {
+            () = shutdown.wait() => return,
+            _ = heard.changed() => false,
+            _ = tick.tick() => true,
+        };
+
+        if periodic {
+            probe_known_devices(&inner).await;
+        }
+
+        auto_connect_once(&inner, interval).await;
+    }
+}
+
+/// Probes for the devices an idle or offline client would connect to.
+async fn probe_known_devices(inner: &Inner) {
+    let resting = matches!(
+        lock(&inner.session).state,
+        SessionState::Idle | SessionState::Discovered | SessionState::Offline
+    );
+    let addrs: Vec<_> = {
+        let registry = lock(&inner.registry);
+
+        registry
+            .devices()
+            .iter()
+            .filter(|d| d.auto_connect)
+            .map(|d| (d.device_id, d.last_addr))
+            .collect()
+    };
+    if !resting || addrs.is_empty() {
+        return;
+    }
+
+    // A failed probe is retried at the next tick.
+    let _ = inner.discovery.probe().await;
+    for (id, addr) in addrs {
+        if let Some(addr) = addr {
+            let _ = inner.discovery.probe_at(addr, id).await;
+        }
+    }
+}
+
+/// One pass of the automatic connection logic.
+async fn auto_connect_once(inner: &Arc<Inner>, gap: Duration) {
+    let auto_ids: Vec<DeviceId> = lock(&inner.registry)
+        .devices()
+        .iter()
+        .filter(|d| d.auto_connect)
+        .map(|d| d.device_id)
+        .collect();
+    if auto_ids.is_empty() {
+        return;
+    }
+
+    // A free, paired, welcome device that was not tried a moment ago.
+    let now = Instant::now();
+    let candidate = {
+        let session = lock(&inner.session);
+        if !matches!(
+            session.state,
+            SessionState::Idle | SessionState::Discovered | SessionState::Offline
+        ) {
+            return;
+        }
+
+        inner.discovery.snapshot().into_iter().find(|d| {
+            !d.active
+                && auto_ids.contains(&d.device_id)
+                && !session.needs_pairing.contains(&d.device_id)
+                && !session.suppressed.contains(&d.device_id)
+                && session
+                    .last_attempt
+                    .get(&d.device_id)
+                    .is_none_or(|t| now.duration_since(*t) >= gap)
+        })
+    };
+    let Some(candidate) = candidate else {
+        note_takeover(inner);
+
+        return;
+    };
+
+    // An operation in flight (a user's pair or connect) wins.
+    let Ok(op) = inner.op_lock.try_lock() else {
+        return;
+    };
+
+    let quiet = {
+        let mut session = lock(&inner.session);
+        if !matches!(
+            session.state,
+            SessionState::Idle | SessionState::Discovered | SessionState::Offline
+        ) {
+            return;
+        }
+
+        session.last_attempt.insert(candidate.device_id, now);
+
+        // An offline device is retried without flicker in the state.
+        matches!(session.state, SessionState::Offline)
+            && session
+                .active
+                .as_ref()
+                .is_some_and(|a| a.device_id == candidate.device_id)
+    };
+
+    inner.log(
+        LogLevel::Info,
+        format!("connecting to {}", format_device_id(&candidate.device_id)),
+    );
+    if let Err(error) = inner.establish(&op, candidate.device_id, None, quiet).await {
+        tracing::debug!("automatic connection failed: {error}");
+    }
+}
+
+/// Handles restart requests from the receiver one at a time.
+async fn notice_loop(inner: Arc<Inner>, mut notices: UnboundedReceiver<Notice>) {
+    let mut shutdown = inner.shutdown_listener.clone();
+
+    loop {
+        let notice = tokio::select! {
+            () = shutdown.wait() => return,
+            notice = notices.recv() => notice,
+        };
+        let Some(Notice::RestartRequested { epoch, reason }) = notice else {
+            return;
+        };
+
+        tokio::select! {
+            () = shutdown.wait() => return,
+            () = recover(&inner, epoch, reason) => {}
+        }
+    }
+}
+
+/// Sustained loss: `RESTART_CAPTURE` until the device starts a new epoch.
+///
+/// The receiver has already stopped itself. State is `Recovering` until
+/// `EPOCH_STARTED`; failed attempts are retried with a growing pause. The loop
+/// ends when the connection goes away or the user stops or restarts capture.
+async fn recover(inner: &Arc<Inner>, epoch: u16, reason: RestartReason) {
+    let text = format!("{reason:?}");
+
+    // Only a request about the epoch we are decoding is current.
+    let (generation, restarts) = {
+        let mut session = lock(&inner.session);
+        let current = matches!(
+            session.state,
+            SessionState::Connected { epoch: Some(e), .. } if e == epoch
+        );
+        if !current {
+            return;
+        }
+
+        session.restarts += 1;
+        session.last_restart_reason = Some(text.clone());
+        session.state = SessionState::Recovering {
+            reason: text.clone(),
+        };
+
+        (session.generation, session.restarts)
+    };
+    tracing::warn!(epoch, restarts, reason = %text, "automatic restart requested");
+    inner.emit(LogLevel::Warn, format!("restarting capture: {text}"));
+    inner.publish_session();
+
+    let mut backoff = RESTART_BACKOFF_START;
+    loop {
+        let guard = inner.control.lock_state().await;
+
+        // The user may have stopped capture, or the link may be gone, meanwhile.
+        let conn = {
+            let session = lock(&inner.session);
+            let recovering = matches!(session.state, SessionState::Recovering { .. });
+            if !recovering || session.generation != generation {
+                return;
+            }
+
+            session.active.as_ref().and_then(|a| a.conn.clone())
+        };
+        let Some(conn) = conn else { return };
+
+        let result = inner
+            .control
+            .request_locked(&guard, &conn, RequestKind::Restart)
+            .await;
+
+        // Apply a success while holding the lock, so nothing interleaves.
+        match result {
+            RequestResult::EpochStarted(new_epoch) => {
+                if inner.set_connected(generation, CaptureView::Running, Some(new_epoch)) {
+                    inner.receiver.start_epoch(new_epoch);
+                    tracing::info!(epoch = new_epoch, restarts, "capture restarted after loss");
+                    inner.emit(
+                        LogLevel::Info,
+                        format!("capture restarted, epoch {new_epoch}"),
+                    );
+                }
+                return;
+            }
+            RequestResult::Disconnected => return,
+            other => {
+                inner.log(LogLevel::Warn, format!("restart request failed: {other:?}"));
+            }
+        }
+        drop(guard);
+
+        tokio::time::sleep(backoff).await;
+        backoff = (backoff * 2).min(RESTART_BACKOFF_MAX);
+    }
+}
+
+/// Computes rates and emits `Stats` events.
+async fn stats_loop(inner: Arc<Inner>) {
+    let mut shutdown = inner.shutdown_listener.clone();
+    let interval = Duration::from_millis(inner.config.timing.stats_interval_ms.max(10));
+
+    let mut tick = tokio::time::interval(interval);
+    tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut last_sent = None;
+    let mut summary = Summary::new(
+        Duration::from_millis(inner.config.timing.summary_interval_ms.max(10)),
+        inner.receiver.snapshot(),
+    );
+
+    loop {
+        tokio::select! {
+            () = shutdown.wait() => return,
+            _ = tick.tick() => {}
+        }
+
+        update_rates(&inner);
+        summary.tick(&inner);
+
+        // Quiet clients stay quiet: only changed values are emitted.
+        let stats = inner.stats_view();
+        if last_sent.as_ref() != Some(&stats) {
+            last_sent = Some(stats.clone());
+            let _ = inner.events.send(ClientEvent::Stats(stats));
+        }
+    }
+}
+
+/// The periodic INFO summary of a capture, per stream.
+///
+/// Figures cover the time since the previous summary, so they show the
+/// recent rate rather than the average of the whole capture.
+struct Summary {
+    interval: Duration,
+    at: Instant,
+    previous: ReceiverSnapshot,
+}
+
+impl Summary {
+    fn new(interval: Duration, snapshot: ReceiverSnapshot) -> Self {
+        Self {
+            interval,
+            at: Instant::now(),
+            previous: snapshot,
+        }
+    }
+
+    /// Logs the summary when it is due and a capture is running.
+    fn tick(&mut self, inner: &Inner) {
+        if self.at.elapsed() < self.interval {
+            return;
+        }
+
+        let snapshot = inner.receiver.snapshot();
+        let seconds = self.at.elapsed().as_secs_f64().max(0.001);
+
+        // Counters restart with a connection, so a smaller value only means a
+        // new baseline.
+        let epoch = match lock(&inner.session).state {
+            SessionState::Connected {
+                epoch: Some(epoch), ..
+            } => Some(epoch),
+            _ => None,
+        };
+        if let Some(epoch) = epoch {
+            for stream in 0..snapshot.streams.len() {
+                let (new, old) = (&snapshot.streams[stream], &self.previous.streams[stream]);
+                let decoded = new.frames_decoded.saturating_sub(old.frames_decoded);
+
+                tracing::info!(
+                    stream,
+                    epoch,
+                    fps = (decoded as f64 / seconds * 10.0).round() / 10.0,
+                    chunks_lost = new.sequencer.lost.saturating_sub(old.sequencer.lost),
+                    frames_discarded = new.frames_discarded.saturating_sub(old.frames_discarded),
+                    window_s = seconds.round() as u64,
+                    "capture summary"
+                );
+            }
+        }
+
+        self.at = Instant::now();
+        self.previous = snapshot;
+    }
+}
+
+/// Logs once when the offline device reports an active PC connection.
+///
+/// Either another PC took the device over, or the device still holds our
+/// dead connection until its idle timeout. Automatic connection waits for the
+/// device to be free again; only an explicit `connect` takes it over.
+fn note_takeover(inner: &Inner) {
+    let device = {
+        let mut session = lock(&inner.session);
+        let Some(active) = session.active.as_ref().filter(|_| !session.takeover_noted) else {
+            return;
+        };
+        if !matches!(session.state, SessionState::Offline) {
+            return;
+        }
+
+        let id = active.device_id;
+        let taken = inner.discovery.get(&id).is_some_and(|d| d.active);
+        if !taken {
+            return;
+        }
+
+        session.takeover_noted = true;
+
+        id
+    };
+
+    tracing::info!(
+        device = %device.short(),
+        "device reports an active PC connection (another PC took it over, or its idle timeout is still running); waiting"
+    );
+}
+
+/// Derives per-second rates from the counter change since the last tick.
+fn update_rates(inner: &Inner) {
+    let snapshot = inner.receiver.snapshot();
+    let mut rates = lock(&inner.rates);
+
+    let now = Instant::now();
+    if let Some(at) = rates.at {
+        let seconds = now.duration_since(at).as_secs_f32().max(0.001);
+        let previous: ReceiverSnapshot = rates.previous;
+
+        for stream in 0..3 {
+            let (new, old) = (&snapshot.streams[stream], &previous.streams[stream]);
+            let records = |s: &codec::StreamStats| {
+                s.sequencer.released + s.sequencer.duplicates + s.sequencer.stale
+            };
+
+            rates.records_per_s[stream] =
+                records(new).saturating_sub(records(old)) as f32 / seconds;
+            rates.decode_fps[stream] =
+                new.frames_decoded.saturating_sub(old.frames_decoded) as f32 / seconds;
+        }
+    }
+
+    rates.at = Some(now);
+    rates.previous = snapshot;
+}
+
+/// Pings the device every interval; too many missed `PONG`s mean offline.
+///
+/// A `PING` is never retransmitted: each round sends a new one and waits up to
+/// one interval for its answer.
+pub(crate) async fn ping_loop(inner: Arc<Inner>, conn: Arc<Connection>, generation: u64) {
+    let mut shutdown = inner.shutdown_listener.clone();
+    let interval = Duration::from_millis(inner.config.ping_interval_ms.max(1));
+    let limit = inner.config.offline_after_missed_pings.max(1);
+    let mut missed = 0u32;
+    let mut mismatches = 0u32;
+
+    loop {
+        let sent = Instant::now();
+
+        let result = tokio::select! {
+            () = shutdown.wait() => return,
+            result = inner.control.ping(&conn, interval) => result,
+        };
+
+        match result {
+            RequestResult::Pong { capture_state, .. } => {
+                missed = 0;
+
+                // A mismatch must persist for two PONGs before it is acted on,
+                // so a reply racing a capture change cannot trigger it.
+                let check = inner.on_pong(generation, capture_state, sent.elapsed());
+                mismatches = if check == PongCheck::Consistent {
+                    0
+                } else {
+                    mismatches + 1
+                };
+                if mismatches >= 2 {
+                    mismatches = 0;
+                    tracing::info!(
+                        ?check,
+                        generation,
+                        "PONG disagrees with the followed epoch; reconciling"
+                    );
+                    match check {
+                        PongCheck::NoEpoch => inner.reconcile_restart(generation).await,
+                        PongCheck::DeviceStopped => inner.reconcile_stopped(generation).await,
+                        PongCheck::Consistent => {}
+                    }
+                }
+            }
+
+            RequestResult::Timeout => {
+                missed += 1;
+                tracing::warn!(missed, limit, generation, "PING unanswered");
+                if missed >= limit {
+                    inner.go_offline(generation);
+                    return;
+                }
+            }
+
+            // The connection was closed or replaced: this loop is obsolete.
+            _ => return,
+        }
+
+        let next = tokio::time::Instant::from_std(sent + interval);
+        tokio::select! {
+            () = shutdown.wait() => return,
+            () = tokio::time::sleep_until(next) => {}
+        }
+    }
+}

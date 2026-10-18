@@ -6,4 +6,5 @@
 pub mod codec;
 pub mod keys;
 pub mod replay;
+mod summary;
 pub mod types;

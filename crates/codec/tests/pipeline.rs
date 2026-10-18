@@ -460,7 +460,7 @@ fn corrupted_datagram_is_a_loss() {
 // traffic decodes cleanly.
 #[test]
 fn sustained_loss_requests_one_restart_then_stops() {
-    let mut traffic = make_traffic(1, 8, 5);
+    let mut traffic = make_traffic(1, 16, 5);
     let mut seen = 0;
     traffic.wire.retain(|d| {
         if d.stream != 1 {
@@ -476,7 +476,11 @@ fn sustained_loss_requests_one_restart_then_stops() {
     let [(at, reason)] = rig.restarts[..] else {
         panic!("expected exactly one restart, got {:?}", rig.restarts);
     };
-    assert!(matches!(reason, RestartReason::LossRate { stream: 1, .. }));
+    // With ten frames needed for the frame ratio, the chunk ratio may fire first.
+    assert!(matches!(
+        reason,
+        RestartReason::LossRate { stream: 1, .. } | RestartReason::ChunkLoss { stream: 1, .. }
+    ));
     assert!(at < traffic.wire.len(), "the restart came before the end");
 
     // After the request nothing is accepted and nothing is asked again.

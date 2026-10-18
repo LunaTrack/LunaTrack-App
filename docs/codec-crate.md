@@ -300,7 +300,7 @@ Test `chunk_window_prunes_by_bucket` checks the bucket behaviour, and
 | --- | --- | --- |
 | `window_ms` | 2000 | Length of the sliding window, rounded up to 100 ms buckets |
 | `max_discard_ratio` | 0.30 | Restart when `discarded / frames` exceeds this |
-| `min_frames` | 4 | The frame ratio is judged only with at least this many frames (0 acts as 1) |
+| `min_frames` | 10 | The frame ratio is judged only with at least this many frames (0 acts as 1) |
 | `max_chunk_loss_ratio` | 0.10 | Restart when `lost / chunks` exceeds this |
 | `min_chunks` | 100 | The chunk ratio is judged only with at least this many chunks (0 acts as 1) |
 | `stall_ms` | 1000 | Restart when a stream decodes no frame for this long |
@@ -640,7 +640,7 @@ There are 53 `#[test]` functions: 52 run by default and one is `#[ignore]`.
 | --- | --- |
 | `below_threshold_no_restart` | Exactly 30 % discarded does not fire; window counts |
 | `ratio_over_threshold_requests_restart` | Over 30 % with enough frames fires `LossRate`; a discard event counts as the frames it stands for |
-| `ratio_needs_min_frames` | Three of three is ignored; the fourth frame fires |
+| `ratio_needs_min_frames` | Nine of nine is ignored; the tenth frame fires |
 | `window_prunes_old_events` | Events older than the window stop counting; events inside it count |
 | `chunk_loss_fires_above_ratio_only` | The chunk ratio fires above 10 %; exactly 10 % is allowed |
 | `chunk_loss_needs_min_chunks` | The chunk ratio is not judged below `min_chunks`, even at 50 % loss |

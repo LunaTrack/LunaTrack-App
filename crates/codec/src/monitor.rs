@@ -40,7 +40,7 @@ impl Default for LossPolicy {
         Self {
             window_ms: 2000,
             max_discard_ratio: 0.30,
-            min_frames: 4,
+            min_frames: 10,
             max_chunk_loss_ratio: 0.10,
             min_chunks: 100,
             stall_ms: 1000,
