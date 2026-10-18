@@ -4,7 +4,7 @@ mod common;
 
 use std::time::Duration;
 
-use client::{Client, SessionState};
+use client::{Client, SessionState, StreamStatsView};
 use codec::reconstruct;
 use common::*;
 use sim::{FaultConfig, SimHandle, synthetic_frame};
@@ -256,6 +256,61 @@ async fn a_stopped_device_ends_the_followed_epoch() {
     assert_eq!(stopped, Err(client::ClientError::Timeout));
     wait_for(Duration::from_secs(10), "the epoch to be dropped", || {
         epoch_of(&client).is_none() && is_connected(&client)
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn statistics_are_kept_after_disconnect_and_reset_by_the_next_connection() {
+    // Property: counters belong to one connection. They stay readable after a
+    // disconnect, and the next accepted handshake zeroes all of them before
+    // any capture starts; a new capture then counts from zero.
+    let dir = TempDir::new("statsreset");
+    let (_sim, client) = connected_pair(&dir, |_| {}).await;
+    let mut log = FrameLog::new(client.take_frame_receiver().expect("frame receiver"));
+    client.start_capture().await.expect("start capture");
+    log.until(LIMIT, "frames of every stream", |l| {
+        (0..3).all(|s| l.count(s) >= 3)
+    })
+    .await;
+    wait_for(LIMIT, "decoded frames in the statistics", || {
+        client.stats().streams.iter().all(|s| s.frames_decoded >= 3)
+    })
+    .await;
+
+    client.disconnect().await.expect("disconnect");
+
+    // The last connection stays inspectable, and nothing changes it any more.
+    let kept = client.stats();
+    assert!(kept.streams.iter().all(|s| s.frames_decoded >= 3));
+    assert!(kept.streams.iter().all(|s| s.frames_forwarded >= 1));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let later = client.stats();
+    assert_eq!(later.streams.len(), 3);
+    for (before, after) in kept.streams.iter().zip(&later.streams) {
+        assert_eq!(before.frames_decoded, after.frames_decoded);
+    }
+
+    client.connect(sim_id()).await.expect("connect again");
+
+    // Everything is zero before the first capture of the new connection.
+    let fresh = client.stats();
+    let zero: Vec<StreamStatsView> = (0..3)
+        .map(|stream| StreamStatsView {
+            stream,
+            ..StreamStatsView::default()
+        })
+        .collect();
+    assert_eq!(fresh.streams, zero);
+    assert_eq!(fresh.bad_datagrams, 0);
+    assert_eq!(fresh.foreign_datagrams, 0);
+    assert_eq!(fresh.control.restarts, 0);
+    assert_eq!(fresh.control.last_restart_reason, None);
+
+    // A new capture counts again.
+    client.start_capture().await.expect("start capture again");
+    wait_for(LIMIT, "frames of the new connection", || {
+        client.stats().streams.iter().all(|s| s.frames_decoded >= 1)
     })
     .await;
 }

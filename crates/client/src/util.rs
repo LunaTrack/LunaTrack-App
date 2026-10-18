@@ -1,7 +1,8 @@
 //! Small shared helpers: hex, wall clock, randomness and the shutdown signal.
 
+use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rand::Rng;
 use tokio::sync::watch;
@@ -101,5 +102,100 @@ impl Shutdown {
                 return;
             }
         }
+    }
+}
+
+/// Limits a kind of repetitive log line to one per interval.
+///
+/// Each kind is limited on its own. The line that gets through reports how
+/// many were swallowed since the previous one, so nothing is lost silently.
+pub(crate) struct LogThrottle {
+    interval: Duration,
+    kinds: HashMap<&'static str, Window>,
+}
+
+/// Throttle state of one kind.
+struct Window {
+    opened: Instant,
+    suppressed: u64,
+}
+
+impl LogThrottle {
+    /// A throttle that lets one line per `interval` and kind through.
+    pub(crate) fn new(interval: Duration) -> Self {
+        Self {
+            interval,
+            kinds: HashMap::new(),
+        }
+    }
+
+    /// Whether a line of `kind` may be logged now. `Some(n)` means yes, with
+    /// `n` lines of that kind suppressed since the last one that got through.
+    pub(crate) fn allow(&mut self, kind: &'static str) -> Option<u64> {
+        self.allow_at(kind, Instant::now())
+    }
+
+    /// [`allow`](Self::allow) with an explicit clock, for tests.
+    fn allow_at(&mut self, kind: &'static str, now: Instant) -> Option<u64> {
+        let Some(window) = self.kinds.get_mut(kind) else {
+            self.kinds.insert(
+                kind,
+                Window {
+                    opened: now,
+                    suppressed: 0,
+                },
+            );
+
+            return Some(0);
+        };
+
+        // Inside the interval: swallow the line and count it.
+        if now.saturating_duration_since(window.opened) < self.interval {
+            window.suppressed += 1;
+
+            return None;
+        }
+
+        let suppressed = window.suppressed;
+        window.opened = now;
+        window.suppressed = 0;
+
+        Some(suppressed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn throttle_passes_one_line_per_interval_and_kind() {
+        // Property: the first line passes, the rest of the interval is
+        // counted, the next interval's line reports the count, and kinds do
+        // not affect each other.
+        let mut throttle = LogThrottle::new(Duration::from_secs(1));
+        let start = Instant::now();
+
+        assert_eq!(throttle.allow_at("crc", start), Some(0));
+        assert_eq!(
+            throttle.allow_at("crc", start + Duration::from_millis(10)),
+            None
+        );
+        assert_eq!(
+            throttle.allow_at("crc", start + Duration::from_millis(900)),
+            None
+        );
+        assert_eq!(
+            throttle.allow_at("magic", start + Duration::from_millis(900)),
+            Some(0)
+        );
+        assert_eq!(
+            throttle.allow_at("crc", start + Duration::from_millis(1000)),
+            Some(2)
+        );
+        assert_eq!(
+            throttle.allow_at("crc", start + Duration::from_millis(1001)),
+            None
+        );
     }
 }

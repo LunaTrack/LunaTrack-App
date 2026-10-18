@@ -37,6 +37,9 @@ pub struct Timing {
 
     /// Interval of `Stats` events (at most 10 Hz by default).
     pub stats_interval_ms: u64,
+
+    /// Interval of the INFO capture summary in the log while capturing.
+    pub summary_interval_ms: u64,
 }
 
 impl Default for Timing {
@@ -48,6 +51,7 @@ impl Default for Timing {
             discovery_expiry_ms: 5000,
             discovery_wait_ms: 3000,
             stats_interval_ms: 100,
+            summary_interval_ms: 10_000,
         }
     }
 }

@@ -18,6 +18,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver as FrameReceiver;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -82,9 +83,16 @@ pub(crate) struct SessionData {
     pub generation: u64,
 
     pub ping_task: Option<JoinHandle<()>>,
+
+    /// Control counters. Like the receiver's, they belong to one connection:
+    /// they survive epochs, restarts, disconnects and offline periods, and
+    /// start over when the next connection is accepted.
     pub rtt_ms: Option<f32>,
     pub restarts: u32,
     pub last_restart_reason: Option<String>,
+
+    /// The takeover of the offline device was already logged.
+    pub takeover_noted: bool,
 }
 
 /// How a `PONG` compares with the epoch the client follows.
@@ -130,6 +138,9 @@ pub(crate) struct Inner {
     pub op_lock: tokio::sync::Mutex<()>,
     pub shutdown: ShutdownTrigger,
     pub shutdown_listener: Shutdown,
+
+    /// Set by the first `stop_everything`, so the shutdown is logged once.
+    stopping: AtomicBool,
     pub tasks: Mutex<Vec<JoinHandle<()>>>,
     frames: Mutex<Option<FrameReceiver<FrameUpdate>>>,
 }
@@ -183,6 +194,7 @@ impl Client {
                 rtt_ms: None,
                 restarts: 0,
                 last_restart_reason: None,
+                takeover_noted: false,
             }),
             events: broadcast::channel(EVENT_CAPACITY).0,
             published: Mutex::new(Published::default()),
@@ -190,12 +202,20 @@ impl Client {
             op_lock: tokio::sync::Mutex::new(()),
             shutdown,
             shutdown_listener: listener,
+            stopping: AtomicBool::new(false),
             tasks: Mutex::new(vec![discovery_task, control_task]),
             frames: Mutex::new(Some(frames)),
         });
 
         supervisor::spawn_all(&inner, notice_rx);
-        inner.log(
+        tracing::info!(
+            discovery = %inner.discovery.local_addr(),
+            control = %inner.control.local_addr(),
+            data_port = inner.receiver.local_port(),
+            pc_name = %inner.config.pc_name,
+            "client started, sockets bound"
+        );
+        inner.emit(
             LogLevel::Info,
             format!(
                 "client started: discovery {}, control {}, data port {}",
@@ -323,7 +343,8 @@ impl Client {
             session.suppressed.remove(&device_id);
             session.last_attempt.remove(&device_id);
         }
-        self.inner.log(
+        tracing::info!(device = %device_id.short(), "device forgotten");
+        self.inner.emit(
             LogLevel::Info,
             format!("forgot device {}", format_device_id(&device_id)),
         );
@@ -414,6 +435,15 @@ impl Inner {
             LogLevel::Error => tracing::error!("{message}"),
         }
 
+        self.emit(level, message);
+    }
+
+    /// Sends a line to subscribers only.
+    ///
+    /// For events that the caller logs to `tracing` itself, with fields. Only
+    /// user-relevant INFO and above belongs here; the UI is no place for
+    /// packet traces.
+    pub(crate) fn emit(&self, level: LogLevel, message: String) {
         // No subscriber is not an error.
         let _ = self.events.send(ClientEvent::Log(LogLine {
             ts_unix_ms: unix_ms(),
@@ -693,6 +723,7 @@ impl Inner {
             let mut lost = None;
             if live && session.generation == generation {
                 session.state = SessionState::Offline;
+                session.takeover_noted = false;
                 session.rtt_ms = None;
                 if let Some(active) = session.active.as_mut() {
                     active.conn = None;
@@ -709,7 +740,11 @@ impl Inner {
             self.receiver.stop();
             self.receiver.set_peer(None);
             self.control.close();
-            self.log(LogLevel::Warn, "device stopped answering; offline");
+            tracing::warn!(device = %device_id.short(), generation, "device stopped answering; offline");
+            self.emit(
+                LogLevel::Warn,
+                "device stopped answering; offline".to_owned(),
+            );
             self.publish_all();
         }
     }
@@ -800,6 +835,7 @@ impl Inner {
             RequestResult::EpochStarted(epoch) => {
                 if self.set_connected(generation, CaptureView::Running, Some(epoch)) {
                     self.receiver.start_epoch(epoch);
+                    tracing::info!(epoch, generation, "reconciliation restart accepted");
                 }
             }
             other => self.log(LogLevel::Warn, format!("restart failed: {other:?}")),
@@ -853,6 +889,9 @@ impl Inner {
             (None, None) => return Err(ClientError::NotPaired),
         };
         let pairing = key.is_some();
+        if pairing {
+            tracing::info!(device = %device_id.short(), "pairing started");
+        }
         let hints: Vec<SocketAddr> = known.iter().filter_map(|k| k.last_addr).collect();
 
         if !quiet {
@@ -879,7 +918,7 @@ impl Inner {
 
         match self.handshake(device_id, credential, &hints).await {
             Ok((established, offer)) => {
-                self.finish_connect(device_id, established, &offer);
+                self.finish_connect(device_id, established, &offer, pairing);
 
                 Ok(())
             }
@@ -925,6 +964,26 @@ impl Inner {
             // A nonce is good for one handshake whatever the answer was.
             self.discovery.spend_nonce(&device_id);
 
+            match &outcome {
+                Ok(established) => tracing::info!(
+                    device = %device_id.short(),
+                    server = %offer.addr,
+                    conn = %format_args!("{:#010x}", established.connection.conn_id()),
+                    attempt = attempt + 1,
+                    "handshake accepted"
+                ),
+                Err(ClientError::Rejected { reason, text }) => tracing::info!(
+                    device = %device_id.short(),
+                    server = %offer.addr,
+                    reason = reason.name(),
+                    text = %text,
+                    attempt = attempt + 1,
+                    "handshake rejected"
+                ),
+                // Timeouts are logged where they happen, with the retransmissions.
+                Err(_) => {}
+            }
+
             match outcome {
                 Ok(established) => return Ok((established, offer)),
 
@@ -951,8 +1010,14 @@ impl Inner {
         device_id: DeviceId,
         established: Established,
         offer: &DiscoveredDevice,
+        pairing: bool,
     ) {
         let server = established.connection.server();
+        let (session_id, conn_id) = (established.session_id, established.connection.conn_id());
+
+        // Statistics belong to one connection: the previous one (kept for
+        // inspection until now) ends here, whichever device it was with.
+        self.reset_stats();
 
         let device = KnownDevice {
             device_id,
@@ -967,11 +1032,12 @@ impl Inner {
         };
         if let Err(error) = lock(&self.registry).upsert(device) {
             // The session works for this run; it just will not survive a restart.
-            self.log(LogLevel::Error, format!("cannot save the pairing: {error}"));
+            self.log(LogLevel::Warn, format!("cannot save the pairing: {error}"));
         }
 
-        let generation = {
+        let (generation, back_online) = {
             let mut session = lock(&self.session);
+            let back_online = matches!(session.state, SessionState::Offline);
             session.generation += 1;
             session.rtt_ms = None;
             session.needs_pairing.remove(&device_id);
@@ -985,7 +1051,9 @@ impl Inner {
                 capture: CaptureView::Stopped,
                 epoch: None,
             };
-            session.generation
+            session.takeover_noted = false;
+
+            (session.generation, back_online)
         };
 
         self.receiver.set_peer(Some(server.ip().to_canonical()));
@@ -997,11 +1065,35 @@ impl Inner {
         ));
         lock(&self.session).ping_task = Some(task);
 
-        self.log(
+        if pairing {
+            tracing::info!(device = %device_id.short(), session = %session_id.short(), "pairing succeeded");
+        }
+        tracing::info!(
+            device = %device_id.short(),
+            name = %offer.name,
+            addr = %server,
+            conn = %format_args!("{conn_id:#010x}"),
+            generation,
+            "{}",
+            if back_online { "device back online, connected" } else { "connected" }
+        );
+        self.emit(
             LogLevel::Info,
             format!("connected to {} at {server}", offer.name),
         );
         self.publish_all();
+    }
+
+    /// Zeroes the per-connection counters: the receiver's and the control
+    /// session's. The receiver must be stopped, which `teardown` ensures.
+    fn reset_stats(&self) {
+        self.receiver.reset_stats();
+        *lock(&self.rates) = RateState::default();
+
+        let mut session = lock(&self.session);
+        session.restarts = 0;
+        session.last_restart_reason = None;
+        session.rtt_ms = None;
     }
 
     /// Records a failed handshake.
@@ -1073,7 +1165,11 @@ impl Inner {
             session.state = self.idle_state();
         }
 
-        self.log(LogLevel::Info, "disconnected");
+        match device_id {
+            Some(id) => tracing::info!(device = %id.short(), "disconnected on request"),
+            None => tracing::info!("disconnect requested, nothing was connected"),
+        }
+        self.emit(LogLevel::Info, "disconnected".to_owned());
         self.publish_all();
     }
 
@@ -1091,6 +1187,13 @@ impl Inner {
             return Err(ClientError::Disconnected);
         }
 
+        let name = match kind {
+            RequestKind::Start => "START",
+            RequestKind::Stop => "STOP",
+            _ => "RESTART",
+        };
+        tracing::info!(request = name, generation, "capture change requested");
+
         let result = self
             .control
             .request_locked(&guard, &conn, kind.clone())
@@ -1102,6 +1205,7 @@ impl Inner {
             (RequestKind::Stop, RequestResult::Ack(_)) => {
                 self.receiver.stop();
                 self.set_connected(generation, CaptureView::Stopped, None);
+                tracing::info!(generation, "capture stopped");
 
                 Ok(0)
             }
@@ -1109,6 +1213,12 @@ impl Inner {
             (RequestKind::Start | RequestKind::Restart, RequestResult::EpochStarted(epoch)) => {
                 if self.set_connected(generation, CaptureView::Running, Some(epoch)) {
                     self.receiver.start_epoch(epoch);
+                    tracing::info!(
+                        request = name,
+                        epoch,
+                        generation,
+                        "EPOCH_STARTED, receiver follows the new epoch"
+                    );
                 }
 
                 Ok(epoch)
@@ -1122,6 +1232,11 @@ impl Inner {
 
     /// Signals shutdown, aborts the tasks and releases the sockets.
     fn stop_everything(&self) {
+        // `shutdown` and `Drop` both come here; log the first one.
+        if !self.stopping.swap(true, Ordering::Relaxed) {
+            tracing::info!("client shutting down");
+        }
+
         self.shutdown.fire();
 
         if let Some(task) = lock(&self.session).ping_task.take() {

@@ -95,15 +95,5 @@ impl Serialize for ClientError {
 
 /// The specification's upper-case name of a reason code.
 pub fn reason_name(reason: ReasonCode) -> &'static str {
-    match reason {
-        ReasonCode::Ok => "OK",
-        ReasonCode::BadProof => "BAD_PROOF",
-        ReasonCode::UnknownSession => "UNKNOWN_SESSION",
-        ReasonCode::StaleNonce => "STALE_NONCE",
-        ReasonCode::WrongDevice => "WRONG_DEVICE",
-        ReasonCode::Unsupported => "UNSUPPORTED",
-        ReasonCode::Busy => "BUSY",
-        ReasonCode::Failed => "FAILED",
-        ReasonCode::Timeout => "TIMEOUT",
-    }
+    reason.name()
 }

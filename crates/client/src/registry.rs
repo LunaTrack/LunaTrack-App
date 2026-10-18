@@ -151,6 +151,8 @@ impl Registry {
             }
         }
 
+        tracing::info!(devices = devices.len(), "registry loaded");
+
         Ok(Self { path, devices })
     }
 
@@ -219,8 +221,12 @@ impl Registry {
             // Do not leave the temporary file behind.
             let _ = fs::remove_file(&temp);
 
+            tracing::warn!(error = %e, "registry could not be saved");
+
             return Err(registry_error(&self.path, e));
         }
+
+        tracing::info!(devices = self.devices.len(), "registry saved");
 
         Ok(())
     }

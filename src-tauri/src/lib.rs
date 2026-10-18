@@ -25,13 +25,28 @@ use state::AppState;
 /// Name of the event that carries every `ClientEvent` to the frontend.
 pub const CLIENT_EVENT: &str = "client-event";
 
-/// Logs to stderr; `RUST_LOG` overrides the default `info` level.
+/// Filter used when `RUST_LOG` is not set: `info` everywhere, plus `debug` for
+/// the `client` crate (every control packet) in debug builds.
+fn default_filter() -> &'static str {
+    if cfg!(debug_assertions) {
+        "info,client=debug"
+    } else {
+        "info"
+    }
+}
+
+/// Logs to stderr with uptime timestamps and targets. `RUST_LOG` overrides
+/// the default filter, for example `RUST_LOG=client=trace`.
 fn init_logging() {
-    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    // An unset or malformed `RUST_LOG` falls back to the default.
+    let filter =
+        EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(default_filter()));
 
     // A second initialisation (tests, embedding) is harmless.
     let _ = tracing_subscriber::fmt()
         .with_env_filter(filter)
+        .with_timer(tracing_subscriber::fmt::time::uptime())
+        .with_target(true)
         .with_writer(std::io::stderr)
         .try_init();
 }

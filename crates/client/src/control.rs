@@ -32,6 +32,7 @@ use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
 use crate::error::ClientError;
+use crate::packets;
 use crate::util::{Shutdown, lock, random_bytes, truncate_utf8};
 
 /// The txid of a handshake; session requests continue from 2.
@@ -170,9 +171,15 @@ struct Shared {
 impl Shared {
     /// Routes one received datagram.
     fn dispatch(&self, datagram: &[u8], src: SocketAddr) {
-        let Ok(decoded) = decode_s2c(datagram) else {
-            return;
+        let decoded = match decode_s2c(datagram) {
+            Ok(decoded) => decoded,
+            Err(error) => {
+                packets::dropped_with(src, datagram.len(), "decode error", error);
+
+                return;
+            }
         };
+        packets::received(src, &decoded, datagram.len());
 
         let (conn_id, expect, result) = match decoded.message {
             // Handshake responses are verified by the handshake itself.
@@ -180,12 +187,19 @@ impl Shared {
                 if let Some(tx) = lock(&self.handshake).as_ref() {
                     // The handshake may have just ended; a lost copy is harmless.
                     let _ = tx.send((src, datagram.to_vec()));
+                } else {
+                    packets::dropped(src, datagram.len(), "no handshake in progress");
                 }
+
                 return;
             }
 
             // DISCOVERY belongs to the discovery socket.
-            S2C::Discovery { .. } => return,
+            S2C::Discovery { .. } => {
+                packets::dropped(src, datagram.len(), "DISCOVERY on the control socket");
+
+                return;
+            }
 
             S2C::Pong {
                 conn_id,
@@ -222,21 +236,51 @@ impl Shared {
         };
 
         // Spec validation step 5: right endpoint, right connection, valid tag.
-        let Some(conn) = self.conn.read().ok().and_then(|c| c.clone()) else {
+        let Some(conn) = self.current() else {
+            packets::dropped(src, datagram.len(), "no connection");
+
             return;
         };
-        if src != conn.server || conn_id != conn.conn_id || !verify_message(datagram, &conn.key) {
+        if src != conn.server {
+            packets::dropped_with(
+                src,
+                datagram.len(),
+                "foreign source",
+                format_args!("connection is with {}", conn.server),
+            );
+
+            return;
+        }
+        if conn_id != conn.conn_id {
+            packets::dropped_with(
+                src,
+                datagram.len(),
+                "wrong conn_id",
+                format_args!("got {conn_id:#010x}, expected {:#010x}", conn.conn_id),
+            );
+
+            return;
+        }
+        if !verify_message(datagram, &conn.key) {
+            packets::dropped(src, datagram.len(), "trailer verification failed");
+
             return;
         }
 
         // Only the first authentic answer to an outstanding txid counts.
+        let txid = decoded.header.txid;
         let mut pending = lock(&self.pending);
-        if pending
-            .get(&decoded.header.txid)
-            .is_some_and(|p| p.expect == expect)
-            && let Some(waiter) = pending.remove(&decoded.header.txid)
+        if pending.get(&txid).is_some_and(|p| p.expect == expect)
+            && let Some(waiter) = pending.remove(&txid)
         {
             let _ = waiter.tx.send(result);
+        } else {
+            packets::dropped_with(
+                src,
+                datagram.len(),
+                "unexpected or duplicate txid",
+                format_args!("txid {txid}"),
+            );
         }
     }
 
@@ -390,6 +434,7 @@ impl ControlClient {
                 .send_to(&datagram, params.server)
                 .await
                 .map_err(|e| ClientError::Io(format!("handshake: {e}")))?;
+            packets::sent(params.server, &datagram);
 
             // Accept the first usable answer until this transmission's wait is over.
             let deadline = Instant::now() + *wait;
@@ -406,6 +451,12 @@ impl ControlClient {
             }
         }
 
+        tracing::warn!(
+            server = %params.server,
+            attempts = self.schedule.len(),
+            "handshake unanswered after every retransmission"
+        );
+
         Err(ClientError::Timeout)
     }
 
@@ -418,15 +469,39 @@ impl ControlClient {
         src: SocketAddr,
         bytes: &[u8],
     ) -> Option<Result<Established, ClientError>> {
+        // Every early return below drops the reply; the log says why.
         if src != params.server {
+            packets::dropped_with(
+                src,
+                bytes.len(),
+                "foreign source",
+                format_args!("handshake is with {}", params.server),
+            );
+
             return None;
         }
 
-        let decoded = decode_s2c(bytes).ok()?;
+        let decoded = match decode_s2c(bytes) {
+            Ok(decoded) => decoded,
+            Err(error) => {
+                packets::dropped_with(src, bytes.len(), "decode error", error);
+
+                return None;
+            }
+        };
         if decoded.header.txid != HANDSHAKE_TXID {
+            packets::dropped_with(
+                src,
+                bytes.len(),
+                "unexpected txid",
+                format_args!("txid {}", decoded.header.txid),
+            );
+
             return None;
         }
         let S2C::Handshake(response) = decoded.message else {
+            packets::dropped(src, bytes.len(), "not a HANDSHAKE answer");
+
             return None;
         };
 
@@ -439,6 +514,8 @@ impl ControlClient {
         }
 
         if response.conn_id == 0 {
+            packets::dropped(src, bytes.len(), "accepted without a conn_id");
+
             return None;
         }
 
@@ -446,12 +523,16 @@ impl ControlClient {
         let session_key = match key_source {
             KeySource::Device(key) => {
                 if response.session_id == SessionId::default() {
+                    packets::dropped(src, bytes.len(), "accepted without a session id");
+
                     return None;
                 }
                 derive_session_key(key, &params.device_id, &response.session_id)
             }
             KeySource::Session { id, key } => {
                 if response.session_id != **id {
+                    packets::dropped(src, bytes.len(), "session id differs from ours");
+
                     return None;
                 }
                 SessionKey::clone(key)
@@ -461,6 +542,8 @@ impl ControlClient {
 
         // The accept is authentic only if it verifies under the new key.
         if !verify_message(bytes, &conn_key) {
+            packets::dropped(src, bytes.len(), "trailer verification failed");
+
             return None;
         }
 
@@ -559,12 +642,25 @@ impl ControlClient {
                 break;
             };
 
-            if let Err(e) = self.socket.send_to(&datagram, conn.server).await {
-                tracing::warn!("control send failed: {e}");
+            match self.socket.send_to(&datagram, conn.server).await {
+                Ok(_) => packets::sent(conn.server, &datagram),
+                Err(e) => tracing::warn!("control send failed: {e}"),
             }
 
             match timeout(*wait, &mut rx).await {
-                Ok(Ok(result)) => return result,
+                Ok(Ok(result)) => {
+                    // The C5 refusing a request of ours is never expected.
+                    if let RequestResult::Nack(reason, text) = &result {
+                        tracing::warn!(
+                            txid,
+                            reason = reason.name(),
+                            text = %text,
+                            "request {message} refused"
+                        );
+                    }
+
+                    return result;
+                }
                 // The waiter was dropped: the connection ended.
                 Ok(Err(_)) => return RequestResult::Disconnected,
                 Err(_) => {}
@@ -572,6 +668,15 @@ impl ControlClient {
         }
 
         lock(&self.shared.pending).remove(&txid);
+
+        // A ping is never retransmitted; its loop reports the miss itself.
+        if schedule.len() > 1 {
+            tracing::warn!(
+                txid,
+                attempts = schedule.len(),
+                "request {message} unanswered after every retransmission"
+            );
+        }
 
         RequestResult::Timeout
     }

@@ -156,7 +156,11 @@ async fn auto_connect_once(inner: &Arc<Inner>, gap: Duration) {
                     .is_none_or(|t| now.duration_since(*t) >= gap)
         })
     };
-    let Some(candidate) = candidate else { return };
+    let Some(candidate) = candidate else {
+        note_takeover(inner);
+
+        return;
+    };
 
     // An operation in flight (a user's pair or connect) wins.
     let Ok(op) = inner.op_lock.try_lock() else {
@@ -220,7 +224,7 @@ async fn recover(inner: &Arc<Inner>, epoch: u16, reason: RestartReason) {
     let text = format!("{reason:?}");
 
     // Only a request about the epoch we are decoding is current.
-    let generation = {
+    let (generation, restarts) = {
         let mut session = lock(&inner.session);
         let current = matches!(
             session.state,
@@ -235,9 +239,11 @@ async fn recover(inner: &Arc<Inner>, epoch: u16, reason: RestartReason) {
         session.state = SessionState::Recovering {
             reason: text.clone(),
         };
-        session.generation
+
+        (session.generation, session.restarts)
     };
-    inner.log(LogLevel::Warn, format!("restarting capture: {text}"));
+    tracing::warn!(epoch, restarts, reason = %text, "automatic restart requested");
+    inner.emit(LogLevel::Warn, format!("restarting capture: {text}"));
     inner.publish_session();
 
     let mut backoff = RESTART_BACKOFF_START;
@@ -266,7 +272,8 @@ async fn recover(inner: &Arc<Inner>, epoch: u16, reason: RestartReason) {
             RequestResult::EpochStarted(new_epoch) => {
                 if inner.set_connected(generation, CaptureView::Running, Some(new_epoch)) {
                     inner.receiver.start_epoch(new_epoch);
-                    inner.log(
+                    tracing::info!(epoch = new_epoch, restarts, "capture restarted after loss");
+                    inner.emit(
                         LogLevel::Info,
                         format!("capture restarted, epoch {new_epoch}"),
                     );
@@ -293,6 +300,10 @@ async fn stats_loop(inner: Arc<Inner>) {
     let mut tick = tokio::time::interval(interval);
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut last_sent = None;
+    let mut summary = Summary::new(
+        Duration::from_millis(inner.config.timing.summary_interval_ms.max(10)),
+        inner.receiver.snapshot(),
+    );
 
     loop {
         tokio::select! {
@@ -301,6 +312,7 @@ async fn stats_loop(inner: Arc<Inner>) {
         }
 
         update_rates(&inner);
+        summary.tick(&inner);
 
         // Quiet clients stay quiet: only changed values are emitted.
         let stats = inner.stats_view();
@@ -309,6 +321,96 @@ async fn stats_loop(inner: Arc<Inner>) {
             let _ = inner.events.send(ClientEvent::Stats(stats));
         }
     }
+}
+
+/// The periodic INFO summary of a capture, per stream.
+///
+/// Figures cover the time since the previous summary, so they show the
+/// recent rate rather than the average of the whole capture.
+struct Summary {
+    interval: Duration,
+    at: Instant,
+    previous: ReceiverSnapshot,
+}
+
+impl Summary {
+    fn new(interval: Duration, snapshot: ReceiverSnapshot) -> Self {
+        Self {
+            interval,
+            at: Instant::now(),
+            previous: snapshot,
+        }
+    }
+
+    /// Logs the summary when it is due and a capture is running.
+    fn tick(&mut self, inner: &Inner) {
+        if self.at.elapsed() < self.interval {
+            return;
+        }
+
+        let snapshot = inner.receiver.snapshot();
+        let seconds = self.at.elapsed().as_secs_f64().max(0.001);
+
+        // Counters restart with a connection, so a smaller value only means a
+        // new baseline.
+        let epoch = match lock(&inner.session).state {
+            SessionState::Connected {
+                epoch: Some(epoch), ..
+            } => Some(epoch),
+            _ => None,
+        };
+        if let Some(epoch) = epoch {
+            for stream in 0..snapshot.streams.len() {
+                let (new, old) = (&snapshot.streams[stream], &self.previous.streams[stream]);
+                let decoded = new.frames_decoded.saturating_sub(old.frames_decoded);
+
+                tracing::info!(
+                    stream,
+                    epoch,
+                    fps = (decoded as f64 / seconds * 10.0).round() / 10.0,
+                    chunks_lost = new.sequencer.lost.saturating_sub(old.sequencer.lost),
+                    frames_discarded = new.frames_discarded.saturating_sub(old.frames_discarded),
+                    window_s = seconds.round() as u64,
+                    "capture summary"
+                );
+            }
+        }
+
+        self.at = Instant::now();
+        self.previous = snapshot;
+    }
+}
+
+/// Logs once when the offline device reports an active PC connection.
+///
+/// Either another PC took the device over, or the device still holds our
+/// dead connection until its idle timeout. Automatic connection waits for the
+/// device to be free again; only an explicit `connect` takes it over.
+fn note_takeover(inner: &Inner) {
+    let device = {
+        let mut session = lock(&inner.session);
+        let Some(active) = session.active.as_ref().filter(|_| !session.takeover_noted) else {
+            return;
+        };
+        if !matches!(session.state, SessionState::Offline) {
+            return;
+        }
+
+        let id = active.device_id;
+        let taken = inner.discovery.get(&id).is_some_and(|d| d.active);
+        if !taken {
+            return;
+        }
+
+        session.takeover_noted = true;
+
+        id
+    };
+
+    tracing::info!(
+        device = %device.short(),
+        "device reports an active PC connection (another PC took it over, or its idle timeout is still running); waiting"
+    );
 }
 
 /// Derives per-second rates from the counter change since the last tick.
@@ -371,6 +473,11 @@ pub(crate) async fn ping_loop(inner: Arc<Inner>, conn: Arc<Connection>, generati
                 };
                 if mismatches >= 2 {
                     mismatches = 0;
+                    tracing::info!(
+                        ?check,
+                        generation,
+                        "PONG disagrees with the followed epoch; reconciling"
+                    );
                     match check {
                         PongCheck::NoEpoch => inner.reconcile_restart(generation).await,
                         PongCheck::DeviceStopped => inner.reconcile_stopped(generation).await,
@@ -381,6 +488,7 @@ pub(crate) async fn ping_loop(inner: Arc<Inner>, conn: Arc<Connection>, generati
 
             RequestResult::Timeout => {
                 missed += 1;
+                tracing::warn!(missed, limit, generation, "PING unanswered");
                 if missed >= limit {
                     inner.go_offline(generation);
                     return;

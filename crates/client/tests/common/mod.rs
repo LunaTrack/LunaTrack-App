@@ -8,6 +8,7 @@
 
 use std::net::{SocketAddr, UdpSocket};
 use std::path::{Path, PathBuf};
+use std::sync::Once;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
@@ -117,9 +118,28 @@ pub fn client_config(state_dir: &Path, discovery_port: u16, sim_addr: SocketAddr
             discovery_expiry_ms: 5000,
             discovery_wait_ms: 2000,
             stats_interval_ms: 50,
+            summary_interval_ms: 10_000,
         },
         ..ClientConfig::default()
     }
+}
+
+/// Prints the client's log to stderr when `FACIAL_TEST_LOG` holds a filter,
+/// for example `FACIAL_TEST_LOG=client=debug cargo test -p client -- --nocapture`.
+/// Without the variable the tests stay silent.
+pub fn init_logging() {
+    static ONCE: Once = Once::new();
+
+    ONCE.call_once(|| {
+        let Ok(filter) = std::env::var("FACIAL_TEST_LOG") else {
+            return;
+        };
+
+        let _ = tracing_subscriber::fmt()
+            .with_env_filter(filter)
+            .with_writer(std::io::stderr)
+            .try_init();
+    });
 }
 
 /// Starts a client with the standard test configuration.
@@ -129,6 +149,8 @@ pub async fn start_client(
     sim_addr: SocketAddr,
     tweak: impl FnOnce(&mut ClientConfig),
 ) -> Client {
+    init_logging();
+
     let mut config = client_config(state_dir, discovery_port, sim_addr);
     tweak(&mut config);
 

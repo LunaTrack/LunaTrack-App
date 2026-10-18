@@ -19,6 +19,7 @@ use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
 use crate::error::ClientError;
+use crate::packets;
 use crate::util::{Shutdown, lock};
 
 /// How often the table is checked for expired entries.
@@ -184,6 +185,7 @@ impl Discovery {
             .send_to(&datagram, target)
             .await
             .map_err(|e| ClientError::Io(format!("probe: {e}")))?;
+        packets::sent(target, &datagram);
 
         Ok(())
     }
@@ -265,13 +267,27 @@ async fn run(
             () = shutdown.wait() => return,
 
             _ = prune.tick() => {
-                let removed = {
+                // Entries are removed under the lock and logged after it.
+                let expired: Vec<DiscoveredDevice> = {
                     let mut table = lock(&table);
-                    let before = table.devices.len();
-                    table.devices.retain(|_, d| d.last_seen.elapsed() < expiry);
-                    table.devices.len() != before
+                    let ids: Vec<DeviceId> = table
+                        .devices
+                        .iter()
+                        .filter(|(_, d)| d.last_seen.elapsed() >= expiry)
+                        .map(|(id, _)| *id)
+                        .collect();
+
+                    ids.iter().filter_map(|id| table.devices.remove(id)).collect()
                 };
-                if removed {
+                for device in &expired {
+                    tracing::info!(
+                        device = %device.device_id.short(),
+                        name = %device.name,
+                        silent_ms = device.last_seen.elapsed().as_millis() as u64,
+                        "device expired (no DISCOVERY)"
+                    );
+                }
+                if !expired.is_empty() {
                     changes.send_modify(|n| *n += 1);
                 }
             }
@@ -289,8 +305,16 @@ async fn run(
                     }
                 };
 
-                let Ok(decoded) = decode_s2c(&buf[..len]) else { continue };
+                let decoded = match decode_s2c(&buf[..len]) {
+                    Ok(decoded) => decoded,
+                    Err(error) => {
+                        packets::dropped_with(src, len, "decode error", error);
+                        continue;
+                    }
+                };
+                packets::received(src, &decoded, len);
                 let S2C::Discovery { device_id, nonce, active, name } = decoded.message else {
+                    packets::dropped(src, len, "not a DISCOVERY");
                     continue;
                 };
 
@@ -305,11 +329,21 @@ async fn run(
                 };
                 let changed = {
                     let mut table = lock(&table);
-                    let changed = table
-                        .devices
-                        .get(&device_id)
-                        .is_none_or(|old| visible_change(old, &entry));
+                    let old = table.devices.get(&device_id);
+                    let changed = old.is_none_or(|old| visible_change(old, &entry));
+
+                    // Only the first sighting is lifecycle news; the rest is the 1 Hz beat.
+                    if old.is_none() {
+                        tracing::info!(
+                            device = %device_id.short(),
+                            addr = %src,
+                            name = %entry.name,
+                            active,
+                            "device discovered"
+                        );
+                    }
                     table.devices.insert(device_id, entry);
+
                     changed
                 };
 

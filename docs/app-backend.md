@@ -36,9 +36,10 @@ The frontend is not wired to these commands yet. The GUI has not been driven end
 
 | File | Contents |
 | --- | --- |
-| [`lib.rs`](../crates/client/src/lib.rs) | Crate docs and the public re-exports. Modules `receiver`, `supervisor` and `util` are private. |
+| [`lib.rs`](../crates/client/src/lib.rs) | Crate docs and the public re-exports. Modules `packets`, `receiver`, `supervisor` and `util` are private. |
 | [`config.rs`](../crates/client/src/config.rs) | `ClientConfig`, `Timing`, `DEFAULT_DISCOVERY_PORT`, `DEFAULT_CONTROL_PORT`. |
 | [`error.rs`](../crates/client/src/error.rs) | `ClientError`. It serializes to its `Display` text. `reason_name` maps a reason code to its spec name. |
+| [`packets.rs`](../crates/client/src/packets.rs) | DEBUG lines for control packets and drops (section 11.6). Private. |
 | [`events.rs`](../crates/client/src/events.rs) | UI-facing types: `ClientEvent`, `DeviceView`, `SessionState`, `SessionView`, `StatsView`, `StreamStatsView`, `ControlStatsView`, `LogLine`, `LogLevel`, `CaptureView`, `FrameUpdate`. |
 | [`registry.rs`](../crates/client/src/registry.rs) | `Registry` (the `devices.json` file), `KnownDevice`, `format_device_id`, `parse_device_id`. |
 | [`discovery.rs`](../crates/client/src/discovery.rs) | `Discovery`: the discovery socket, the table of heard devices, probes and fresh nonces. |
@@ -80,6 +81,7 @@ Ports are the only addresses that come from configuration. The spec ports are th
 | `discovery_expiry_ms` | `5000` | A device unseen for this long leaves the table. |
 | `discovery_wait_ms` | `3000` | How long a handshake waits for a usable `DISCOVERY`. |
 | `stats_interval_ms` | `100` | Interval of `Stats` events. The loop clamps it to at least 10 ms. |
+| `summary_interval_ms` | `10000` | Interval of the INFO capture summary in the log while capturing (section 11.6). Clamped to at least 10 ms. |
 
 ### 3.3 What is configurable
 
@@ -372,6 +374,27 @@ and `stale` come from the sequencer, the frame counters from the pipeline,
 datagram counts from the receiver. `control` holds `pingRttMs`, `restarts` and
 `lastRestartReason`.
 
+**Counters are per connection.** They persist across epochs and automatic
+restarts within one connection. They are kept, and still readable, after a
+disconnect or an offline period, so the user can inspect the last connection.
+They are reset to zero when the next connection to any device is established,
+that is, when a handshake is accepted (`Inner::finish_connect`). A failed
+handshake changes nothing. The reset covers:
+
+- the receiver: `DataReceiver::reset_stats` makes the receiver thread stop,
+  rebuild its `ReceiveFront` (zeroing the sequencer counters), clear the
+  early-record stash and zero the datagram, forwarded and superseded counters.
+  Each worker rebuilds its `StreamPipeline` (zeroing decoded, discarded and
+  window counts) and publishes the zeros before the call returns. Frames still
+  waiting for the UI are dropped;
+- the rate state, so `recordsPerS` and `decodeFps` start at 0;
+- the control counters: `restarts`, `lastRestartReason` and `pingRttMs`.
+
+The receiver is stopped when this happens (`teardown` ran before the handshake),
+so no capture counts toward the new connection before its first epoch.
+The test `statistics_are_kept_after_disconnect_and_reset_by_the_next_connection`
+covers it: capture, disconnect (counters stay), connect (all zero), capture again.
+
 ## 9. Events and views
 
 ### 9.1 Serde shapes
@@ -580,7 +603,7 @@ Scripts in [`package.json`](../package.json) that matter for M5 and M6:
 ### 11.1 Startup
 
 1. `main.rs` sets the Windows subsystem for release builds and calls `facial_v2_pc_lib::run()`.
-2. `run()` calls `init_logging()`. The filter comes from `RUST_LOG`, with `info` as the default. Output goes to stderr. A second initialization is ignored.
+2. `run()` calls `init_logging()`. The filter comes from `RUST_LOG`; the default is `info`, plus `debug` for the `client` crate in debug builds (section 11.6). Output goes to stderr with uptime timestamps and targets. A second initialization is ignored.
 3. The builder registers `setup`, then the invoke handler. The handler list depends on the feature (section 10.1).
 4. `setup` calls `build_state`:
    - `start_client` takes `app.path().app_config_dir()`, creates the directory, and builds `ClientConfig { state_dir, ..ClientConfig::default() }`.
@@ -617,12 +640,52 @@ The client's `Drop` aborts the tasks and joins the receiver threads, which may b
 
 The `greet` command and the opener plugin of the Tauri template are gone. There is no `tauri-plugin-opener` in `Cargo.toml`, nothing registers an opener plugin in `lib.rs`, and the capability file has no opener permission. `Cargo.toml` still lists `authors = ["you"]` and the template description, which are cosmetic.
 
-### 11.6 Tracing
+### 11.6 Logging
 
-Client `tracing` events go to stderr. `Inner::log` also sends each line as a
-`ClientEvent::Log`, with levels mapped one to one. Simulator lines go to the `sim`
-target at `info`. `RUST_LOG` overrides the default filter, for example
-`RUST_LOG=client=debug`.
+The client logs with `tracing` and structured fields. Output goes to stderr with
+uptime timestamps and targets. Targets are module paths (`client::session`,
+`client::packets`, `client::receiver`, ...). Secrets never reach the log: device
+key, session key, connection key, proofs, nonces and trailers are not printed, and
+ids are shortened (`0102..0708`).
+
+**Default filter** (`init_logging` in `src-tauri/src/lib.rs`): `info` for everything,
+plus `debug` for the `client` crate in debug builds (`cfg!(debug_assertions)`).
+Release builds default to `info`. `RUST_LOG` overrides it (an unset or invalid value
+falls back to the default). The embedded simulator logs to the `sim` target at `info`.
+
+**Changing the level:**
+
+```text
+RUST_LOG=client=trace pnpm tauri:dev:sim            # bash
+$env:RUST_LOG='client=trace'; pnpm tauri:dev:sim    # PowerShell
+RUST_LOG=info,client::packets=debug                 # only the control packets
+RUST_LOG=warn                                       # quiet
+```
+
+For the `client` tests, set `FACIAL_TEST_LOG` (same filter syntax) and add
+`-- --nocapture`: `FACIAL_TEST_LOG=client=debug cargo test -p client --test capture -- --nocapture`.
+
+| Level | What it shows |
+| --- | --- |
+| `error` | Unrecoverable failures only (the client could not start). |
+| `warn` | Retransmission exhaustion (handshake, requests), unanswered pings (`missed`/`limit`), a NACK to our request, registry write errors, restart failures, a device going offline, an automatic restart request, socket errors. |
+| `info` | Lifecycle: client start (bound discovery, control and data addresses) and shutdown; device discovered and expired; pairing started and succeeded (short session id); handshake accepted or rejected (reason); connected, disconnected, back online; capture change requested, `EPOCH_STARTED` (epoch); capture restarted after loss; PONG reconciliation; a device that reports an active PC after it went offline; registry loaded, saved, device forgotten; the first frame of each epoch per stream; a capture summary every `summary_interval_ms` (10 s) per stream (fps, chunks lost, frames discarded over the interval). |
+| `debug` | Every control packet in both directions, one line each (`client::packets`): direction `C2S`/`S2C`, peer, txid, attempt, flags, body length and the message summary from the protocol crate. Retransmissions show as `attempt=N`. Dropped datagrams with the reason (decode error, trailer verification failed, wrong `conn_id`, foreign source, unexpected or duplicate txid). Every `DISCOVERY` received and `PROBE` sent. Data plane: sequences declared lost, decoder discards (reason, frames), stale, duplicate and other-epoch records, rejected datagrams (bad CRC, length, ...), foreign data sources, receiver epoch changes and resets. The data-plane lines are limited to one per second per kind, with the number of suppressed lines in `suppressed`. |
+| `trace` | One line per accepted data datagram: stream, epoch, seq, outcome. Very frequent. |
+
+Sample at `debug`:
+
+```text
+INFO  client::session: pairing started device=5349..0001
+DEBUG client::packets: HANDSHAKE mode=key device=5349..0001 data_port=59957 name="test-pc" dir="C2S" peer=127.0.0.1:59956 txid=1 attempt=1 flags=0x00 body_len=58
+DEBUG client::packets: HANDSHAKE accepted session=9be7..b1e0 conn=0x1edfcebb dir="S2C" peer=127.0.0.1:59956 txid=1 attempt=1 flags=0x01 body_len=17
+INFO  client::session: handshake accepted device=5349..0001 server=127.0.0.1:59956 conn=0x1edfcebb attempt=1
+DEBUG client::packets: PONG conn=0x1edfcebb state=Running epoch=1 dir="S2C" peer=127.0.0.1:59956 txid=4 attempt=1 flags=0x01 body_len=7
+```
+
+`Inner::log` still sends INFO and above to subscribers as `ClientEvent::Log`, with
+levels mapped one to one. `Inner::emit` does the same for lifecycle events that the
+caller logs itself with fields. Packets and data-plane lines never reach the UI.
 
 ## 12. Windows test-harness note
 
@@ -642,11 +705,12 @@ Counted from the sources (`#[test]` and `#[tokio::test]`).
 | File | Tests | What it covers |
 | --- | --- | --- |
 | `crates/client/src/events.rs` (unit) | 2 | Serde shape of `ClientEvent` and `SessionState` (adjacent and internal tags, camelCase). `ClientError` serializes to its text. |
+| `crates/client/src/util.rs` (unit) | 1 | The log throttle lets one line per interval and kind through and counts the rest. |
 | `crates/client/src/registry.rs` (unit) | 4 | Save and load round trip, no temp file left, damaged file untouched, forget persists, device id hex. |
 | `crates/client/tests/pairing.rs` | 8 | Discovery lists the simulator. Probe finds a quiet one. Silent devices expire. Pairing stores a derived session, never the key. Wrong key gives `BAD_PROOF` and stores nothing. Short key refused locally. A restarted client resumes with the stored session, and disconnect stops auto-reconnect. Forget removes the entry. |
 | `crates/client/tests/liveness.rs` | 4 | A silent device goes offline and reconnects by itself. A second client takes over, and the first does not steal it back. Simultaneous state changes never meet `BUSY`. Junk datagrams on the control socket are ignored. |
-| `crates/client/tests/capture.rs` | 6 | Frames of all streams equal the reference reconstruction, and stop with capture. Sustained loss causes a restart, and frames resume. Isolated loss does not restart. Foreign datagrams are counted and ignored. A running device without a known epoch gets a restart. A stopped device ends the followed epoch. |
-| **client total** | **24** | |
+| `crates/client/tests/capture.rs` | 7 | Statistics are kept after a disconnect and reset by the next connection. Frames of all streams equal the reference reconstruction, and stop with capture. Sustained loss causes a restart, and frames resume. Isolated loss does not restart. Foreign datagrams are counted and ignored. A running device without a known epoch gets a restart. A stopped device ends the followed epoch. |
+| **client total** | **26** | |
 | `src-tauri/tests/commands.rs` | 5 | Device id validation. Errors serialize as bare strings. Status bytes are hex. Commands answer through a mock app. A failed startup is reported. |
 | `src-tauri/tests/frames.rs` | 2 | Packed frame layout and offsets. Header size keeps pixels word-aligned. |
 | `src-tauri/tests/sim.rs` | 2 | Only with `--features embedded-sim` (`#![cfg(feature = "embedded-sim")]`). Loopback target for an unspecified address. Missing fault fields default to zero. |
@@ -662,7 +726,7 @@ cargo test -p facial_v2_pc
 cargo test -p facial_v2_pc --features embedded-sim
 ```
 
-- `cargo test -p client` runs the 24 client tests. The integration tests use real loopback sockets and the `sim` crate (a dev dependency).
+- `cargo test -p client` runs the 26 client tests. The integration tests use real loopback sockets and the `sim` crate (a dev dependency).
 - `cargo test -p facial_v2_pc` runs `commands.rs` and `frames.rs`. `--features embedded-sim` adds `sim.rs`.
 - The brief gives about 6 s for the client suite. This review did not run it.
 

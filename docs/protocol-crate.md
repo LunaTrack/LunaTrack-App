@@ -42,11 +42,12 @@ derivation, replay window), plus per-stream reorder and loss tracking for record
 | [`data.rs`](../crates/protocol/src/data.rs) | Record layout, parse, encode | `DataRecord`, `DataError`, `encode_record`, constants |
 | [`sequencer.rs`](../crates/protocol/src/sequencer.rs) | Per-stream reorder and loss tracking | `Sequencer`, `SequencerConfig`, `SequencerEvent`, `SequencerStats`, `PushOutcome` |
 | [`control/types.rs`](../crates/protocol/src/control/types.rs) | Constants, enums, identifiers | `ControlType`, `ReasonCode`, `CaptureState`, `HandshakeMode`, `DeviceId`, `SessionId`, `Nonce`, `UnknownValue`, `FLAG_*` |
+| [`control/summary.rs`](../crates/protocol/src/control/summary.rs) | One-line `Display` of `C2S` and `S2C` for logs | `impl Display`, 2 inline tests |
 | [`control/codec.rs`](../crates/protocol/src/control/codec.rs) | Messages, encode, decode, verify | `C2S`, `S2C`, `Header`, `Decoded`, `Auth`, `ControlError`, `encode_*`, `decode_*`, `verify_*` |
 | [`control/keys.rs`](../crates/protocol/src/control/keys.rs) | Key length check, HMAC derivations | `SessionKey`, `ConnKey`, `KeyError`, `validate_device_key`, `derive_*_key` |
 | [`control/replay.rs`](../crates/protocol/src/control/replay.rs) | 64-entry txid window | `ReplayWindow`, `ReplayVerdict` |
 
-`control/mod.rs` only declares the four control submodules.
+`control/mod.rs` only declares the control submodules.
 
 ## 3. Data records
 
@@ -189,6 +190,23 @@ txid is checked inside `decode_*`.
 **Call these only on a datagram that decoded successfully.** The tag's position
 depends on the decoded length and trailer presence. A rejected response has a
 zero trailer, which verifies under no key, so callers treat it as advisory.
+
+### 4.6a Log summaries
+
+`C2S` and `S2C` implement `Display` ([`control/summary.rs`](../crates/protocol/src/control/summary.rs)),
+one line per message with the type name first, for logs. Examples:
+
+```text
+HANDSHAKE mode=session session=a1a2..a7a8 device=0102..0708 data_port=50123 name="lab pc"
+PONG conn=0x11223344 state=Running epoch=5
+NACK req=START conn=0x11223344 reason=BUSY text="busy"
+```
+
+Ids are shortened with `DeviceId::short()` and `SessionId::short()` (`ShortHex`: the first
+and last two bytes). Nonces, proofs and trailers are never printed, and strings that came
+from the peer are quoted with escapes. `ControlType::name()` and `ReasonCode::name()` give
+the short spec names (`START` for `StartCapture`, `BAD_PROOF`). Two inline tests cover the
+formats.
 
 ### 4.7 `ControlError` variants
 
@@ -399,7 +417,8 @@ is a workspace member).
 | [`control_vectors.rs`](../crates/protocol/tests/control_vectors.rs) | 14 | Derived keys and inputs; vector list; encode, decode, re-encode of all 18 vectors; flags and types; wrong credentials; every one-byte tamper of a `PING`; framing, direction, body and string errors; encoder `AuthMismatch` and limits; key length and redacted Debug; enum conversions |
 | [`replay_sequencer.rs`](../crates/protocol/tests/replay_sequencer.rs) | 18 | Replay verdict sequence; in-order release; no epoch; other epoch; duplicate; stale; reorder; loss by held limit and by poll; younger gaps kept; multiple gaps; large jump; half-range distance; independent streams; `start_epoch`; `stop`; unknown-stream stats; bounded holding |
 | [`sequencer.rs`](../crates/protocol/src/sequencer.rs) (inline) | 2 | Wraparound modulo 2^32 (hold and release; loss across the wrap) |
-| **Total** | **44** | |
+| [`control/summary.rs`](../crates/protocol/src/control/summary.rs) (inline) | 2 | `Display` summaries of every `C2S` and `S2C` variant |
+| **Total** | **46** | |
 
 `data_record.rs` loads `spec/v2/golden_vectors.json`, and `control_vectors.rs`
 loads `spec/v2/control_golden_vectors.json`, both through `CARGO_MANIFEST_DIR`.

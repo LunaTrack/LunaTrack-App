@@ -1,5 +1,7 @@
 //! Control constants, enums and identifiers.
 
+use std::fmt;
+
 /// Datagram magic (`0xC543`, little-endian on the wire).
 pub const CONTROL_MAGIC: u16 = 0xC543;
 /// Control protocol version.
@@ -91,6 +93,27 @@ impl TryFrom<u8> for ControlType {
     }
 }
 
+impl ControlType {
+    /// Short upper-case name for logs: the spec name without the `_CAPTURE`
+    /// suffix, so a request and the answer that echoes it read alike.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Status => "STATUS",
+            Self::ConfigureCapture => "CONFIGURE",
+            Self::StartCapture => "START",
+            Self::StopCapture => "STOP",
+            Self::RestartCapture => "RESTART",
+            Self::Discovery => "DISCOVERY",
+            Self::Handshake => "HANDSHAKE",
+            Self::Ping => "PING",
+            Self::Probe => "PROBE",
+            Self::Ack => "ACK",
+            Self::Nack => "NACK",
+            Self::EpochStarted => "EPOCH_STARTED",
+        }
+    }
+}
+
 /// Reason code in `HANDSHAKE` responses and `NACK`s.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(u8)]
@@ -139,6 +162,23 @@ impl TryFrom<u8> for ReasonCode {
             8 => Self::Timeout,
             other => return Err(UnknownValue(other)),
         })
+    }
+}
+
+impl ReasonCode {
+    /// The specification's upper-case name of the code.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Ok => "OK",
+            Self::BadProof => "BAD_PROOF",
+            Self::UnknownSession => "UNKNOWN_SESSION",
+            Self::StaleNonce => "STALE_NONCE",
+            Self::WrongDevice => "WRONG_DEVICE",
+            Self::Unsupported => "UNSUPPORTED",
+            Self::Busy => "BUSY",
+            Self::Failed => "FAILED",
+            Self::Timeout => "TIMEOUT",
+        }
     }
 }
 
@@ -198,3 +238,41 @@ pub struct SessionId(pub [u8; 8]);
 /// 16-byte random nonce.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Nonce(pub [u8; 16]);
+
+/// Shortened hex of an identifier for log lines: the first two and the last
+/// two bytes (`0102..0708`), or all of it when it is only four bytes long.
+///
+/// Created by [`DeviceId::short`] and [`SessionId::short`]. It never shows the
+/// whole value, which keeps session ids out of logs in full.
+#[derive(Clone, Copy, Debug)]
+pub struct ShortHex<'a>(&'a [u8]);
+
+impl fmt::Display for ShortHex<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let bytes = self.0;
+
+        // Four bytes or fewer are already short.
+        if bytes.len() <= 4 {
+            return bytes.iter().try_for_each(|b| write!(f, "{b:02x}"));
+        }
+
+        let (head, tail) = (&bytes[..2], &bytes[bytes.len() - 2..]);
+        head.iter().try_for_each(|b| write!(f, "{b:02x}"))?;
+        f.write_str("..")?;
+        tail.iter().try_for_each(|b| write!(f, "{b:02x}"))
+    }
+}
+
+impl DeviceId {
+    /// The id as short hex, for logs.
+    pub fn short(&self) -> ShortHex<'_> {
+        ShortHex(&self.0)
+    }
+}
+
+impl SessionId {
+    /// The id as short hex, for logs.
+    pub fn short(&self) -> ShortHex<'_> {
+        ShortHex(&self.0)
+    }
+}

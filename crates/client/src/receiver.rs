@@ -34,14 +34,17 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use codec::{
-    PipelineEvent, ReceiveFront, RestartReason, StreamPipeline, StreamStats, event_stream,
+    LossPolicy, PipelineEvent, ReceiveFront, RestartReason, StreamPipeline, StreamStats,
+    event_stream,
 };
-use protocol::{PushOutcome, SequencerEvent, SequencerStats};
+use protocol::{
+    DataError, DataRecord, PushOutcome, SequencerConfig, SequencerEvent, SequencerStats,
+};
 
 use crate::config::ClientConfig;
 use crate::error::ClientError;
 use crate::events::FrameUpdate;
-use crate::util::lock;
+use crate::util::{LogThrottle, lock};
 
 /// Number of camera streams.
 const STREAMS: usize = 3;
@@ -66,6 +69,19 @@ const EARLY_MAX_RECORDS: usize = 256;
 
 /// How long such a record stays useful.
 const EARLY_MAX_AGE: Duration = Duration::from_secs(1);
+
+/// At most one DEBUG line per kind and interval for events that can arrive in
+/// floods (rejected datagrams, losses, discards).
+const LOG_INTERVAL: Duration = Duration::from_secs(1);
+
+/// How long `reset_stats` waits for the threads before giving up.
+const RESET_WAIT: Duration = Duration::from_secs(1);
+
+/// Throttle kinds for sequencer gaps, one per stream.
+const LOST_KINDS: [&str; STREAMS] = ["lost-0", "lost-1", "lost-2"];
+
+/// Throttle kinds for decoder discards, one per stream.
+const DISCARD_KINDS: [&str; STREAMS] = ["discard-0", "discard-1", "discard-2"];
 
 /// Something the session layer must act on.
 #[derive(Debug)]
@@ -103,6 +119,9 @@ enum Command {
     SetPeer(Option<IpAddr>),
     StartEpoch(u16),
     Stop,
+
+    /// Zero every counter; answered on the channel once nothing is left over.
+    ResetStats(Sender<()>),
     Shutdown,
 }
 
@@ -114,6 +133,9 @@ enum WorkerMsg {
         now_ms: u64,
     },
     Stop,
+
+    /// Forget the pipeline's counters and state; answered when done.
+    Reset(Sender<()>),
     Event(SequencerEvent, u64),
     Tick(u64),
     Shutdown,
@@ -212,11 +234,13 @@ impl DataReceiver {
 
             let worker = Worker {
                 stream: stream as u8,
+                policy: config.pipeline.loss,
                 pipeline: StreamPipeline::new(stream as u8, config.pipeline.loss),
                 shared: Arc::clone(&shared),
                 slots: Arc::clone(&slots),
                 reports: report_tx.clone(),
                 run: None,
+                throttle: LogThrottle::new(LOG_INTERVAL),
             };
             threads.push(spawn_thread(
                 &format!("client-decode-{stream}"),
@@ -242,7 +266,9 @@ impl DataReceiver {
         // The receiver thread owns the socket and the reorder front.
         let main = ReceiverThread {
             socket,
+            sequencer: config.pipeline.sequencer,
             front: ReceiveFront::new(config.pipeline.sequencer),
+            throttle: LogThrottle::new(LOG_INTERVAL),
             workers,
             reports: report_rx,
             notices,
@@ -287,6 +313,24 @@ impl DataReceiver {
     /// Drops every record until the next [`start_epoch`](Self::start_epoch).
     pub(crate) fn stop(&self) {
         let _ = self.commands.send(Command::Stop);
+    }
+
+    /// Zeroes every counter and forgets all decoding state, then returns.
+    ///
+    /// Counters belong to one connection to a device, so the session layer
+    /// calls this when a new connection is accepted. The receiver must be
+    /// stopped (it is, between connections). When this returns, the next
+    /// [`snapshot`](Self::snapshot) is all zero, and frames of the previous
+    /// connection that were still waiting for the UI are gone.
+    pub(crate) fn reset_stats(&self) {
+        let (done_tx, done_rx) = mpsc::channel();
+
+        if self.commands.send(Command::ResetStats(done_tx)).is_ok() {
+            // A receiver thread that is gone (shutdown) never answers.
+            let _ = done_rx.recv_timeout(RESET_WAIT);
+        }
+
+        lock(&self.slots.state).frames = [None, None, None];
     }
 
     /// Current counters.
@@ -387,7 +431,13 @@ struct EarlyRecord {
 /// State of the receiver thread.
 struct ReceiverThread {
     socket: UdpSocket,
+
+    /// Kept to rebuild the front when the counters are reset.
+    sequencer: SequencerConfig,
     front: ReceiveFront,
+
+    /// Keeps floods of DEBUG lines (rejects, losses) to one per second and kind.
+    throttle: LogThrottle,
     workers: [Sender<WorkerMsg>; STREAMS],
     reports: mpsc::Receiver<Report>,
     notices: tokio::sync::mpsc::UnboundedSender<Notice>,
@@ -427,6 +477,7 @@ impl ReceiverThread {
                     Command::SetPeer(peer) => self.peer = peer,
                     Command::StartEpoch(epoch) => self.start_epoch(epoch),
                     Command::Stop => self.stop(),
+                    Command::ResetStats(done) => self.reset_stats(&done),
                     Command::Shutdown => {
                         self.shut_workers();
                         return;
@@ -466,15 +517,29 @@ impl ReceiverThread {
                         self.shared
                             .foreign_datagrams
                             .fetch_add(1, Ordering::Relaxed);
+
+                        if let Some(suppressed) = self.throttle.allow("foreign") {
+                            tracing::debug!(
+                                %src,
+                                expected = ?self.peer,
+                                suppressed,
+                                "data datagram from a foreign source dropped"
+                            );
+                        }
                         continue;
                     }
 
                     let now = now_ms(self.origin);
                     match self.front.push_datagram(&buf[..len], now, &mut self.events) {
-                        Ok(PushOutcome::OtherEpoch) => self.keep_early(&buf[..len]),
-                        Ok(_) => {}
-                        Err(_) => {
+                        Ok(outcome) => {
+                            if outcome == PushOutcome::OtherEpoch {
+                                self.keep_early(&buf[..len]);
+                            }
+                            self.log_outcome(&buf[..len], outcome);
+                        }
+                        Err(error) => {
                             self.shared.bad_datagrams.fetch_add(1, Ordering::Relaxed);
+                            self.log_rejected(&error, src, len);
                         }
                     }
                     self.route(now);
@@ -494,6 +559,68 @@ impl ReceiverThread {
         }
 
         received
+    }
+
+    /// Logs what the sequencer did with a valid record.
+    ///
+    /// TRACE has every record. DEBUG has the ones that are not plain
+    /// progress, at most one line per second and kind.
+    fn log_outcome(&mut self, datagram: &[u8], outcome: PushOutcome) {
+        let kind = match outcome {
+            PushOutcome::Accepted => None,
+            PushOutcome::OtherEpoch => Some("other-epoch"),
+            PushOutcome::Duplicate => Some("duplicate"),
+            PushOutcome::Stale => Some("stale"),
+        };
+
+        // The record is parsed a second time here (the front does not hand it
+        // back), so skip the work when nobody listens.
+        let wanted = tracing::enabled!(tracing::Level::TRACE)
+            || (kind.is_some() && tracing::enabled!(tracing::Level::DEBUG));
+        if !wanted {
+            return;
+        }
+        let Ok(record) = DataRecord::parse(datagram) else {
+            return;
+        };
+
+        tracing::trace!(
+            stream = record.stream_id,
+            epoch = record.epoch,
+            seq = record.sequence,
+            ?outcome,
+            "data record"
+        );
+
+        let Some(kind) = kind else { return };
+        if let Some(suppressed) = self.throttle.allow(kind) {
+            tracing::debug!(
+                stream = record.stream_id,
+                epoch = record.epoch,
+                seq = record.sequence,
+                accepted_epoch = ?self.epoch,
+                suppressed,
+                "data record {kind}"
+            );
+        }
+    }
+
+    /// Logs a datagram that is not a valid record, at most once a second per
+    /// kind of defect.
+    fn log_rejected(&mut self, error: &DataError, src: std::net::SocketAddr, len: usize) {
+        let kind = match error {
+            DataError::BadLength(_) => "bad-length",
+            DataError::BadMagic(_) => "bad-magic",
+            DataError::BadVersion(_) => "bad-version",
+            DataError::BadStream(_) => "bad-stream",
+            DataError::ReservedFlags(_) => "reserved-flags",
+            DataError::BadPayloadLength(_) => "bad-payload-length",
+            DataError::BadCrc { .. } => "bad-crc",
+        };
+
+        if let Some(suppressed) = self.throttle.allow(kind) {
+            tracing::debug!(%src, len, kind, suppressed, "data datagram rejected: {error}");
+        }
     }
 
     /// Remembers a valid record that the front refused for its epoch.
@@ -533,6 +660,15 @@ impl ReceiverThread {
     fn route(&mut self, now: u64) {
         for event in self.events.drain(..) {
             let stream = usize::from(event_stream(&event));
+
+            // A gap the sequencer gave up on; the decoder will discard a frame.
+            if let SequencerEvent::Lost { first, count, .. } = &event
+                && let Some(kind) = LOST_KINDS.get(stream)
+                && let Some(suppressed) = self.throttle.allow(kind)
+            {
+                tracing::debug!(stream, first, count, suppressed, "sequences declared lost");
+            }
+
             if let Some(worker) = self.workers.get(stream) {
                 // A worker that is gone means shutdown is under way.
                 let _ = worker.send(WorkerMsg::Event(event, now));
@@ -564,6 +700,11 @@ impl ReceiverThread {
         self.generation += 1;
         self.epoch = Some(epoch);
         self.front.start_epoch(epoch);
+        tracing::debug!(
+            epoch,
+            early = self.early.len(),
+            "receiver follows the epoch"
+        );
 
         let now = now_ms(self.origin);
         for worker in &self.workers {
@@ -586,6 +727,37 @@ impl ReceiverThread {
         for worker in &self.workers {
             let _ = worker.send(WorkerMsg::Stop);
         }
+    }
+
+    /// Starts over with zero counters: a new front, new worker pipelines.
+    fn reset_stats(&mut self, done: &Sender<()>) {
+        self.stop();
+        self.front = ReceiveFront::new(self.sequencer);
+        self.early.clear();
+
+        for counter in [&self.shared.bad_datagrams, &self.shared.foreign_datagrams] {
+            counter.store(0, Ordering::Relaxed);
+        }
+        for stream in 0..STREAMS {
+            self.shared.forwarded[stream].store(0, Ordering::Relaxed);
+            self.shared.superseded[stream].store(0, Ordering::Relaxed);
+        }
+        *lock(&self.shared.sequencer) = Default::default();
+
+        // Each worker zeroes its own published counters, so nothing stale is
+        // published after this returns.
+        let (ack_tx, ack_rx) = mpsc::channel();
+        for worker in &self.workers {
+            let _ = worker.send(WorkerMsg::Reset(ack_tx.clone()));
+        }
+        drop(ack_tx);
+        for _ in &self.workers {
+            // A worker that is gone (shutdown) never answers.
+            let _ = ack_rx.recv_timeout(RESET_WAIT);
+        }
+
+        tracing::debug!("receiver statistics reset");
+        let _ = done.send(());
     }
 
     /// Turns a worker's restart report into a notice and stops.
@@ -619,16 +791,25 @@ struct Run {
     generation: u64,
     next_index: u64,
     restart_sent: bool,
+
+    /// The first frame of the run was already announced in the log.
+    announced: bool,
 }
 
 /// Decoding of one camera.
 struct Worker {
     stream: u8,
+
+    /// Kept to rebuild the pipeline when the counters are reset.
+    policy: LossPolicy,
     pipeline: StreamPipeline,
     shared: Arc<Shared>,
     slots: Arc<FrameSlots>,
     reports: Sender<Report>,
     run: Option<Run>,
+
+    /// Keeps floods of discard lines to one per second.
+    throttle: LogThrottle,
 }
 
 impl Worker {
@@ -649,12 +830,20 @@ impl Worker {
                         generation,
                         next_index: 0,
                         restart_sent: false,
+                        announced: false,
                     });
                 }
 
                 WorkerMsg::Stop => {
                     self.pipeline.stop();
                     self.run = None;
+                }
+
+                WorkerMsg::Reset(done) => {
+                    self.pipeline = StreamPipeline::new(self.stream, self.policy);
+                    self.run = None;
+                    self.publish();
+                    let _ = done.send(());
                 }
 
                 WorkerMsg::Event(event, now_ms) => {
@@ -701,6 +890,16 @@ impl Worker {
         for event in events.drain(..) {
             match event {
                 PipelineEvent::Frame { frame, .. } => {
+                    // One line per stream and epoch, to see the stream come alive.
+                    if !run.announced {
+                        run.announced = true;
+                        tracing::info!(
+                            stream = self.stream,
+                            epoch = run.epoch,
+                            "first frame of the epoch decoded"
+                        );
+                    }
+
                     let update = FrameUpdate {
                         stream: self.stream,
                         epoch: run.epoch,
@@ -712,8 +911,22 @@ impl Worker {
                 }
 
                 // A discard stands for the frames that never arrived.
-                PipelineEvent::FrameDiscarded { frames, .. } => {
+                PipelineEvent::FrameDiscarded { frames, reason, .. } => {
                     run.next_index += u64::from(frames);
+
+                    let kind = DISCARD_KINDS.get(usize::from(self.stream));
+                    if let Some(kind) = kind
+                        && let Some(suppressed) = self.throttle.allow(kind)
+                    {
+                        tracing::debug!(
+                            stream = self.stream,
+                            epoch = run.epoch,
+                            ?reason,
+                            frames,
+                            suppressed,
+                            "decoder discarded frames"
+                        );
+                    }
                 }
 
                 PipelineEvent::ChunksLost { .. } => {}

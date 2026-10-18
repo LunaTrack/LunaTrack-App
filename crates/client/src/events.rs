@@ -152,19 +152,19 @@ pub struct StreamStatsView {
     /// Records received per second, over the last interval.
     pub records_per_s: f32,
 
-    /// Sequences declared lost (total).
+    /// Sequences declared lost (per connection).
     pub chunks_lost: u64,
 
-    /// Duplicate records (total).
+    /// Duplicate records (per connection).
     pub duplicates: u64,
 
-    /// Records older than expected (total).
+    /// Records older than expected (per connection).
     pub stale: u64,
 
-    /// Frames decoded (total).
+    /// Frames decoded (per connection).
     pub frames_decoded: u64,
 
-    /// Frames discarded, as estimated by the decoder (total).
+    /// Frames discarded, as estimated by the decoder (per connection).
     pub frames_discarded: u64,
 
     /// Frames decoded inside the loss-monitor window.
@@ -176,10 +176,10 @@ pub struct StreamStatsView {
     /// Frames decoded per second, over the last interval.
     pub decode_fps: f32,
 
-    /// Frames handed to the UI channel (total).
+    /// Frames handed to the UI channel (per connection).
     pub frames_forwarded: u64,
 
-    /// Frames replaced by a newer one before the UI took them (total).
+    /// Frames replaced by a newer one before the UI took them (per connection).
     pub frames_superseded: u64,
 }
 
@@ -190,14 +190,21 @@ pub struct ControlStatsView {
     /// Round-trip time of the last `PING`, in milliseconds.
     pub ping_rtt_ms: Option<f32>,
 
-    /// Automatic restarts requested since the client started.
+    /// Automatic restarts requested during this connection.
     pub restarts: u32,
 
-    /// Why the last restart was requested.
+    /// Why the last restart of this connection was requested.
     pub last_restart_reason: Option<String>,
 }
 
 /// All counters.
+///
+/// Counters are per connection. They persist across epochs and automatic
+/// restarts within one connection, stay readable after a disconnect or an
+/// offline period (so the last connection can be inspected), and are reset to
+/// zero when the next connection to any device is established, that is, when a
+/// handshake is accepted. The per-second rates and the control counters follow
+/// the same rule.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StatsView {
