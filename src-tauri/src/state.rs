@@ -1,5 +1,6 @@
 //! Shared application state managed by Tauri.
 
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use client::Client;
@@ -19,28 +20,38 @@ pub struct AppState {
     /// Delivers decoded frames to the frontend channel.
     pub frames: FrameHub,
 
+    /// Directory for the app's persistent state (client sessions, simulator
+    /// session store).
+    state_dir: PathBuf,
+
     /// The simulator started by `start_embedded_sim`.
     #[cfg(feature = "embedded-sim")]
     pub sim: Mutex<Option<sim::SimHandle>>,
 }
 
 impl AppState {
-    /// State around a running client.
-    pub fn new(client: Client, frames: FrameHub) -> Self {
-        Self::build(Some(Arc::new(client)), None, frames)
+    /// State around a running client whose files live in `state_dir`.
+    pub fn new(client: Client, frames: FrameHub, state_dir: PathBuf) -> Self {
+        Self::build(Some(Arc::new(client)), None, frames, state_dir)
     }
 
     /// State for an app whose client could not start; every command that needs
     /// the client answers with `error`.
     pub fn failed(error: String) -> Self {
-        Self::build(None, Some(error), FrameHub::idle())
+        Self::build(None, Some(error), FrameHub::idle(), PathBuf::new())
     }
 
-    fn build(client: Option<Arc<Client>>, startup_error: Option<String>, frames: FrameHub) -> Self {
+    fn build(
+        client: Option<Arc<Client>>,
+        startup_error: Option<String>,
+        frames: FrameHub,
+        state_dir: PathBuf,
+    ) -> Self {
         Self {
             client: Mutex::new(client),
             startup_error,
             frames,
+            state_dir,
             #[cfg(feature = "embedded-sim")]
             sim: Mutex::new(None),
         }
@@ -53,6 +64,11 @@ impl AppState {
                 .clone()
                 .unwrap_or_else(|| "the client is not running".to_owned())
         })
+    }
+
+    /// Directory for the app's persistent state.
+    pub fn state_dir(&self) -> &Path {
+        &self.state_dir
     }
 
     /// Why the client failed to start, if it did.

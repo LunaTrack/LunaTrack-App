@@ -1,7 +1,7 @@
 <script lang="ts">
     import { onMount } from 'svelte'
     import { listenClientEvents } from '$lib/api/events'
-    import { subscribeFrames } from '$lib/api/frames'
+    import { subscribeFrames, unsubscribeFrames } from '$lib/api/frames'
     import CameraView from '$lib/components/CameraView.svelte'
     import DevicesPanel from '$lib/components/DevicesPanel.svelte'
     import DevSimPanel from '$lib/components/DevSimPanel.svelte'
@@ -31,6 +31,7 @@
     onMount(() => {
         let disposed = false
         let unlisten: (() => void) | undefined
+        let subscribed = false
         const stopTimer = startRateTimer()
 
         const init = async () => {
@@ -57,6 +58,7 @@
             // The page may have been torn down while the snapshots loaded.
             if (disposed) return
             await subscribeFrames(pushFrame)
+            subscribed = true
         }
 
         init().catch(error => {
@@ -67,6 +69,9 @@
             disposed = true
             unlisten?.()
             stopTimer()
+
+            // Best effort: the backend also forgets a channel whose webview is gone.
+            if (subscribed) unsubscribeFrames().catch(() => {})
         }
     })
 </script>

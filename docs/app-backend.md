@@ -514,6 +514,7 @@ Every command is registered in `lib.rs` through `tauri::generate_handler!`. The 
 | `get_status` | none | `string` (lower-case hex) | `ACK` bytes, opaque (section 14). |
 | `get_network_info` | none | `{ discoveryAddr: string; controlAddr: string; dataPort: number }` | Addresses as bound, for example `0.0.0.0:47530`. |
 | `subscribe_frames` | `channel: Channel<ArrayBuffer>` | `void` | Replaces the earlier subscriber. Frame layout in 10.4. |
+| `unsubscribe_frames` | none | `void` | Drops the current channel; frames are discarded until the next `subscribe_frames`. Succeeds when nobody is subscribed. |
 | `start_embedded_sim` | `key?: string \| null` | `{ key: string; controlAddr: string }` | `embedded-sim` only. Empty or missing key generates one. |
 | `stop_embedded_sim` | none | `void` | `embedded-sim` only. |
 | `set_sim_faults` | `faults: FaultsArg` | `void` | `embedded-sim` only. Rejects with `the embedded simulator is not running` if none runs. |
@@ -561,7 +562,7 @@ Every command returns `Result<T, CommandError>`. `CommandError` is `#[serde(tran
 
 - **Header size.** `FRAME_HEADER_BYTES` is 12, a multiple of four (`frames.rs` asserts it). The pixel region therefore starts on a 4-byte boundary, and the pixels can be viewed as `new Uint8Array(buffer, 12)`.
 - **Reading the header.** The `epoch` and `frame_index` fields are little-endian and not aligned to their size, so read them with a `DataView`, not with typed arrays.
-- **Re-subscribing.** A second `subscribe_frames` replaces the first subscriber at once. The old `Channel` is dropped without an error. If a send fails (the webview reloaded or closed), the Tauri layer forgets the channel. The frontend must call `subscribe_frames` again after a reload. There is no unsubscribe command.
+- **Re-subscribing.** A second `subscribe_frames` replaces the first subscriber at once. The old `Channel` is dropped without an error. If a send fails (the webview reloaded or closed), the Tauri layer forgets the channel. The frontend must call `subscribe_frames` again after a reload. `unsubscribe_frames` drops the channel explicitly; the frame thread keeps draining the client's queue.
 - **No subscriber.** Frames are dropped, and the thread skips the copy. The frame thread runs from startup, so the client's queue is always drained.
 - **Startup failure.** `FrameHub::idle()` is used. `subscribe_frames` still succeeds, and no frames arrive.
 
@@ -710,11 +711,14 @@ Counted from the sources (`#[test]` and `#[tokio::test]`).
 | `crates/client/tests/pairing.rs` | 8 | Discovery lists the simulator. Probe finds a quiet one. Silent devices expire. Pairing stores a derived session, never the key. Wrong key gives `BAD_PROOF` and stores nothing. Short key refused locally. A restarted client resumes with the stored session, and disconnect stops auto-reconnect. Forget removes the entry. |
 | `crates/client/tests/liveness.rs` | 4 | A silent device goes offline and reconnects by itself. A second client takes over, and the first does not steal it back. Simultaneous state changes never meet `BUSY`. Junk datagrams on the control socket are ignored. |
 | `crates/client/tests/capture.rs` | 7 | Statistics are kept after a disconnect and reset by the next connection. Frames of all streams equal the reference reconstruction, and stop with capture. Sustained loss causes a restart, and frames resume. Isolated loss does not restart. Foreign datagrams are counted and ignored. A running device without a known epoch gets a restart. A stopped device ends the followed epoch. |
-| **client total** | **26** | |
+| `crates/client/tests/e2e.rs` | 6 | M7 gaps, through a recording relay between client and simulator: replayed genuine replies change nothing, a replayed handshake accept does not hijack a new handshake, wrong-tag replies are ignored, mixed isolated faults cost no restart, a restarted simulator is reconnected with the stored session (capture needs an explicit start), repeated sustained loss restarts at a bounded rate. See [e2e.md](e2e.md). |
+| `crates/client/tests/soak.rs` | 1 (ignored) | Long run with low isolated faults; run on demand (`SOAK_SECS`). |
+| **client total** | **32** (+1 ignored) | |
 | `src-tauri/tests/commands.rs` | 5 | Device id validation. Errors serialize as bare strings. Status bytes are hex. Commands answer through a mock app. A failed startup is reported. |
-| `src-tauri/tests/frames.rs` | 2 | Packed frame layout and offsets. Header size keeps pixels word-aligned. |
+| `src-tauri/tests/frames.rs` | 3 | Packed frame layout and offsets. Header size keeps pixels word-aligned. Frames stop after `unsubscribe` and resume after a new `subscribe`. |
 | `src-tauri/tests/sim.rs` | 2 | Only with `--features embedded-sim` (`#![cfg(feature = "embedded-sim")]`). Loopback target for an unspecified address. Missing fault fields default to zero. |
-| **src-tauri total** | **9** (7 without the feature) | |
+| `src-tauri/tests/full_path.rs` | 1 | Only with `--features embedded-sim`. Real commands in user order (embedded sim, pair, subscribe, start) deliver exact frames on the channel, and `client-event` order is devices, connected, stats. |
+| **src-tauri total** | **11** (8 without the feature) | |
 
 `crates/client/tests/common/mod.rs` is a helper module with no tests. It starts the simulator and clients on loopback, reserves ports, and waits for conditions.
 
@@ -726,7 +730,7 @@ cargo test -p facial_v2_pc
 cargo test -p facial_v2_pc --features embedded-sim
 ```
 
-- `cargo test -p client` runs the 26 client tests. The integration tests use real loopback sockets and the `sim` crate (a dev dependency).
+- `cargo test -p client` runs the 32 client tests (the soak test is ignored by default). The integration tests use real loopback sockets and the `sim` crate (a dev dependency).
 - `cargo test -p facial_v2_pc` runs `commands.rs` and `frames.rs`. `--features embedded-sim` adds `sim.rs`.
 - The brief gives about 6 s for the client suite. This review did not run it.
 
@@ -734,7 +738,7 @@ cargo test -p facial_v2_pc --features embedded-sim
 
 Each item is checked against the source. Items marked **(spec)** come from the protocol.
 
-1. **GUI not driven end to end.** The Svelte frontend has not used these commands yet. That is M6 and M7 work.
+1. **GUI not driven by automated tests.** The Svelte frontend (M6) uses these commands and was checked manually; `full_path.rs` drives the commands without a webview (see [e2e.md](e2e.md)).
 2. **Plaintext session key on disk.** `devices.json` stores `session_key` in plaintext (section 5.3). The simulator's own session store is a separate file, not reviewed here. Moving the key into the OS keychain is a possible later step.
 3. **The device key crosses IPC as a string and is not wiped.** `pair` takes the key as a `String`. The client keeps it in a `Credential::Key` while handshakes retry, and then drops it. Nothing zeroes it.
 4. **Disconnect does not notify the C5 (spec).** Only a best-effort `STOP` is sent, and only when connected (6.5). The protocol has no message that ends a session.
@@ -747,7 +751,7 @@ Each item is checked against the source. Items marked **(spec)** come from the p
 11. **Lagged events are not resynchronized.** A `Lagged` gap is logged, but the Tauri layer does not resend state. The UI must reload its state itself (10.3).
 12. **`frame_index` gaps are ambiguous.** A gap can be superseded frames, not loss (8.3). Only the loss counters tell the two apart.
 13. **`frames_forwarded` is not what the webview received.** It counts frames handed to the Tauri layer (4.4).
-14. **No unsubscribe for frames.** A subscriber stays until a send fails (10.4).
+14. **Frame unsubscribe is best effort.** `unsubscribe_frames` drops the channel; otherwise a subscriber stays until a send fails or a new one replaces it (10.4).
 15. **Camera data is unauthenticated.** Only the source IP gates it (8.1). The receiver's own comment says so.
 16. **A forged refusal can block automatic connection.** `needs_pairing` is set by an unauthenticated `BAD_PROOF` or `UNKNOWN_SESSION`. Automatic connection then skips the device until a manual `connect` succeeds or the device is forgotten (5.4). The code comment says the refusal is advisory.
 17. **Handshake and request latency.** A handshake or request that gets no answer takes 3.1 s to fail (`retransmit_ms` sums to 3100 ms). A `pair` to a device that is not discovered waits `discovery_wait_ms`, 3 s, before `DeviceNotFound`.

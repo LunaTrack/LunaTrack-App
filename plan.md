@@ -191,6 +191,8 @@ Policy: a single missing, duplicated or reordered record only drops the affected
 
 **M7: End-to-end verification**
 
+Status: automated part done on `feature/e2e`; see docs/e2e.md. Manual checklist pending.
+
 - An integration test that runs the sim plus the backend core on loopback:
     - discovery, then a key handshake, then a session handshake after a restart (persisted)
     - a wrong key is rejected
@@ -204,7 +206,7 @@ Policy: a single missing, duplicated or reordered record only drops the affected
 
 ## Verification commands
 
-- `cargo test --workspace`, `cargo clippy --workspace -- -D warnings`, `cargo fmt --check`
+- `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --check`
 - `pnpm check`
 - `npm run test:protocol` in hdl, for the vectors
 - `cargo run -p sim -- …` + `pnpm tauri dev`

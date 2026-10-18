@@ -44,7 +44,7 @@ export function parseFrame(buf: ArrayBuffer): FrameMessage {
 }
 
 /**
- * Subscribe to frames. A new subscription replaces the previous one on the Rust side; there is no unsubscribe.
+ * Subscribe to frames. A new subscription replaces the previous one on the Rust side; stop with {@link unsubscribeFrames}.
  * Malformed messages are dropped.
  *
  * @param onFrame Called for each valid frame.
@@ -60,4 +60,9 @@ export async function subscribeFrames(onFrame: (frame: FrameMessage) => void): P
     }
 
     await invoke('subscribe_frames', { channel })
+}
+
+/** Stop frame delivery; the backend drops the channel and discards frames until the next {@link subscribeFrames}. */
+export async function unsubscribeFrames(): Promise<void> {
+    await invoke('unsubscribe_frames')
 }

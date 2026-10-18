@@ -23,7 +23,7 @@ fn app_with_client(dir: &Path) -> tauri::App<MockRuntime> {
         ..ClientConfig::default()
     };
     let client = tauri::async_runtime::block_on(Client::start(config)).expect("client starts");
-    app.manage(AppState::new(client, FrameHub::idle()));
+    app.manage(AppState::new(client, FrameHub::idle(), dir.to_path_buf()));
 
     app
 }

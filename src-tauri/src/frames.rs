@@ -86,6 +86,12 @@ impl FrameHub {
     pub fn subscribe(&self, channel: Channel<InvokeResponseBody>) {
         *lock(&self.sink) = Some(channel);
     }
+
+    /// Drops the current destination; frames are skipped until the next
+    /// `subscribe`. The forwarder keeps draining the client's queue.
+    pub fn unsubscribe(&self) {
+        *lock(&self.sink) = None;
+    }
 }
 
 /// Thread body: pack each frame and send it to the current subscriber.
