@@ -129,17 +129,30 @@ Each milestone gets its own `feature/` branch, merged with `--no-ff`. M1 is on h
 - Control v2 encode/decode, one Rust type per message direction.
 - `hmac`/`sha2` key derivation, handshake proof and message tags.
 - Replay window.
-- `StreamContinuity`, covering gaps, duplicates, reorders and wrap.
+- `StreamContinuity`, covering gaps, duplicates, reorders and wrap (replaced by `Sequencer` in M3).
 - Tests: all golden vectors, CRC check value `0xCBF43926`, and negative cases (bad tag, wrong key, replayed txid, stale nonce).
 
-**M3: `codec` crate**
+**M3: loss-tolerant receive pipeline (`codec` crate + `protocol` rework)**
 
-- A `StreamDecoder` per camera. It keeps state across records, resets on a new epoch, and reports malformed streams.
-- A `StreamEncoder` ported from `codec_reference.hpp`.
+Policy: a single missing, duplicated or reordered record only drops the affected frame. `RESTART_CAPTURE` is reserved for sustained loss.
+
+- **`protocol`: `Sequencer`** replaces `StreamContinuity`. It holds a per-stream reorder buffer for the accepted epoch and releases chunks in sequence order. It drops duplicates and stale records. A missing sequence is declared lost after 8 newer records or 20 ms (configurable), and the reorder buffer advances past it.
+- **`codec`: `StreamDecoder`** for each camera.
+    - It decodes MED/Rice bit by bit across chunks into 224×224 frames.
+    - A loss, or a malformed frame (wrong pixel count before the delimiter, invalid code), discards the current frame.
+    - After a discard, it hunts for the next delimiter. The delimiter is not byte-aligned: it is a run of ≥ 31 zero bits followed by a 1. The longest natural zero run is about 17 bits, so the pattern is unique.
+    - At epoch start it is synced at a frame start.
+- **`codec`: `StreamEncoder`** is ported from `codec_reference.hpp`. The simulator and the tests use it.
+- **`codec`: `LossMonitor`** is pure, with time injected. Per stream it counts decoded and discarded frames over a 2 s window. It requests a restart if discards exceed 30%, or if no frame decodes for 1 s while RUNNING. All values are configurable.
+- **`codec`: `ReceivePipeline`** is the glue: sequencer → decoders → frames + monitor. The app only wires sockets and timers to it.
 - Tests:
     - round-trip with |err| ≤ NEAR
     - chunk-boundary splits at every offset
     - multi-frame streams
+    - the delimiter-uniqueness property under random and escape-heavy content
+    - re-sync after a loss at every chunk position
+    - reorder, duplicate and loss detection
+    - the restart policy (rate and stall)
     - optionally, a fixture from the hdl C++ reference model
 
 **M4: `sim` crate (fake C5)**
@@ -156,7 +169,7 @@ Each milestone gets its own `feature/` branch, merged with `--no-ff`. M1 is on h
 - **Discovery listener, PROBE sender and device registry:** known devices with `session_id` + `session_key`, persisted in the app config dir.
 - **Control client:** connection key, tags, txid counter, retransmit, one state-changing request outstanding.
 - **Ping monitor:** Online/Offline, auto-reconnect.
-- **Receiver:** accepts only the paired C5's IP; validate, continuity, decode. On a fault it sends RESTART and drops data until EPOCH_STARTED.
+- **Receiver:** accepts only the paired C5's IP and feeds `ReceivePipeline`. When the loss monitor asks for a restart, it sends RESTART and drops data until EPOCH_STARTED.
 - **Session state machine:** Discovered → Pairing → Connected → Running(epoch) → Recovering → Offline.
 - **Stats.**
 - **IPC:**
@@ -184,7 +197,8 @@ Each milestone gets its own `feature/` branch, merged with `--no-ff`. M1 is on h
     - forged and replayed control packets are ignored
     - a second PC takes over
     - frames decode within NEAR
-    - an injected drop leads to RESTART and a new epoch
+    - an isolated drop, duplicate or reorder loses at most one frame and does not restart
+    - sustained loss leads to RESTART and a new epoch
     - ping silence shows the device Offline, then it reconnects
 - Manual run with `pnpm tauri dev` against the embedded or external sim.
 
