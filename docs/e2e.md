@@ -160,7 +160,7 @@ Checklist:
 - [ ] Second instance: start a second app instance pointed at the same device (embedded or external simulator). The first instance goes Offline and does not take the device back.
 - [ ] External simulator on a real LAN interface: discovery works from another machine. Handle the Windows Firewall prompt for the app and for the simulator. The defaults are UDP 47530 (discovery) and 47531 (control).
 - [ ] Performance at 30 fps per camera: record backend CPU % and UI frame rate per camera in Task Manager.
-- [ ] Memory: after 10 minutes of capture, working set has not grown noticeably.
+- [ ] Memory: during 20 minutes of capture, `powershell -NoProfile -File scripts/sample-memory.ps1` (backend and WebView2 private bytes every 30 s) shows a plateau, not a steady climb.
 
 ## 8. How to run everything
 
