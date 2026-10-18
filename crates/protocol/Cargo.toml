@@ -1,0 +1,15 @@
+[package]
+name = "protocol"
+version = "0.1.0"
+description = "Wire formats for the facial_v2 data record (v2) and PC-to-C5 UDP control (v2)"
+edition = "2024"
+publish = false
+
+[dependencies]
+hmac = "0.12"
+sha2 = "0.10"
+thiserror = "2"
+
+[dev-dependencies]
+hex = "0.4"
+serde_json = "1"
