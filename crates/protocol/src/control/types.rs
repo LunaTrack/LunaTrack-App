@@ -1,0 +1,200 @@
+//! Control constants, enums and identifiers.
+
+/// Datagram magic (`0xC543`, little-endian on the wire).
+pub const CONTROL_MAGIC: u16 = 0xC543;
+/// Control protocol version.
+pub const CONTROL_VERSION: u8 = 2;
+/// Header size in bytes.
+pub const CONTROL_HEADER_BYTES: usize = 12;
+/// Maximum body size in bytes.
+pub const MAX_BODY_BYTES: usize = 96;
+/// Trailer size in bytes.
+pub const TRAILER_BYTES: usize = 16;
+/// Maximum `name` / `pc_name` length in bytes.
+pub const MAX_NAME_BYTES: usize = 32;
+/// Maximum `reason_text` length in bytes.
+pub const MAX_REASON_TEXT_BYTES: usize = 48;
+
+/// Flag: set on every C5 response.
+pub const FLAG_RESPONSE: u8 = 0x01;
+/// Flag: negative response (with [`FLAG_RESPONSE`]).
+pub const FLAG_NACK: u8 = 0x02;
+/// Flag: `HANDSHAKE` request uses session mode.
+pub const FLAG_MODE: u8 = 0x04;
+
+/// A numeric value that does not map to an enum variant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("unknown value {0:#04x}")]
+pub struct UnknownValue(pub u8);
+
+/// Datagram type byte.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum ControlType {
+    /// `STATUS` request.
+    Status = 0x02,
+
+    /// `CONFIGURE_CAPTURE` request.
+    ConfigureCapture = 0x03,
+
+    /// `START_CAPTURE` request.
+    StartCapture = 0x04,
+
+    /// `STOP_CAPTURE` request.
+    StopCapture = 0x05,
+
+    /// `RESTART_CAPTURE` request.
+    RestartCapture = 0x06,
+
+    /// `DISCOVERY` announcement.
+    Discovery = 0x20,
+
+    /// `HANDSHAKE` request and response.
+    Handshake = 0x21,
+
+    /// `PING` request / `PONG` response.
+    Ping = 0x22,
+
+    /// `PROBE` request.
+    Probe = 0x23,
+
+    /// `ACK` response.
+    Ack = 0x80,
+
+    /// `NACK` response.
+    Nack = 0x81,
+
+    /// `EPOCH_STARTED` response.
+    EpochStarted = 0x82,
+}
+
+impl TryFrom<u8> for ControlType {
+    type Error = UnknownValue;
+
+    fn try_from(value: u8) -> Result<Self, UnknownValue> {
+        // Exhaustive table of defined values; anything else is reported back.
+        Ok(match value {
+            0x02 => Self::Status,
+            0x03 => Self::ConfigureCapture,
+            0x04 => Self::StartCapture,
+            0x05 => Self::StopCapture,
+            0x06 => Self::RestartCapture,
+            0x20 => Self::Discovery,
+            0x21 => Self::Handshake,
+            0x22 => Self::Ping,
+            0x23 => Self::Probe,
+            0x80 => Self::Ack,
+            0x81 => Self::Nack,
+            0x82 => Self::EpochStarted,
+            other => return Err(UnknownValue(other)),
+        })
+    }
+}
+
+/// Reason code in `HANDSHAKE` responses and `NACK`s.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum ReasonCode {
+    /// Accepted handshake.
+    Ok = 0,
+
+    /// Handshake proof did not verify.
+    BadProof = 1,
+
+    /// Session id is not stored on the C5.
+    UnknownSession = 2,
+
+    /// `c5_nonce` is stale or already consumed.
+    StaleNonce = 3,
+
+    /// `device_id` is not this C5.
+    WrongDevice = 4,
+
+    /// Request not supported.
+    Unsupported = 5,
+
+    /// Another state change is pending.
+    Busy = 6,
+
+    /// The AG32 rejected the command.
+    Failed = 7,
+
+    /// The AG32 did not answer.
+    Timeout = 8,
+}
+
+impl TryFrom<u8> for ReasonCode {
+    type Error = UnknownValue;
+
+    fn try_from(value: u8) -> Result<Self, UnknownValue> {
+        Ok(match value {
+            0 => Self::Ok,
+            1 => Self::BadProof,
+            2 => Self::UnknownSession,
+            3 => Self::StaleNonce,
+            4 => Self::WrongDevice,
+            5 => Self::Unsupported,
+            6 => Self::Busy,
+            7 => Self::Failed,
+            8 => Self::Timeout,
+            other => return Err(UnknownValue(other)),
+        })
+    }
+}
+
+/// MCU capture state reported in `PONG`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum CaptureState {
+    /// Capture stopped.
+    Stopped = 0,
+
+    /// Capture starting.
+    Starting = 1,
+
+    /// Capture running.
+    Running = 2,
+
+    /// Capture stopping.
+    Stopping = 3,
+
+    /// Capture faulted.
+    Fault = 4,
+}
+
+impl TryFrom<u8> for CaptureState {
+    type Error = UnknownValue;
+
+    fn try_from(value: u8) -> Result<Self, UnknownValue> {
+        Ok(match value {
+            0 => Self::Stopped,
+            1 => Self::Starting,
+            2 => Self::Running,
+            3 => Self::Stopping,
+            4 => Self::Fault,
+            other => return Err(UnknownValue(other)),
+        })
+    }
+}
+
+/// Which credential signs a `HANDSHAKE` request (the `MODE` flag).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HandshakeMode {
+    /// First pairing; signed with the device key.
+    Key,
+
+    /// Reconnect; signed with the stored session key.
+    Session,
+}
+
+/// Opaque 8-byte C5 identifier.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct DeviceId(pub [u8; 8]);
+
+/// 8-byte pairing session identifier.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct SessionId(pub [u8; 8]);
+
+/// 16-byte random nonce.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Nonce(pub [u8; 16]);
