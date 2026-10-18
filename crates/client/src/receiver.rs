@@ -1,0 +1,796 @@
+//! The data plane: one UDP socket, the reorder front and three decode workers.
+//!
+//! ```text
+//!   data socket --> receiver thread --(SequencerEvent by stream)--> worker 0/1/2
+//!                    ReceiveFront                                   StreamPipeline
+//!                    (poll every ~5 ms)  <--(restart reason)------- (check on ticks)
+//!                                                                      |
+//!                                              frame slot per stream <-+
+//!                                                      |
+//!                                              forwarder thread --> bounded channel --> UI
+//! ```
+//!
+//! - The **receiver thread** owns the socket and the
+//!   [`ReceiveFront`](codec::ReceiveFront). It polls a non-blocking socket
+//!   instead of using a receive timeout: on Windows a datagram arriving as
+//!   `SO_RCVTIMEO` expires can be lost. It accepts datagrams only from the
+//!   connected C5's IP address.
+//! - Each **worker** owns a [`StreamPipeline`](codec::StreamPipeline) (decode is
+//!   the CPU work) and reports a restart reason back to the receiver thread.
+//! - The **forwarder** keeps the newest frame per stream and passes it on at
+//!   most `frame_rate_limit_hz` times per second, so a slow UI never blocks
+//!   decoding and always gets the latest picture.
+//!
+//! The receiver never talks control: a restart request becomes a [`Notice`]
+//! for the session layer, and the receiver drops records until the next
+//! `start_epoch`.
+
+use std::collections::VecDeque;
+use std::net::{IpAddr, UdpSocket};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{self, Sender, SyncSender, TrySendError};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use codec::{
+    PipelineEvent, ReceiveFront, RestartReason, StreamPipeline, StreamStats, event_stream,
+};
+use protocol::{PushOutcome, SequencerEvent, SequencerStats};
+
+use crate::config::ClientConfig;
+use crate::error::ClientError;
+use crate::events::FrameUpdate;
+use crate::util::lock;
+
+/// Number of camera streams.
+const STREAMS: usize = 3;
+
+/// Receive buffer requested for the data socket.
+const RECV_BUFFER_BYTES: usize = 4 * 1024 * 1024;
+
+/// Period of the front's `poll` and of the workers' loss checks.
+const TICK: Duration = Duration::from_millis(5);
+
+/// Sleep when the socket is empty.
+const IDLE_SLEEP: Duration = Duration::from_millis(1);
+
+/// Datagrams handled per loop pass before commands and ticks get a turn.
+const MAX_BURST: usize = 512;
+
+/// Frames waiting in the channel to the UI.
+const FRAME_QUEUE_DEPTH: usize = 4;
+
+/// Most records of a not yet announced epoch that are kept.
+const EARLY_MAX_RECORDS: usize = 256;
+
+/// How long such a record stays useful.
+const EARLY_MAX_AGE: Duration = Duration::from_secs(1);
+
+/// Something the session layer must act on.
+#[derive(Debug)]
+pub(crate) enum Notice {
+    /// Sustained loss: the receiver stopped itself and wants a new epoch.
+    RestartRequested {
+        /// Epoch that was being decoded.
+        epoch: u16,
+        /// What the loss monitor saw.
+        reason: RestartReason,
+    },
+}
+
+/// Counters of all streams at one instant.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct ReceiverSnapshot {
+    /// Decoder and sequencer counters per stream.
+    pub streams: [StreamStats; STREAMS],
+
+    /// Frames handed to the UI channel per stream.
+    pub forwarded: [u64; STREAMS],
+
+    /// Frames replaced before the UI took them, per stream.
+    pub superseded: [u64; STREAMS],
+
+    /// Datagrams that were not valid records.
+    pub bad_datagrams: u64,
+
+    /// Datagrams from an address other than the C5's.
+    pub foreign_datagrams: u64,
+}
+
+/// Instructions for the receiver thread.
+enum Command {
+    SetPeer(Option<IpAddr>),
+    StartEpoch(u16),
+    Stop,
+    Shutdown,
+}
+
+/// Instructions for a worker.
+enum WorkerMsg {
+    Start {
+        epoch: u16,
+        generation: u64,
+        now_ms: u64,
+    },
+    Stop,
+    Event(SequencerEvent, u64),
+    Tick(u64),
+    Shutdown,
+}
+
+/// A worker's request to restart, tagged with the epoch run it belongs to.
+struct Report {
+    generation: u64,
+    reason: RestartReason,
+}
+
+/// Counters shared by all threads.
+#[derive(Default)]
+struct Shared {
+    streams: [Mutex<StreamStats>; STREAMS],
+    sequencer: Mutex<[SequencerStats; STREAMS]>,
+    forwarded: [AtomicU64; STREAMS],
+    superseded: [AtomicU64; STREAMS],
+    bad_datagrams: AtomicU64,
+    foreign_datagrams: AtomicU64,
+}
+
+/// The newest undelivered frame of each stream.
+struct FrameSlots {
+    state: Mutex<SlotState>,
+    wake: Condvar,
+}
+
+/// Contents of [`FrameSlots`].
+struct SlotState {
+    frames: [Option<FrameUpdate>; STREAMS],
+    closed: bool,
+}
+
+impl FrameSlots {
+    /// Stores `frame`, replacing an undelivered older one of the same stream.
+    fn offer(&self, frame: FrameUpdate, shared: &Shared) {
+        let stream = usize::from(frame.stream);
+        let replaced = lock(&self.state).frames[stream].replace(frame).is_some();
+
+        if replaced {
+            shared.superseded[stream].fetch_add(1, Ordering::Relaxed);
+        }
+        self.wake.notify_one();
+    }
+
+    /// Wakes the forwarder for the last time.
+    fn close(&self) {
+        lock(&self.state).closed = true;
+        self.wake.notify_all();
+    }
+}
+
+/// Handle to the data plane.
+pub(crate) struct DataReceiver {
+    commands: Sender<Command>,
+    local_port: u16,
+    shared: Arc<Shared>,
+    slots: Arc<FrameSlots>,
+    threads: Mutex<Vec<JoinHandle<()>>>,
+}
+
+impl DataReceiver {
+    /// Binds the data socket and starts the receiver, worker and forwarder
+    /// threads. Restart requests arrive on `notices`.
+    pub(crate) fn spawn(
+        config: &ClientConfig,
+        notices: tokio::sync::mpsc::UnboundedSender<Notice>,
+    ) -> Result<(Self, mpsc::Receiver<FrameUpdate>), ClientError> {
+        let socket = bind_socket(config)?;
+        let local_port = socket
+            .local_addr()
+            .map_err(|e| ClientError::Io(format!("data socket: {e}")))?
+            .port();
+
+        let origin = Instant::now();
+        let shared = Arc::new(Shared::default());
+        let slots = Arc::new(FrameSlots {
+            state: Mutex::new(SlotState {
+                frames: [None, None, None],
+                closed: false,
+            }),
+            wake: Condvar::new(),
+        });
+        let (frame_tx, frame_rx) = mpsc::sync_channel(FRAME_QUEUE_DEPTH);
+        let (report_tx, report_rx) = mpsc::channel();
+        let (command_tx, command_rx) = mpsc::channel();
+
+        let mut threads = Vec::new();
+        let mut worker_senders = Vec::new();
+
+        // One decode worker per camera.
+        for stream in 0..STREAMS {
+            let (tx, rx) = mpsc::channel();
+            worker_senders.push(tx);
+
+            let worker = Worker {
+                stream: stream as u8,
+                pipeline: StreamPipeline::new(stream as u8, config.pipeline.loss),
+                shared: Arc::clone(&shared),
+                slots: Arc::clone(&slots),
+                reports: report_tx.clone(),
+                run: None,
+            };
+            threads.push(spawn_thread(
+                &format!("client-decode-{stream}"),
+                move || {
+                    worker.run(rx);
+                },
+            )?);
+        }
+
+        // The forwarder paces frames to the UI.
+        let min_interval = min_frame_interval(config.frame_rate_limit_hz);
+        {
+            let (slots, shared) = (Arc::clone(&slots), Arc::clone(&shared));
+            threads.push(spawn_thread("client-frames", move || {
+                forward_frames(&slots, &frame_tx, &shared, min_interval);
+            })?);
+        }
+
+        let workers: [Sender<WorkerMsg>; STREAMS] = worker_senders
+            .try_into()
+            .map_err(|_| ClientError::Protocol("worker count".to_owned()))?;
+
+        // The receiver thread owns the socket and the reorder front.
+        let main = ReceiverThread {
+            socket,
+            front: ReceiveFront::new(config.pipeline.sequencer),
+            workers,
+            reports: report_rx,
+            notices,
+            shared: Arc::clone(&shared),
+            origin,
+            peer: None,
+            epoch: None,
+            generation: 0,
+            events: Vec::new(),
+            early: VecDeque::new(),
+        };
+        threads.push(spawn_thread("client-receiver", move || {
+            main.run(&command_rx)
+        })?);
+
+        let receiver = Self {
+            commands: command_tx,
+            local_port,
+            shared,
+            slots,
+            threads: Mutex::new(threads),
+        };
+
+        Ok((receiver, frame_rx))
+    }
+
+    /// The port the data socket listens on.
+    pub(crate) fn local_port(&self) -> u16 {
+        self.local_port
+    }
+
+    /// Accepts datagrams only from `peer` (none drops everything).
+    pub(crate) fn set_peer(&self, peer: Option<IpAddr>) {
+        let _ = self.commands.send(Command::SetPeer(peer));
+    }
+
+    /// `EPOCH_STARTED` seen: decode records of `epoch` from sequence 0.
+    pub(crate) fn start_epoch(&self, epoch: u16) {
+        let _ = self.commands.send(Command::StartEpoch(epoch));
+    }
+
+    /// Drops every record until the next [`start_epoch`](Self::start_epoch).
+    pub(crate) fn stop(&self) {
+        let _ = self.commands.send(Command::Stop);
+    }
+
+    /// Current counters.
+    pub(crate) fn snapshot(&self) -> ReceiverSnapshot {
+        let sequencer = *lock(&self.shared.sequencer);
+        let mut snapshot = ReceiverSnapshot {
+            bad_datagrams: self.shared.bad_datagrams.load(Ordering::Relaxed),
+            foreign_datagrams: self.shared.foreign_datagrams.load(Ordering::Relaxed),
+            ..ReceiverSnapshot::default()
+        };
+
+        for stream in 0..STREAMS {
+            snapshot.streams[stream] = StreamStats {
+                sequencer: sequencer[stream],
+                ..*lock(&self.shared.streams[stream])
+            };
+            snapshot.forwarded[stream] = self.shared.forwarded[stream].load(Ordering::Relaxed);
+            snapshot.superseded[stream] = self.shared.superseded[stream].load(Ordering::Relaxed);
+        }
+
+        snapshot
+    }
+
+    /// Stops and joins every thread. Safe to call more than once.
+    pub(crate) fn shutdown(&self) {
+        let _ = self.commands.send(Command::Shutdown);
+        self.slots.close();
+
+        let threads: Vec<_> = lock(&self.threads).drain(..).collect();
+        for handle in threads {
+            // A panicked thread has nothing left to clean up.
+            let _ = handle.join();
+        }
+    }
+}
+
+impl Drop for DataReceiver {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+/// Starts a named thread.
+fn spawn_thread(
+    name: &str,
+    body: impl FnOnce() + Send + 'static,
+) -> Result<JoinHandle<()>, ClientError> {
+    thread::Builder::new()
+        .name(name.to_owned())
+        .spawn(body)
+        .map_err(|e| ClientError::Io(format!("cannot start thread {name}: {e}")))
+}
+
+/// Creates the non-blocking data socket with a large receive buffer.
+fn bind_socket(config: &ClientConfig) -> Result<UdpSocket, ClientError> {
+    let io_error = |e: std::io::Error| ClientError::Io(format!("data socket: {e}"));
+
+    let socket = socket2::Socket::new(
+        socket2::Domain::for_address(config.data_bind),
+        socket2::Type::DGRAM,
+        None,
+    )
+    .map_err(io_error)?;
+
+    // Three cameras burst at once; a small buffer would drop records. The OS
+    // may clamp the size, which is not an error.
+    if let Err(e) = socket.set_recv_buffer_size(RECV_BUFFER_BYTES) {
+        tracing::warn!("cannot enlarge the data receive buffer: {e}");
+    }
+
+    socket.bind(&config.data_bind.into()).map_err(io_error)?;
+    socket.set_nonblocking(true).map_err(io_error)?;
+
+    Ok(socket.into())
+}
+
+/// Shortest allowed gap between two frames of a stream.
+fn min_frame_interval(limit_hz: f32) -> Duration {
+    if limit_hz.is_finite() && limit_hz > 0.0 {
+        Duration::from_secs_f32(1.0 / limit_hz)
+    } else {
+        Duration::ZERO
+    }
+}
+
+/// Milliseconds since `origin`, the clock of the pipeline.
+fn now_ms(origin: Instant) -> u64 {
+    origin.elapsed().as_millis() as u64
+}
+
+/// A valid record that arrived before its epoch was announced.
+struct EarlyRecord {
+    at: Instant,
+    epoch: u16,
+    datagram: Vec<u8>,
+}
+
+/// State of the receiver thread.
+struct ReceiverThread {
+    socket: UdpSocket,
+    front: ReceiveFront,
+    workers: [Sender<WorkerMsg>; STREAMS],
+    reports: mpsc::Receiver<Report>,
+    notices: tokio::sync::mpsc::UnboundedSender<Notice>,
+    shared: Arc<Shared>,
+    origin: Instant,
+
+    /// Only this IP address may send records.
+    peer: Option<IpAddr>,
+
+    /// Epoch being decoded; `None` while stopped.
+    epoch: Option<u16>,
+
+    /// Identifies the current epoch run, so late reports are ignored.
+    generation: u64,
+
+    /// Reused buffer for released sequencer events.
+    events: Vec<SequencerEvent>,
+
+    /// Records of an epoch that `EPOCH_STARTED` has not announced yet.
+    ///
+    /// The C5 starts sending right after it answers, so the first records can
+    /// overtake the control reply on this side. They are kept briefly and fed
+    /// in when their epoch starts, so the stream still begins at sequence 0.
+    early: VecDeque<EarlyRecord>,
+}
+
+impl ReceiverThread {
+    /// The thread body.
+    fn run(mut self, commands: &mpsc::Receiver<Command>) {
+        let mut buf = vec![0u8; 2048];
+        let mut last_tick = Instant::now();
+
+        loop {
+            // Commands first, so a stop takes effect before more records.
+            while let Ok(command) = commands.try_recv() {
+                match command {
+                    Command::SetPeer(peer) => self.peer = peer,
+                    Command::StartEpoch(epoch) => self.start_epoch(epoch),
+                    Command::Stop => self.stop(),
+                    Command::Shutdown => {
+                        self.shut_workers();
+                        return;
+                    }
+                }
+            }
+
+            let received = self.drain_socket(&mut buf);
+
+            // The front's timeout-driven loss detection and the workers' loss checks.
+            if last_tick.elapsed() >= TICK {
+                last_tick = Instant::now();
+                self.tick();
+            }
+
+            self.handle_reports();
+
+            if received == 0 {
+                thread::sleep(IDLE_SLEEP);
+            }
+        }
+    }
+
+    /// Reads everything queued on the socket (up to a burst) and returns how
+    /// many datagrams arrived.
+    fn drain_socket(&mut self, buf: &mut [u8]) -> usize {
+        let mut received = 0;
+
+        while received < MAX_BURST {
+            match self.socket.recv_from(buf) {
+                Ok((len, src)) => {
+                    received += 1;
+
+                    // Camera data is unauthenticated; the source address is the
+                    // only gate, so records from anyone but the C5 are dropped.
+                    if self.peer != Some(src.ip().to_canonical()) {
+                        self.shared
+                            .foreign_datagrams
+                            .fetch_add(1, Ordering::Relaxed);
+                        continue;
+                    }
+
+                    let now = now_ms(self.origin);
+                    match self.front.push_datagram(&buf[..len], now, &mut self.events) {
+                        Ok(PushOutcome::OtherEpoch) => self.keep_early(&buf[..len]),
+                        Ok(_) => {}
+                        Err(_) => {
+                            self.shared.bad_datagrams.fetch_add(1, Ordering::Relaxed);
+                        }
+                    }
+                    self.route(now);
+                }
+
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+
+                // An ICMP "port unreachable" surfaces as a receive error on
+                // Windows; the socket is fine.
+                Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => {}
+
+                Err(e) => {
+                    tracing::warn!("data receive failed: {e}");
+                    break;
+                }
+            }
+        }
+
+        received
+    }
+
+    /// Remembers a valid record that the front refused for its epoch.
+    fn keep_early(&mut self, datagram: &[u8]) {
+        // The front only reports `OtherEpoch` for a parsed record, so the epoch
+        // field (bytes 4 and 5 of the header) is there.
+        let Some(epoch) = datagram.get(4..6).map(|b| u16::from_le_bytes([b[0], b[1]])) else {
+            return;
+        };
+
+        if self.early.len() >= EARLY_MAX_RECORDS {
+            self.early.pop_front();
+        }
+        self.early.push_back(EarlyRecord {
+            at: Instant::now(),
+            epoch,
+            datagram: datagram.to_vec(),
+        });
+    }
+
+    /// Feeds the kept records of the epoch that just started, oldest first.
+    fn replay_early(&mut self, epoch: u16, now: u64) {
+        while let Some(record) = self.early.pop_front() {
+            if record.epoch == epoch && record.at.elapsed() < EARLY_MAX_AGE {
+                // Already parsed once; a failure here cannot happen and would
+                // only drop the record.
+                let _ = self
+                    .front
+                    .push_datagram(&record.datagram, now, &mut self.events);
+            }
+        }
+
+        self.route(now);
+    }
+
+    /// Sends released events to the worker of their stream.
+    fn route(&mut self, now: u64) {
+        for event in self.events.drain(..) {
+            let stream = usize::from(event_stream(&event));
+            if let Some(worker) = self.workers.get(stream) {
+                // A worker that is gone means shutdown is under way.
+                let _ = worker.send(WorkerMsg::Event(event, now));
+            }
+        }
+    }
+
+    /// Periodic work: release timed-out gaps, tick the workers, publish counters.
+    fn tick(&mut self) {
+        let now = now_ms(self.origin);
+
+        if self.epoch.is_some() {
+            self.front.poll(now, &mut self.events);
+            self.route(now);
+
+            for worker in &self.workers {
+                let _ = worker.send(WorkerMsg::Tick(now));
+            }
+        }
+
+        let mut sequencer = lock(&self.shared.sequencer);
+        for (stream, stats) in sequencer.iter_mut().enumerate() {
+            *stats = self.front.stats(stream as u8);
+        }
+    }
+
+    /// Epoch start: a fresh run for the front and every worker.
+    fn start_epoch(&mut self, epoch: u16) {
+        self.generation += 1;
+        self.epoch = Some(epoch);
+        self.front.start_epoch(epoch);
+
+        let now = now_ms(self.origin);
+        for worker in &self.workers {
+            let _ = worker.send(WorkerMsg::Start {
+                epoch,
+                generation: self.generation,
+                now_ms: now,
+            });
+        }
+
+        self.replay_early(epoch, now);
+    }
+
+    /// Stops decoding; records are dropped until the next epoch.
+    fn stop(&mut self) {
+        self.generation += 1;
+        self.epoch = None;
+        self.front.stop();
+
+        for worker in &self.workers {
+            let _ = worker.send(WorkerMsg::Stop);
+        }
+    }
+
+    /// Turns a worker's restart report into a notice and stops.
+    fn handle_reports(&mut self) {
+        while let Ok(report) = self.reports.try_recv() {
+            // A report from an earlier run of the pipeline is obsolete.
+            let Some(epoch) = self.epoch else { continue };
+            if report.generation != self.generation {
+                continue;
+            }
+
+            self.stop();
+            let _ = self.notices.send(Notice::RestartRequested {
+                epoch,
+                reason: report.reason,
+            });
+        }
+    }
+
+    /// Tells the workers to exit.
+    fn shut_workers(&self) {
+        for worker in &self.workers {
+            let _ = worker.send(WorkerMsg::Shutdown);
+        }
+    }
+}
+
+/// Position bookkeeping of one epoch run in a worker.
+struct Run {
+    epoch: u16,
+    generation: u64,
+    next_index: u64,
+    restart_sent: bool,
+}
+
+/// Decoding of one camera.
+struct Worker {
+    stream: u8,
+    pipeline: StreamPipeline,
+    shared: Arc<Shared>,
+    slots: Arc<FrameSlots>,
+    reports: Sender<Report>,
+    run: Option<Run>,
+}
+
+impl Worker {
+    /// The thread body: handles messages until shutdown.
+    fn run(mut self, messages: mpsc::Receiver<WorkerMsg>) {
+        let mut events: Vec<PipelineEvent> = Vec::new();
+
+        for message in messages {
+            match message {
+                WorkerMsg::Start {
+                    epoch,
+                    generation,
+                    now_ms,
+                } => {
+                    self.pipeline.start(now_ms);
+                    self.run = Some(Run {
+                        epoch,
+                        generation,
+                        next_index: 0,
+                        restart_sent: false,
+                    });
+                }
+
+                WorkerMsg::Stop => {
+                    self.pipeline.stop();
+                    self.run = None;
+                }
+
+                WorkerMsg::Event(event, now_ms) => {
+                    if self.run.is_some() {
+                        self.pipeline.handle(event, now_ms, &mut events);
+                        self.deliver(&mut events);
+                        self.publish();
+                    }
+                }
+
+                WorkerMsg::Tick(now_ms) => self.tick(now_ms),
+
+                WorkerMsg::Shutdown => return,
+            }
+        }
+    }
+
+    /// Loss check; reports the first restart reason of a run.
+    fn tick(&mut self, now_ms: u64) {
+        let Some(run) = self.run.as_mut() else { return };
+
+        if !run.restart_sent
+            && let Some(reason) = self.pipeline.check(now_ms)
+        {
+            // The pipeline asks to be stopped once it has requested a restart.
+            self.pipeline.stop();
+            run.restart_sent = true;
+            let _ = self.reports.send(Report {
+                generation: run.generation,
+                reason,
+            });
+        }
+
+        self.publish();
+    }
+
+    /// Hands decoded frames to the forwarder and tracks the frame position.
+    fn deliver(&mut self, events: &mut Vec<PipelineEvent>) {
+        let Some(run) = self.run.as_mut() else {
+            events.clear();
+            return;
+        };
+
+        for event in events.drain(..) {
+            match event {
+                PipelineEvent::Frame { frame, .. } => {
+                    let update = FrameUpdate {
+                        stream: self.stream,
+                        epoch: run.epoch,
+                        frame_index: run.next_index,
+                        pixels: frame.pixels,
+                    };
+                    run.next_index += 1;
+                    self.slots.offer(update, &self.shared);
+                }
+
+                // A discard stands for the frames that never arrived.
+                PipelineEvent::FrameDiscarded { frames, .. } => {
+                    run.next_index += u64::from(frames);
+                }
+
+                PipelineEvent::ChunksLost { .. } => {}
+            }
+        }
+    }
+
+    /// Copies the pipeline counters where the snapshot reads them.
+    fn publish(&self) {
+        *lock(&self.shared.streams[usize::from(self.stream)]) = self.pipeline.stats();
+    }
+}
+
+/// Forwarder thread: newest frame per stream, paced, into the bounded channel.
+fn forward_frames(
+    slots: &FrameSlots,
+    out: &SyncSender<FrameUpdate>,
+    shared: &Shared,
+    min_interval: Duration,
+) {
+    let mut last_sent: [Option<Instant>; STREAMS] = [None; STREAMS];
+
+    loop {
+        // Take the frames whose stream is allowed to send again.
+        let mut due: Vec<FrameUpdate> = Vec::new();
+        {
+            let mut state = lock(&slots.state);
+            if state.closed {
+                return;
+            }
+
+            let now = Instant::now();
+            for (stream, slot) in state.frames.iter_mut().enumerate() {
+                let ready = last_sent[stream].is_none_or(|t| now.duration_since(t) >= min_interval);
+                if ready && let Some(frame) = slot.take() {
+                    last_sent[stream] = Some(now);
+                    due.push(frame);
+                }
+            }
+
+            // Nothing to send: sleep until a frame arrives or the pacing allows one.
+            if due.is_empty() {
+                let (guard, _) = slots
+                    .wake
+                    .wait_timeout(state, Duration::from_millis(2))
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                drop(guard);
+                continue;
+            }
+        }
+
+        for frame in due {
+            let stream = usize::from(frame.stream);
+
+            match out.try_send(frame) {
+                Ok(()) => {
+                    shared.forwarded[stream].fetch_add(1, Ordering::Relaxed);
+                }
+
+                // The UI is behind: keep the frame for the next pass unless a
+                // newer one already took its place.
+                Err(TrySendError::Full(frame)) => {
+                    let mut state = lock(&slots.state);
+                    if state.frames[stream].is_none() {
+                        state.frames[stream] = Some(frame);
+                        last_sent[stream] = None;
+                    } else {
+                        shared.superseded[stream].fetch_add(1, Ordering::Relaxed);
+                    }
+                    drop(state);
+
+                    thread::sleep(Duration::from_millis(2));
+                }
+
+                // Nobody is listening: decoding goes on, the frame is dropped.
+                Err(TrySendError::Disconnected(_)) => {}
+            }
+        }
+    }
+}

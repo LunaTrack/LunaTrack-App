@@ -50,14 +50,14 @@ fn ratio_over_threshold_requests_restart() {
 }
 
 // The ratio is not judged below min_frames, even when every frame was lost;
-// the fourth frame makes the window judgeable.
+// the tenth frame makes the window judgeable.
 #[test]
 fn ratio_needs_min_frames() {
     let mut monitor = started(0);
 
-    monitor.frames_discarded(3, 10);
+    monitor.frames_discarded(9, 10);
 
-    // Three discarded frames: too few to judge the rate.
+    // Nine discarded frames: too few to judge the rate.
     assert_eq!(monitor.check(20), None);
 
     monitor.frames_discarded(1, 21);
@@ -66,8 +66,8 @@ fn ratio_needs_min_frames() {
         monitor.check(22),
         Some(RestartReason::LossRate {
             stream: STREAM,
-            discarded: 4,
-            total: 4
+            discarded: 10,
+            total: 10
         })
     );
 }
@@ -163,7 +163,7 @@ fn chunk_window_prunes_by_bucket() {
 fn check_order_is_frames_chunks_stall() {
     let mut monitor = started(0);
 
-    monitor.frames_discarded(4, 10);
+    monitor.frames_discarded(10, 10);
     monitor.chunks_received(50, 10);
     monitor.chunks_lost(50, 10);
 

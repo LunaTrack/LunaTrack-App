@@ -1,0 +1,1137 @@
+//! The orchestrator: [`Client`], the public entry point.
+//!
+//! It ties discovery, the registry, the control client and the data receiver
+//! into one session state machine for the single active device:
+//!
+//! ```text
+//! Idle <-> Discovered --connect/pair--> Pairing | Connecting --> Connected
+//!                                                                  |   ^
+//!                                         loss monitor restart     v   |
+//!                                                             Recovering
+//! Connected | Recovering --missed pings--> Offline --reconnect--> Connected
+//! ```
+//!
+//! Operations that change the connection (`pair`, `connect`, `disconnect`,
+//! `forget`, automatic reconnects) are serialized by one lock. Capture
+//! operations are serialized by the control client's state lock, so concurrent
+//! callers never meet `BUSY`. Background tasks live in [`crate::supervisor`].
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::net::SocketAddr;
+use std::sync::mpsc::Receiver as FrameReceiver;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use protocol::{CaptureState, DeviceId, ReasonCode, RequestKind, validate_device_key};
+use tokio::sync::{MutexGuard, broadcast};
+use tokio::task::JoinHandle;
+
+use crate::config::ClientConfig;
+use crate::control::{
+    Connection, ControlClient, Credential, Established, HandshakeParams, RequestResult,
+};
+use crate::discovery::{DiscoveredDevice, Discovery};
+use crate::error::ClientError;
+use crate::events::{
+    CaptureView, ClientEvent, DeviceView, FrameUpdate, LogLevel, LogLine, SessionState,
+    SessionView, StatsView, StreamStatsView,
+};
+use crate::receiver::{DataReceiver, ReceiverSnapshot};
+use crate::registry::{KnownDevice, Registry, format_device_id};
+use crate::supervisor;
+use crate::util::{Shutdown, ShutdownTrigger, lock, unix_ms};
+
+/// Handshake attempts when the C5 answers `STALE_NONCE`.
+const HANDSHAKE_TRIES: usize = 3;
+
+/// Capacity of the event broadcast channel.
+const EVENT_CAPACITY: usize = 256;
+
+/// How long `disconnect` waits for the C5 to confirm the stop.
+const DISCONNECT_STOP_WAIT: Duration = Duration::from_millis(500);
+
+/// Shortens `ms` to a duration.
+fn ms(value: u64) -> Duration {
+    Duration::from_millis(value)
+}
+
+/// The device the session is about.
+pub(crate) struct Active {
+    pub device_id: DeviceId,
+    pub name: String,
+
+    /// The live connection; `None` while connecting or offline.
+    pub conn: Option<Arc<Connection>>,
+}
+
+/// Mutable session data behind one mutex (never held across an await).
+pub(crate) struct SessionData {
+    pub state: SessionState,
+    pub active: Option<Active>,
+
+    /// Devices whose stored session the C5 refused.
+    pub needs_pairing: HashSet<DeviceId>,
+
+    /// Devices the user disconnected from; no automatic reconnect.
+    pub suppressed: HashSet<DeviceId>,
+
+    /// When an automatic connection was last tried, per device.
+    pub last_attempt: HashMap<DeviceId, Instant>,
+
+    /// Increments with every new connection; stale tasks compare it.
+    pub generation: u64,
+
+    pub ping_task: Option<JoinHandle<()>>,
+    pub rtt_ms: Option<f32>,
+    pub restarts: u32,
+    pub last_restart_reason: Option<String>,
+}
+
+/// How a `PONG` compares with the epoch the client follows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PongCheck {
+    /// Nothing to reconcile.
+    Consistent,
+
+    /// The device captures but the client has no accepted epoch.
+    NoEpoch,
+
+    /// The device is stopped but the client still follows an epoch.
+    DeviceStopped,
+}
+
+/// What was last emitted, so unchanged values are not emitted again.
+#[derive(Default)]
+struct Published {
+    devices: Option<Vec<DeviceView>>,
+    session: Option<SessionView>,
+}
+
+/// Counter values at the previous stats tick, for rates.
+#[derive(Default)]
+pub(crate) struct RateState {
+    pub at: Option<Instant>,
+    pub previous: ReceiverSnapshot,
+    pub records_per_s: [f32; 3],
+    pub decode_fps: [f32; 3],
+}
+
+/// State shared between the [`Client`] handle and the background tasks.
+pub(crate) struct Inner {
+    pub config: ClientConfig,
+    pub control: ControlClient,
+    pub discovery: Discovery,
+    pub receiver: DataReceiver,
+    pub registry: Mutex<Registry>,
+    pub session: Mutex<SessionData>,
+    pub events: broadcast::Sender<ClientEvent>,
+    published: Mutex<Published>,
+    pub rates: Mutex<RateState>,
+    pub op_lock: tokio::sync::Mutex<()>,
+    pub shutdown: ShutdownTrigger,
+    pub shutdown_listener: Shutdown,
+    pub tasks: Mutex<Vec<JoinHandle<()>>>,
+    frames: Mutex<Option<FrameReceiver<FrameUpdate>>>,
+}
+
+/// The PC-side networking core: discovery, pairing, control session and the
+/// camera receive pipeline.
+///
+/// Dropping the client stops its tasks and threads; [`shutdown`](Self::shutdown)
+/// does the same and waits for them.
+pub struct Client {
+    inner: Arc<Inner>,
+}
+
+impl Client {
+    /// Binds the sockets, loads the registry and starts the background tasks.
+    ///
+    /// Must be called inside a tokio runtime.
+    pub async fn start(config: ClientConfig) -> Result<Client, ClientError> {
+        let registry = Registry::open(&config.state_dir)?;
+        let (shutdown, listener) = ShutdownTrigger::new();
+        let (notice_tx, notice_rx) = tokio::sync::mpsc::unbounded_channel();
+
+        let (receiver, frames) = DataReceiver::spawn(&config, notice_tx)?;
+        let (discovery, discovery_task) = Discovery::start(
+            config.discovery_bind,
+            config.probe_target,
+            ms(config.timing.discovery_expiry_ms),
+            listener.clone(),
+        )?;
+        let (control, control_task) = ControlClient::start(
+            config.control_bind,
+            &config.timing.retransmit_ms,
+            listener.clone(),
+        )
+        .await?;
+
+        let inner = Arc::new(Inner {
+            config,
+            control,
+            discovery,
+            receiver,
+            registry: Mutex::new(registry),
+            session: Mutex::new(SessionData {
+                state: SessionState::Idle,
+                active: None,
+                needs_pairing: HashSet::new(),
+                suppressed: HashSet::new(),
+                last_attempt: HashMap::new(),
+                generation: 0,
+                ping_task: None,
+                rtt_ms: None,
+                restarts: 0,
+                last_restart_reason: None,
+            }),
+            events: broadcast::channel(EVENT_CAPACITY).0,
+            published: Mutex::new(Published::default()),
+            rates: Mutex::new(RateState::default()),
+            op_lock: tokio::sync::Mutex::new(()),
+            shutdown,
+            shutdown_listener: listener,
+            tasks: Mutex::new(vec![discovery_task, control_task]),
+            frames: Mutex::new(Some(frames)),
+        });
+
+        supervisor::spawn_all(&inner, notice_rx);
+        inner.log(
+            LogLevel::Info,
+            format!(
+                "client started: discovery {}, control {}, data port {}",
+                inner.discovery.local_addr(),
+                inner.control.local_addr(),
+                inner.receiver.local_port()
+            ),
+        );
+
+        Ok(Client { inner })
+    }
+
+    /// A receiver of [`ClientEvent`]s; events sent before subscribing are not
+    /// replayed (call [`devices`](Self::devices) and [`session`](Self::session)
+    /// for the current values).
+    pub fn subscribe(&self) -> broadcast::Receiver<ClientEvent> {
+        self.inner.events.subscribe()
+    }
+
+    /// The channel of decoded frames; `None` after the first call.
+    ///
+    /// It is bounded and the newest frame wins, so a slow consumer only sees
+    /// fewer frames and never delays decoding.
+    pub fn take_frame_receiver(&self) -> Option<FrameReceiver<FrameUpdate>> {
+        lock(&self.inner.frames).take()
+    }
+
+    /// Discovered and paired devices.
+    pub fn devices(&self) -> Vec<DeviceView> {
+        self.inner.device_views()
+    }
+
+    /// The current session state.
+    pub fn session(&self) -> SessionView {
+        self.inner.session_view()
+    }
+
+    /// The current counters (rates are those of the last stats tick).
+    pub fn stats(&self) -> StatsView {
+        self.inner.stats_view()
+    }
+
+    /// Address of the discovery socket.
+    pub fn discovery_addr(&self) -> SocketAddr {
+        self.inner.discovery.local_addr()
+    }
+
+    /// Address of the control socket.
+    pub fn control_addr(&self) -> SocketAddr {
+        self.inner.control.local_addr()
+    }
+
+    /// Port of the data socket, as announced to the C5.
+    pub fn data_port(&self) -> u16 {
+        self.inner.receiver.local_port()
+    }
+
+    /// Broadcasts a `PROBE`; every C5 answers with a fresh `DISCOVERY`.
+    pub async fn probe(&self) -> Result<(), ClientError> {
+        self.inner.discovery.probe().await
+    }
+
+    /// Pairs with an unpaired device using its key and connects.
+    ///
+    /// The key must be 16 to 64 bytes. It is used for the handshake and then
+    /// dropped; only the derived session is stored.
+    pub async fn pair(&self, device_id: DeviceId, key: String) -> Result<(), ClientError> {
+        validate_device_key(key.as_bytes())
+            .map_err(|e| ClientError::InvalidKey(format!("{} bytes, expected 16 to 64", e.0)))?;
+
+        let op = self.inner.op_lock.lock().await;
+
+        self.inner.establish(&op, device_id, Some(key), false).await
+    }
+
+    /// Connects to a paired device with its stored session (no key needed).
+    /// Takes the device over if another PC is connected.
+    pub async fn connect(&self, device_id: DeviceId) -> Result<(), ClientError> {
+        let op = self.inner.op_lock.lock().await;
+
+        if lock(&self.inner.registry).get(&device_id).is_none() {
+            return Err(ClientError::NotPaired);
+        }
+        if self.inner.is_connected_to(&device_id) {
+            return Ok(());
+        }
+
+        // An explicit request lifts an earlier explicit disconnect.
+        lock(&self.inner.session).suppressed.remove(&device_id);
+
+        self.inner.establish(&op, device_id, None, false).await
+    }
+
+    /// Leaves the device. Capture is stopped first (best effort) and the
+    /// device is not reconnected automatically until `connect` is called.
+    pub async fn disconnect(&self) -> Result<(), ClientError> {
+        let op = self.inner.op_lock.lock().await;
+
+        self.inner.disconnect_locked(&op).await;
+
+        Ok(())
+    }
+
+    /// Removes a device from the registry (PC-local; the device keeps its
+    /// session). Disconnects first if it is the active device.
+    pub async fn forget(&self, device_id: DeviceId) -> Result<(), ClientError> {
+        let op = self.inner.op_lock.lock().await;
+
+        let is_active = lock(&self.inner.session)
+            .active
+            .as_ref()
+            .is_some_and(|a| a.device_id == device_id);
+        if is_active {
+            self.inner.disconnect_locked(&op).await;
+        }
+
+        let removed = lock(&self.inner.registry).remove(&device_id)?;
+        if !removed {
+            return Err(ClientError::UnknownDevice);
+        }
+
+        {
+            let mut session = lock(&self.inner.session);
+            session.needs_pairing.remove(&device_id);
+            session.suppressed.remove(&device_id);
+            session.last_attempt.remove(&device_id);
+        }
+        self.inner.log(
+            LogLevel::Info,
+            format!("forgot device {}", format_device_id(&device_id)),
+        );
+        self.inner.publish_all();
+
+        Ok(())
+    }
+
+    /// Enables or disables automatic connection to a paired device.
+    pub async fn set_auto_connect(
+        &self,
+        device_id: DeviceId,
+        enabled: bool,
+    ) -> Result<(), ClientError> {
+        lock(&self.inner.registry).set_auto_connect(&device_id, enabled)?;
+        self.inner.publish_devices();
+
+        Ok(())
+    }
+
+    /// Starts capture and returns the new epoch.
+    pub async fn start_capture(&self) -> Result<u16, ClientError> {
+        self.inner.change_capture(RequestKind::Start).await
+    }
+
+    /// Stops capture.
+    pub async fn stop_capture(&self) -> Result<(), ClientError> {
+        self.inner
+            .change_capture(RequestKind::Stop)
+            .await
+            .map(|_| ())
+    }
+
+    /// Restarts capture and returns the new epoch.
+    pub async fn restart_capture(&self) -> Result<u16, ClientError> {
+        self.inner.change_capture(RequestKind::Restart).await
+    }
+
+    /// Asks the device for its status. The bytes are opaque until the layout
+    /// is specified.
+    pub async fn status(&self) -> Result<Vec<u8>, ClientError> {
+        let (conn, _) = self.inner.require_connection(true)?;
+
+        match self.inner.control.request(&conn, RequestKind::Status).await {
+            RequestResult::Ack(bytes) => Ok(bytes),
+            other => Err(request_error(other)),
+        }
+    }
+
+    /// Stops all tasks and threads and closes the sockets.
+    pub async fn shutdown(self) {
+        self.inner.stop_everything();
+
+        // The tasks were aborted; wait until they are gone.
+        let handles: Vec<_> = lock(&self.inner.tasks).drain(..).collect();
+        for handle in handles {
+            let _ = handle.await;
+        }
+    }
+}
+
+impl Drop for Client {
+    fn drop(&mut self) {
+        self.inner.stop_everything();
+    }
+}
+
+/// Maps a request outcome that is not the expected answer to an error.
+fn request_error(result: RequestResult) -> ClientError {
+    match result {
+        RequestResult::Nack(reason, text) => ClientError::Nack { reason, text },
+        RequestResult::Timeout => ClientError::Timeout,
+        RequestResult::Disconnected => ClientError::Disconnected,
+        other => ClientError::Protocol(format!("unexpected answer {other:?}")),
+    }
+}
+
+impl Inner {
+    // ----- events and views ------------------------------------------------
+
+    /// Logs a line to `tracing` and to subscribers.
+    pub(crate) fn log(&self, level: LogLevel, message: impl Into<String>) {
+        let message = message.into();
+
+        match level {
+            LogLevel::Info => tracing::info!("{message}"),
+            LogLevel::Warn => tracing::warn!("{message}"),
+            LogLevel::Error => tracing::error!("{message}"),
+        }
+
+        // No subscriber is not an error.
+        let _ = self.events.send(ClientEvent::Log(LogLine {
+            ts_unix_ms: unix_ms(),
+            level,
+            message,
+        }));
+    }
+
+    /// Emits the device list.
+    pub(crate) fn publish_devices(&self) {
+        let devices = self.device_views();
+
+        let mut published = lock(&self.published);
+        if published.devices.as_ref() != Some(&devices) {
+            published.devices = Some(devices.clone());
+            let _ = self.events.send(ClientEvent::Devices(devices));
+        }
+    }
+
+    /// Emits the session state if it changed.
+    pub(crate) fn publish_session(&self) {
+        let view = self.session_view();
+
+        let mut published = lock(&self.published);
+        if published.session.as_ref() != Some(&view) {
+            published.session = Some(view.clone());
+            let _ = self.events.send(ClientEvent::Session(view));
+        }
+    }
+
+    /// Emits both after a state change (the device list shows `connected`).
+    pub(crate) fn publish_all(&self) {
+        self.publish_session();
+        self.publish_devices();
+    }
+
+    /// Merges the registry, the discovery table and the session into views.
+    pub(crate) fn device_views(&self) -> Vec<DeviceView> {
+        let known: Vec<KnownDevice> = lock(&self.registry).devices().to_vec();
+        let discovered = self.discovery.snapshot();
+        let (connected, needs_pairing) = {
+            let session = lock(&self.session);
+            let connected = match (&session.state, &session.active) {
+                (SessionState::Connected { .. } | SessionState::Recovering { .. }, Some(a)) => {
+                    Some(a.device_id)
+                }
+                _ => None,
+            };
+
+            (connected, session.needs_pairing.clone())
+        };
+
+        let mut views: BTreeMap<[u8; 8], DeviceView> = BTreeMap::new();
+
+        for device in &known {
+            views.insert(
+                device.device_id.0,
+                DeviceView {
+                    device_id: format_device_id(&device.device_id),
+                    name: device.name.clone(),
+                    addr: device.last_addr.map(|a| a.to_string()),
+                    discovered: false,
+                    active: false,
+                    paired: true,
+                    connected: false,
+                    needs_pairing: false,
+                    auto_connect: device.auto_connect,
+                    last_seen_unix_ms: Some(device.last_seen_unix_ms),
+                },
+            );
+        }
+
+        for device in &discovered {
+            let view = views
+                .entry(device.device_id.0)
+                .or_insert_with(|| DeviceView {
+                    device_id: format_device_id(&device.device_id),
+                    name: device.name.clone(),
+                    addr: None,
+                    discovered: true,
+                    active: false,
+                    paired: false,
+                    connected: false,
+                    needs_pairing: false,
+                    auto_connect: false,
+                    last_seen_unix_ms: None,
+                });
+            view.name.clone_from(&device.name);
+            view.addr = Some(device.addr.to_string());
+            view.discovered = true;
+            view.active = device.active;
+            view.last_seen_unix_ms =
+                Some(unix_ms().saturating_sub(device.last_seen.elapsed().as_millis() as u64));
+        }
+
+        for (key, view) in &mut views {
+            let id = DeviceId(*key);
+            view.connected = connected == Some(id);
+            view.needs_pairing = needs_pairing.contains(&id);
+            if view.connected {
+                view.active = true;
+            }
+        }
+
+        views.into_values().collect()
+    }
+
+    /// The session as a view.
+    pub(crate) fn session_view(&self) -> SessionView {
+        let session = lock(&self.session);
+
+        SessionView {
+            state: session.state.clone(),
+            device_id: session
+                .active
+                .as_ref()
+                .map(|a| format_device_id(&a.device_id)),
+            device_name: session.active.as_ref().map(|a| a.name.clone()),
+        }
+    }
+
+    /// Counters from the receiver plus the control statistics.
+    pub(crate) fn stats_view(&self) -> StatsView {
+        let snapshot = self.receiver.snapshot();
+        let rates = lock(&self.rates);
+        let session = lock(&self.session);
+
+        let streams = (0..3)
+            .map(|stream| {
+                let s = &snapshot.streams[stream];
+
+                StreamStatsView {
+                    stream: stream as u8,
+                    records_per_s: rates.records_per_s[stream],
+                    chunks_lost: s.sequencer.lost,
+                    duplicates: s.sequencer.duplicates,
+                    stale: s.sequencer.stale,
+                    frames_decoded: s.frames_decoded,
+                    frames_discarded: s.frames_discarded,
+                    window_decoded: s.window_decoded,
+                    window_discarded: s.window_discarded,
+                    decode_fps: rates.decode_fps[stream],
+                    frames_forwarded: snapshot.forwarded[stream],
+                    frames_superseded: snapshot.superseded[stream],
+                }
+            })
+            .collect();
+
+        StatsView {
+            streams,
+            control: crate::events::ControlStatsView {
+                ping_rtt_ms: session.rtt_ms,
+                restarts: session.restarts,
+                last_restart_reason: session.last_restart_reason.clone(),
+            },
+            bad_datagrams: snapshot.bad_datagrams,
+            foreign_datagrams: snapshot.foreign_datagrams,
+        }
+    }
+
+    // ----- state helpers ---------------------------------------------------
+
+    /// The state to rest in when no device is connected.
+    pub(crate) fn idle_state(&self) -> SessionState {
+        if self.discovery.snapshot().is_empty() {
+            SessionState::Idle
+        } else {
+            SessionState::Discovered
+        }
+    }
+
+    /// Moves between `Idle` and `Discovered` as devices come and go.
+    pub(crate) fn refresh_idle_state(&self) {
+        let wanted = self.idle_state();
+
+        let changed = {
+            let mut session = lock(&self.session);
+            let resting = matches!(session.state, SessionState::Idle | SessionState::Discovered);
+            let changed = resting && session.state != wanted;
+            if changed {
+                session.state = wanted;
+            }
+            changed
+        };
+
+        if changed {
+            self.publish_session();
+        }
+    }
+
+    /// Whether the session is connected (or recovering) with `device_id`.
+    fn is_connected_to(&self, device_id: &DeviceId) -> bool {
+        let session = lock(&self.session);
+
+        matches!(
+            session.state,
+            SessionState::Connected { .. } | SessionState::Recovering { .. }
+        ) && session
+            .active
+            .as_ref()
+            .is_some_and(|a| a.device_id == *device_id)
+    }
+
+    /// The live connection and its generation, for a request.
+    pub(crate) fn require_connection(
+        &self,
+        allow_recovering: bool,
+    ) -> Result<(Arc<Connection>, u64), ClientError> {
+        let session = lock(&self.session);
+
+        match &session.state {
+            SessionState::Connected { .. } => {}
+            SessionState::Recovering { .. } if allow_recovering => {}
+            SessionState::Recovering { .. } => {
+                return Err(ClientError::Busy("capture is restarting"));
+            }
+            _ => return Err(ClientError::NotConnected),
+        }
+
+        let conn = session
+            .active
+            .as_ref()
+            .and_then(|a| a.conn.clone())
+            .ok_or(ClientError::NotConnected)?;
+
+        Ok((conn, session.generation))
+    }
+
+    /// Sets `Connected` if `generation` is still current and the session is
+    /// connected or recovering. Returns whether it applied.
+    pub(crate) fn set_connected(
+        &self,
+        generation: u64,
+        capture: CaptureView,
+        epoch: Option<u16>,
+    ) -> bool {
+        let applied = {
+            let mut session = lock(&self.session);
+            let live = matches!(
+                session.state,
+                SessionState::Connected { .. } | SessionState::Recovering { .. }
+            );
+            let applied = live && session.generation == generation;
+            if applied {
+                session.state = SessionState::Connected { capture, epoch };
+            }
+            applied
+        };
+
+        if applied {
+            self.publish_session();
+        }
+
+        applied
+    }
+
+    /// Stops the ping task, the receiver and the control connection.
+    pub(crate) fn teardown(&self) {
+        if let Some(task) = lock(&self.session).ping_task.take() {
+            task.abort();
+        }
+
+        self.receiver.stop();
+        self.receiver.set_peer(None);
+        self.control.close();
+    }
+
+    /// Declares the connection of `generation` lost: `Offline`, receiver
+    /// stopped. Called by the ping task, which then ends by itself.
+    pub(crate) fn go_offline(&self, generation: u64) {
+        let lost = {
+            let mut session = lock(&self.session);
+            let live = matches!(
+                session.state,
+                SessionState::Connected { .. } | SessionState::Recovering { .. }
+            );
+            let mut lost = None;
+            if live && session.generation == generation {
+                session.state = SessionState::Offline;
+                session.rtt_ms = None;
+                if let Some(active) = session.active.as_mut() {
+                    active.conn = None;
+                    lost = Some(active.device_id);
+                }
+            }
+            lost
+        };
+
+        if let Some(device_id) = lost {
+            // Its last DISCOVERY predates the loss; whether the device is free
+            // now must be learned from a new one.
+            self.discovery.forget(&device_id);
+            self.receiver.stop();
+            self.receiver.set_peer(None);
+            self.control.close();
+            self.log(LogLevel::Warn, "device stopped answering; offline");
+            self.publish_all();
+        }
+    }
+
+    /// Applies a `PONG`: capture state and round-trip time.
+    ///
+    /// Returns how the device's capture state compares with what the client
+    /// follows, so the ping loop can reconcile a persistent mismatch.
+    pub(crate) fn on_pong(
+        &self,
+        generation: u64,
+        capture: CaptureState,
+        rtt: Duration,
+    ) -> PongCheck {
+        // While a capture change is in flight the PONG may predate it.
+        let changing = self.control.state_change_in_flight();
+
+        let (changed, check) = {
+            let mut session = lock(&self.session);
+            if session.generation != generation {
+                return PongCheck::Consistent;
+            }
+            session.rtt_ms = Some(rtt.as_secs_f32() * 1000.0);
+
+            match &mut session.state {
+                SessionState::Connected {
+                    capture: shown,
+                    epoch,
+                } if !changing => {
+                    // The device captures but no epoch was accepted (the START
+                    // or RESTART answer was lost), or it stopped behind our back.
+                    let check = match (epoch.is_some(), capture) {
+                        (false, CaptureState::Running | CaptureState::Starting) => {
+                            PongCheck::NoEpoch
+                        }
+                        (true, CaptureState::Stopped) => PongCheck::DeviceStopped,
+                        _ => PongCheck::Consistent,
+                    };
+                    let changed = *shown != CaptureView::from(capture);
+                    *shown = capture.into();
+
+                    (changed, check)
+                }
+                _ => (false, PongCheck::Consistent),
+            }
+        };
+
+        if changed {
+            self.publish_session();
+        }
+
+        check
+    }
+
+    /// The device captures without an epoch we follow: ask for a fresh one.
+    ///
+    /// A running epoch is never adopted: the decoders need sequence 0 and a
+    /// frame start, which only a new epoch guarantees.
+    pub(crate) async fn reconcile_restart(&self, generation: u64) {
+        let Ok((conn, current)) = self.require_connection(false) else {
+            return;
+        };
+        if current != generation {
+            return;
+        }
+
+        let guard = self.control.lock_state().await;
+
+        // The user may have started capture while we waited for the lock.
+        let still_missing = {
+            let session = lock(&self.session);
+            session.generation == generation
+                && matches!(session.state, SessionState::Connected { epoch: None, .. })
+        };
+        if !still_missing {
+            return;
+        }
+
+        self.log(
+            LogLevel::Warn,
+            "device is capturing without a known epoch; restarting capture",
+        );
+        match self
+            .control
+            .request_locked(&guard, &conn, RequestKind::Restart)
+            .await
+        {
+            RequestResult::EpochStarted(epoch) => {
+                if self.set_connected(generation, CaptureView::Running, Some(epoch)) {
+                    self.receiver.start_epoch(epoch);
+                }
+            }
+            other => self.log(LogLevel::Warn, format!("restart failed: {other:?}")),
+        }
+    }
+
+    /// The device reports `STOPPED` while we decode: stop following.
+    pub(crate) async fn reconcile_stopped(&self, generation: u64) {
+        let _guard = self.control.lock_state().await;
+
+        let applies = {
+            let session = lock(&self.session);
+            session.generation == generation
+                && matches!(
+                    session.state,
+                    SessionState::Connected { epoch: Some(_), .. }
+                )
+        };
+        if applies {
+            self.log(
+                LogLevel::Warn,
+                "device stopped capturing; stopping receiver",
+            );
+            self.receiver.stop();
+            self.set_connected(generation, CaptureView::Stopped, None);
+        }
+    }
+
+    // ----- connection operations -------------------------------------------
+
+    /// Connects to `device_id`: key handshake when `key` is given (pairing),
+    /// session handshake otherwise. `quiet` keeps the state `Offline` during
+    /// automatic retries. The caller holds the operation lock.
+    pub(crate) async fn establish(
+        self: &Arc<Self>,
+        _op: &MutexGuard<'_, ()>,
+        device_id: DeviceId,
+        key: Option<String>,
+        quiet: bool,
+    ) -> Result<(), ClientError> {
+        // Only one device is active; leave the current one first.
+        self.teardown();
+
+        let known = lock(&self.registry).get(&device_id).cloned();
+        let credential = match (&key, &known) {
+            (Some(key), _) => Credential::Key(key.clone()),
+            (None, Some(known)) => Credential::Session {
+                id: known.session_id,
+                key: known.session_key.clone(),
+            },
+            (None, None) => return Err(ClientError::NotPaired),
+        };
+        let pairing = key.is_some();
+        let hints: Vec<SocketAddr> = known.iter().filter_map(|k| k.last_addr).collect();
+
+        if !quiet {
+            let name = known
+                .as_ref()
+                .map(|k| k.name.clone())
+                .or_else(|| self.discovery.get(&device_id).map(|d| d.name))
+                .unwrap_or_default();
+            {
+                let mut session = lock(&self.session);
+                session.active = Some(Active {
+                    device_id,
+                    name,
+                    conn: None,
+                });
+                session.state = if pairing {
+                    SessionState::Pairing
+                } else {
+                    SessionState::Connecting
+                };
+            }
+            self.publish_all();
+        }
+
+        match self.handshake(device_id, credential, &hints).await {
+            Ok((established, offer)) => {
+                self.finish_connect(device_id, established, &offer);
+
+                Ok(())
+            }
+            Err(error) => {
+                self.fail_connect(device_id, pairing, quiet, &error);
+
+                Err(error)
+            }
+        }
+    }
+
+    /// Runs the handshake, refreshing the nonce when the C5 calls it stale.
+    async fn handshake(
+        &self,
+        device_id: DeviceId,
+        credential: Credential,
+        hints: &[SocketAddr],
+    ) -> Result<(Established, DiscoveredDevice), ClientError> {
+        let timing = &self.config.timing;
+        let mut last_error = ClientError::Timeout;
+
+        for attempt in 0..HANDSHAKE_TRIES {
+            let offer = self
+                .discovery
+                .fresh_offer(
+                    device_id,
+                    ms(timing.nonce_max_age_ms),
+                    ms(timing.discovery_wait_ms),
+                    hints,
+                )
+                .await?;
+
+            let params = HandshakeParams {
+                server: offer.addr,
+                device_id,
+                c5_nonce: offer.nonce,
+                credential: credential.clone(),
+                data_port: self.receiver.local_port(),
+                pc_name: self.config.pc_name.clone(),
+            };
+            let outcome = self.control.handshake(params).await;
+
+            // A nonce is good for one handshake whatever the answer was.
+            self.discovery.spend_nonce(&device_id);
+
+            match outcome {
+                Ok(established) => return Ok((established, offer)),
+
+                // The nonce aged out at the C5: ask for a fresh one and retry.
+                Err(
+                    error @ ClientError::Rejected {
+                        reason: ReasonCode::StaleNonce,
+                        ..
+                    },
+                ) if attempt + 1 < HANDSHAKE_TRIES => {
+                    last_error = error;
+                }
+
+                Err(error) => return Err(error),
+            }
+        }
+
+        Err(last_error)
+    }
+
+    /// Records a successful handshake: registry, session state, receiver, pings.
+    fn finish_connect(
+        self: &Arc<Self>,
+        device_id: DeviceId,
+        established: Established,
+        offer: &DiscoveredDevice,
+    ) {
+        let server = established.connection.server();
+
+        let device = KnownDevice {
+            device_id,
+            name: offer.name.clone(),
+            session_id: established.session_id,
+            session_key: established.session_key,
+            last_addr: Some(server),
+            last_seen_unix_ms: unix_ms(),
+            auto_connect: lock(&self.registry)
+                .get(&device_id)
+                .is_none_or(|known| known.auto_connect),
+        };
+        if let Err(error) = lock(&self.registry).upsert(device) {
+            // The session works for this run; it just will not survive a restart.
+            self.log(LogLevel::Error, format!("cannot save the pairing: {error}"));
+        }
+
+        let generation = {
+            let mut session = lock(&self.session);
+            session.generation += 1;
+            session.rtt_ms = None;
+            session.needs_pairing.remove(&device_id);
+            session.suppressed.remove(&device_id);
+            session.active = Some(Active {
+                device_id,
+                name: offer.name.clone(),
+                conn: Some(Arc::clone(&established.connection)),
+            });
+            session.state = SessionState::Connected {
+                capture: CaptureView::Stopped,
+                epoch: None,
+            };
+            session.generation
+        };
+
+        self.receiver.set_peer(Some(server.ip().to_canonical()));
+
+        let task = tokio::spawn(supervisor::ping_loop(
+            Arc::clone(self),
+            Arc::clone(&established.connection),
+            generation,
+        ));
+        lock(&self.session).ping_task = Some(task);
+
+        self.log(
+            LogLevel::Info,
+            format!("connected to {} at {server}", offer.name),
+        );
+        self.publish_all();
+    }
+
+    /// Records a failed handshake.
+    fn fail_connect(&self, device_id: DeviceId, pairing: bool, quiet: bool, error: &ClientError) {
+        self.log(LogLevel::Warn, format!("connection failed: {error}"));
+
+        {
+            let mut session = lock(&self.session);
+
+            // The refusal is unauthenticated, so the stored session stays; the
+            // UI just learns that the key is probably needed again.
+            if !pairing
+                && matches!(
+                    error.reason(),
+                    Some(ReasonCode::BadProof | ReasonCode::UnknownSession)
+                )
+            {
+                session.needs_pairing.insert(device_id);
+            }
+
+            if !quiet {
+                session.active = None;
+                session.state = self.idle_state();
+            }
+        }
+
+        self.publish_all();
+    }
+
+    /// Leaves the active device; the caller holds the operation lock.
+    pub(crate) async fn disconnect_locked(&self, _op: &MutexGuard<'_, ()>) {
+        let (conn, device_id) = {
+            let session = lock(&self.session);
+            let live = matches!(
+                session.state,
+                SessionState::Connected { .. } | SessionState::Recovering { .. }
+            );
+
+            (
+                session
+                    .active
+                    .as_ref()
+                    .and_then(|a| a.conn.clone())
+                    .filter(|_| live),
+                session.active.as_ref().map(|a| a.device_id),
+            )
+        };
+
+        // The C5 stops by itself after 5 s of silence; asking is just quicker.
+        if let Some(conn) = conn {
+            let stop = async {
+                let guard = self.control.lock_state().await;
+                self.control
+                    .request_locked(&guard, &conn, RequestKind::Stop)
+                    .await
+            };
+            let _ = tokio::time::timeout(DISCONNECT_STOP_WAIT, stop).await;
+        }
+
+        self.teardown();
+
+        {
+            let mut session = lock(&self.session);
+            if let Some(id) = device_id {
+                session.suppressed.insert(id);
+            }
+            session.active = None;
+            session.rtt_ms = None;
+            session.state = self.idle_state();
+        }
+
+        self.log(LogLevel::Info, "disconnected");
+        self.publish_all();
+    }
+
+    // ----- capture ---------------------------------------------------------
+
+    /// Sends `START`, `STOP` or `RESTART` and applies the answer.
+    ///
+    /// Returns the new epoch for `START` and `RESTART`, and 0 for `STOP`.
+    async fn change_capture(&self, kind: RequestKind) -> Result<u16, ClientError> {
+        let (conn, generation) = self.require_connection(true)?;
+
+        // One state change at a time; the state may move while we wait.
+        let guard = self.control.lock_state().await;
+        if lock(&self.session).generation != generation {
+            return Err(ClientError::Disconnected);
+        }
+
+        let result = self
+            .control
+            .request_locked(&guard, &conn, kind.clone())
+            .await;
+
+        // Apply the answer before releasing the lock, so no other capture
+        // change can interleave with it.
+        match (kind, result) {
+            (RequestKind::Stop, RequestResult::Ack(_)) => {
+                self.receiver.stop();
+                self.set_connected(generation, CaptureView::Stopped, None);
+
+                Ok(0)
+            }
+
+            (RequestKind::Start | RequestKind::Restart, RequestResult::EpochStarted(epoch)) => {
+                if self.set_connected(generation, CaptureView::Running, Some(epoch)) {
+                    self.receiver.start_epoch(epoch);
+                }
+
+                Ok(epoch)
+            }
+
+            (_, other) => Err(request_error(other)),
+        }
+    }
+
+    // ----- shutdown ----------------------------------------------------------
+
+    /// Signals shutdown, aborts the tasks and releases the sockets.
+    fn stop_everything(&self) {
+        self.shutdown.fire();
+
+        if let Some(task) = lock(&self.session).ping_task.take() {
+            task.abort();
+        }
+        for task in lock(&self.tasks).iter() {
+            task.abort();
+        }
+
+        self.control.close();
+        self.receiver.shutdown();
+    }
+}

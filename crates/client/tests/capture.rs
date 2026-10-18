@@ -1,0 +1,261 @@
+//! Capture control, frame delivery and the loss policy.
+
+mod common;
+
+use std::time::Duration;
+
+use client::{Client, SessionState};
+use codec::reconstruct;
+use common::*;
+use sim::{FaultConfig, SimHandle, synthetic_frame};
+
+const LIMIT: Duration = Duration::from_secs(8);
+
+/// A simulator and a client that is paired and connected to it.
+async fn connected_pair(
+    dir: &TempDir,
+    tweak: impl FnOnce(&mut sim::SimConfig),
+) -> (SimHandle, Client) {
+    let port = reserve_port();
+    let sim = start_sim(port, None, tweak);
+    let client = start_client(dir.path(), port, sim.control_addr(), |_| {}).await;
+    wait_for(LIMIT, "the simulator to be listed", || sees_sim(&client)).await;
+    client.pair(sim_id(), KEY.to_owned()).await.expect("pair");
+
+    (sim, client)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn frames_of_all_streams_arrive_exactly_and_stop_with_capture() {
+    // Property: START yields an epoch; every stream then delivers frames equal
+    // to the reference reconstruction of the simulator's content at the
+    // reported frame index; STOP silences the frames.
+    let dir = TempDir::new("frames");
+    let (_sim, client) = connected_pair(&dir, |_| {}).await;
+    let mut log = FrameLog::new(client.take_frame_receiver().expect("frame receiver"));
+    assert!(client.take_frame_receiver().is_none(), "taken only once");
+
+    let epoch = client.start_capture().await.expect("start capture");
+
+    assert_eq!(epoch_of(&client), Some(epoch));
+    log.until(LIMIT, "five frames per stream", |l| {
+        (0..3).all(|s| l.count(s) >= 5)
+    })
+    .await;
+    for frame in &log.frames {
+        assert_eq!(frame.epoch, epoch);
+        let expected = reconstruct(&synthetic_frame(frame.stream, frame.frame_index));
+        assert!(
+            frame.pixels == expected,
+            "stream {} frame {} differs from the reference",
+            frame.stream,
+            frame.frame_index
+        );
+    }
+
+    client.stop_capture().await.expect("stop capture");
+    let deadline_after_stop = std::time::Instant::now() + Duration::from_secs(3);
+
+    // Frames decoded before the stop may still be queued; the flow must die
+    // out by itself and stay dead.
+    let mut quiet_since = std::time::Instant::now();
+    let mut seen = log.frames.len();
+    while quiet_since.elapsed() < Duration::from_millis(500) {
+        assert!(
+            std::time::Instant::now() < deadline_after_stop,
+            "frames kept arriving after STOP"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        log.pump();
+        if log.frames.len() != seen {
+            seen = log.frames.len();
+            quiet_since = std::time::Instant::now();
+        }
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    log.pump();
+    assert_eq!(log.frames.len(), seen, "no frames after STOP");
+    assert_eq!(epoch_of(&client), None);
+    let stats = client.stats();
+    assert!(stats.streams.iter().all(|s| s.frames_decoded >= 5));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn sustained_loss_restarts_capture_and_frames_resume() {
+    // Property: heavy loss makes the client send RESTART by itself (restart
+    // counter up, a newer epoch); once the loss ends, frames flow again.
+    let dir = TempDir::new("sustained");
+    let (sim, client) = connected_pair(&dir, |_| {}).await;
+    let mut log = FrameLog::new(client.take_frame_receiver().expect("frame receiver"));
+    let first_epoch = client.start_capture().await.expect("start capture");
+    log.until(LIMIT, "frames before the loss", |l| {
+        (0..3).all(|s| l.count(s) >= 2)
+    })
+    .await;
+
+    sim.set_faults(FaultConfig {
+        drop_rate: 0.6,
+        ..FaultConfig::default()
+    });
+
+    wait_for(Duration::from_secs(15), "an automatic restart", || {
+        client.stats().control.restarts >= 1
+    })
+    .await;
+    let stats = client.stats();
+    assert!(stats.control.last_restart_reason.is_some());
+    wait_for(LIMIT, "a newer epoch", || {
+        epoch_of(&client).is_some_and(|e| e != first_epoch)
+            || matches!(client.session().state, SessionState::Recovering { .. })
+    })
+    .await;
+
+    sim.set_faults(FaultConfig::default());
+    log.frames.clear();
+
+    // A restart already under way may still fire once; the epoch after it is clean.
+    log.until(
+        Duration::from_secs(15),
+        "frames after the loss ended",
+        |l| {
+            let epoch = l.frames.last().map(|f| f.epoch);
+            epoch.is_some_and(|e| (0..3).all(|s| l.count_in_epoch(s, e) >= 4))
+        },
+    )
+    .await;
+    assert!(is_connected(&client));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn isolated_loss_does_not_restart() {
+    // Property: a low loss rate costs frames but never
+    // triggers a restart: same epoch, frames keep arriving, losses are counted.
+    let dir = TempDir::new("isolated");
+    let (sim, client) = connected_pair(&dir, |_| {}).await;
+    let mut log = FrameLog::new(client.take_frame_receiver().expect("frame receiver"));
+    let epoch = client.start_capture().await.expect("start capture");
+
+    // Loss starts early, right after the first two frames of every stream.
+    log.until(LIMIT, "the first frames", |l| {
+        (0..3).all(|s| l.count(s) >= 2)
+    })
+    .await;
+    let before = log.frames.len();
+    sim.set_faults(FaultConfig {
+        drop_rate: 0.01,
+        ..FaultConfig::default()
+    });
+
+    wait_for(LIMIT, "dropped records", || {
+        sim.stats().records_dropped >= 3
+    })
+    .await;
+    log.until(LIMIT, "frames under light loss", |l| {
+        l.frames.len() >= before + 45
+    })
+    .await;
+
+    let stats = client.stats();
+    assert_eq!(stats.control.restarts, 0, "{:?}", stats.control);
+    assert_eq!(epoch_of(&client), Some(epoch));
+    let lost: u64 = stats.streams.iter().map(|s| s.chunks_lost).sum();
+    assert!(lost > 0, "losses are visible in the counters");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn records_from_other_addresses_are_ignored() {
+    // Property: the data socket accepts records only from the connected C5's
+    // IP address; a foreign datagram is counted and has no effect.
+    let dir = TempDir::new("foreign");
+    let (_sim, client) = connected_pair(&dir, |_| {}).await;
+    let mut log = FrameLog::new(client.take_frame_receiver().expect("frame receiver"));
+    client.start_capture().await.expect("start capture");
+    log.until(LIMIT, "frames", |l| l.count(0) >= 2).await;
+
+    // The C5 is on 127.0.0.1; send from 127.0.0.2 where the OS allows it.
+    let sender = std::net::UdpSocket::bind("127.0.0.2:0");
+    let port = client.data_port();
+    if let Ok(sender) = sender {
+        let _ = sender.send_to(&[0u8; 1418], ("127.0.0.1", port));
+        wait_for(LIMIT, "the foreign datagram to be counted", || {
+            client.stats().foreign_datagrams >= 1
+        })
+        .await;
+    }
+
+    assert_eq!(client.stats().bad_datagrams, 0);
+}
+
+/// Replies are lost, so the client's view of the capture falls behind.
+fn lose_replies(sim: &SimHandle, lose: bool) {
+    sim.set_faults(FaultConfig {
+        drop_control_reply_rate: if lose { 1.0 } else { 0.0 },
+        ..FaultConfig::default()
+    });
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_running_device_without_a_known_epoch_gets_a_restart() {
+    // Property: if every START reply is lost the device captures while the
+    // client has no epoch; PONGs reveal it and the client restarts capture to
+    // get an epoch it can follow from the first frame, and frames flow.
+    let dir = TempDir::new("noepoch");
+    let port = reserve_port();
+    let sim = start_sim(port, None, |_| {});
+    let client = start_client(dir.path(), port, sim.control_addr(), |c| {
+        c.ping_interval_ms = 400;
+        c.offline_after_missed_pings = 6;
+    })
+    .await;
+    wait_for(LIMIT, "the simulator to be listed", || sees_sim(&client)).await;
+    client.pair(sim_id(), KEY.to_owned()).await.expect("pair");
+    let mut log = FrameLog::new(client.take_frame_receiver().expect("frame receiver"));
+
+    lose_replies(&sim, true);
+    let started = client.start_capture().await;
+    lose_replies(&sim, false);
+
+    assert_eq!(started, Err(client::ClientError::Timeout));
+    assert_eq!(epoch_of(&client), None);
+
+    wait_for(Duration::from_secs(10), "a followed epoch", || {
+        epoch_of(&client).is_some()
+    })
+    .await;
+    let epoch = epoch_of(&client).expect("epoch");
+    log.until(LIMIT, "frames of the new epoch", |l| {
+        (0..3).all(|s| l.count_in_epoch(s, epoch) >= 3)
+    })
+    .await;
+    assert!(is_connected(&client));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stopped_device_ends_the_followed_epoch() {
+    // Property: if the STOP reply is lost the client still follows an epoch
+    // while the device is stopped; PONGs reveal it and the session returns to
+    // a stopped state without an epoch.
+    let dir = TempDir::new("stopped");
+    let port = reserve_port();
+    let sim = start_sim(port, None, |_| {});
+    let client = start_client(dir.path(), port, sim.control_addr(), |c| {
+        c.ping_interval_ms = 400;
+        c.offline_after_missed_pings = 6;
+        // Without frames the stall rule would restart capture first.
+        c.pipeline.loss.stall_ms = 60_000;
+    })
+    .await;
+    wait_for(LIMIT, "the simulator to be listed", || sees_sim(&client)).await;
+    client.pair(sim_id(), KEY.to_owned()).await.expect("pair");
+    client.start_capture().await.expect("start capture");
+
+    lose_replies(&sim, true);
+    let stopped = client.stop_capture().await;
+    lose_replies(&sim, false);
+
+    assert_eq!(stopped, Err(client::ClientError::Timeout));
+    wait_for(Duration::from_secs(10), "the epoch to be dropped", || {
+        epoch_of(&client).is_none() && is_connected(&client)
+    })
+    .await;
+}

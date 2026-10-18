@@ -1,0 +1,20 @@
+[package]
+name = "client"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "PC-side networking core of facial_v2: discovery, pairing, control session and the threaded camera receive pipeline (no UI dependency)"
+
+[dependencies]
+protocol = { path = "../protocol" }
+codec = { path = "../codec" }
+tokio = { version = "1.53", features = ["rt-multi-thread", "net", "time", "sync", "macros"] }
+socket2 = "0.6"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rand = "0.10"
+thiserror = "2"
+tracing = "0.1"
+
+[dev-dependencies]
+sim = { path = "../sim" }
