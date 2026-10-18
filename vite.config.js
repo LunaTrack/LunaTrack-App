@@ -29,8 +29,9 @@ export default defineConfig(() => ({
               }
             : undefined,
         watch: {
-            // 3. tell Vite to ignore watching `src-tauri`
-            ignored: ['**/src-tauri/**']
+            // 3. tell Vite to ignore watching `src-tauri`, the other Rust crates and the
+            //    workspace `target/` (tens of GB); crawling it stalls the dev server
+            ignored: ['**/src-tauri/**', '**/crates/**', '**/target/**']
         }
     }
 }))

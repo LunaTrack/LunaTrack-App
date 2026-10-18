@@ -65,6 +65,8 @@ How the tests handle it:
 
 Consumers must not rely on an exact `frame_index` after a loss. Treat it as an ordering hint only. The loss counters (`chunksLost`, `framesDiscarded`) are the place to look for loss.
 
+**Decision (2026-10-18): won't fix.** The pixels of every delivered frame are correct and current; only the label lags. The cameras are synchronized by hardware closely enough (about ±2 frames is acceptable), and no feature depends on exact frame numbers. A future recording feature should not need `frame_index` either.
+
 ## 5. Soak test
 
 `crates/client/tests/soak.rs::soak_with_low_isolated_faults` runs a simulator at 30 fps per camera with low, random, isolated faults, and a client on loopback.
@@ -127,6 +129,8 @@ restarts 0 | frames checked 52908 | corrupt 0 | largest index lag 35
 faults applied: dropped 507 duplicated 1508 reordered 1496 crc-corrupted 462
 threads 16 -> 14 | working set 7100 -> 7584 KiB (+484 KiB)
 ```
+
+The working-set figure compares the 5 s baseline with the end of the same run. It is not a comparison with the 20 s run. The 10 s samples rise from about 7.1 MiB to about 7.5 MiB during the first five minutes and then hold between 7.48 and 7.62 MiB until the end, with no upward trend. That is allocator and buffer growth to a high-water mark, not a leak. The working set counts the client, the simulator and the test harness together, since all three run in one process.
 
 ## 6. Spec drift check
 
