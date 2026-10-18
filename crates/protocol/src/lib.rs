@@ -13,12 +13,11 @@
 //! `std::io::Cursor`. See `spec/v2/` in the repository for the normative
 //! documents.
 
-pub mod continuity;
 pub mod control;
 pub mod crc;
 pub mod data;
+pub mod sequencer;
 
-pub use continuity::{Continuity, SequenceFault, SequenceFaultKind, StreamContinuity};
 pub use control::codec::{
     Auth, C2S, ControlError, Decoded, HandshakeRequest, HandshakeResponse, Header, RequestKind,
     S2C, SessionRequest, decode_c2s, decode_s2c, encode_c2s, encode_s2c, verify_handshake,
@@ -31,3 +30,4 @@ pub use control::replay::{ReplayVerdict, ReplayWindow};
 pub use control::types::*;
 pub use crc::{Crc32, crc32_iso_hdlc};
 pub use data::{DataError, DataRecord, encode_record};
+pub use sequencer::{PushOutcome, Sequencer, SequencerConfig, SequencerEvent, SequencerStats};

@@ -17,7 +17,7 @@ names: `c5_nonce`, `pc_nonce` and `pc_name`.
 
 The crate implements the AG32 data record v2 (parse and encode) and the
 PC-to-C5 UDP control protocol v2 (encode, decode, trailer verification, key
-derivation, replay window), plus per-stream continuity tracking for records.
+derivation, replay window), plus per-stream reorder and loss tracking for records (the sequencer).
 
 - **Pure.** No I/O, no async. Callers own sockets, timers, retransmission and
   persistence ([`lib.rs`](../crates/protocol/src/lib.rs)).
@@ -40,7 +40,7 @@ derivation, replay window), plus per-stream continuity tracking for records.
 | [`lib.rs`](../crates/protocol/src/lib.rs) | Module declarations, re-exports | Everything below |
 | [`crc.rs`](../crates/protocol/src/crc.rs) | CRC-32/ISO-HDLC | `Crc32`, `crc32_iso_hdlc` |
 | [`data.rs`](../crates/protocol/src/data.rs) | Record layout, parse, encode | `DataRecord`, `DataError`, `encode_record`, constants |
-| [`continuity.rs`](../crates/protocol/src/continuity.rs) | Epoch and sequence tracking | `StreamContinuity`, `Continuity`, `SequenceFault`, `SequenceFaultKind` |
+| [`sequencer.rs`](../crates/protocol/src/sequencer.rs) | Per-stream reorder and loss tracking | `Sequencer`, `SequencerConfig`, `SequencerEvent`, `SequencerStats`, `PushOutcome` |
 | [`control/types.rs`](../crates/protocol/src/control/types.rs) | Constants, enums, identifiers | `ControlType`, `ReasonCode`, `CaptureState`, `HandshakeMode`, `DeviceId`, `SessionId`, `Nonce`, `UnknownValue`, `FLAG_*` |
 | [`control/codec.rs`](../crates/protocol/src/control/codec.rs) | Messages, encode, decode, verify | `C2S`, `S2C`, `Header`, `Decoded`, `Auth`, `ControlError`, `encode_*`, `decode_*`, `verify_*` |
 | [`control/keys.rs`](../crates/protocol/src/control/keys.rs) | Key length check, HMAC derivations | `SessionKey`, `ConnKey`, `KeyError`, `validate_device_key`, `derive_*_key` |
@@ -308,42 +308,66 @@ matches this: a connection must re-handshake before its txid would wrap.
 window. On `Duplicate`, the caller replays a cached response if it has one, and
 otherwise drops the datagram. The crate has no response cache.
 
-## 7. Stream continuity
+## 7. Sequencer
 
-[`continuity.rs`](../crates/protocol/src/continuity.rs) tracks the accepted epoch
-and the next expected sequence for each of the three streams.
+[`sequencer.rs`](../crates/protocol/src/sequencer.rs) reorders the data records
+of each of the three streams for the accepted epoch and reports sequences that
+never arrived. Time is injected as milliseconds from any monotonic origin.
 
-`StreamContinuity::new()` starts with no epoch, so every record is `OtherEpoch`.
-`start_epoch(epoch)` accepts an epoch and clears all expectations. `observe`
-checks in this order:
-  1. `stream_id >= 3`: `InvalidStream`. This runs before the epoch check.
-  2. Epoch differs from the accepted one (or none started): `OtherEpoch`.
-  3. No expectation yet: sequence 0 gives `Accept` and sets the expectation to 1.
-     Anything else gives `Fault` with `expected = 0` and kind `Gap`.
-  4. `sequence == expected`: `Accept`, and the expectation advances with wrapping addition.
-  5. `sequence.wrapping_sub(expected) < 0x8000_0000` (ahead): `Fault`, kind `Gap`.
-  6. Otherwise, including exactly 2^31 ahead: `Fault`, kind `Stale`.
+**Policy.** The sequencer only reports losses. Discarding the affected frame and
+deciding whether to restart the capture belong to the `codec` crate's decoder and
+`LossMonitor` (M3). A single missing, duplicated or reordered record never needs
+a restart.
 
-| `Continuity` | Meaning |
+### API
+
+| Item | Role |
 | --- | --- |
-| `Accept` | In order. The expectation advanced. |
-| `OtherEpoch` | Not the accepted epoch, or none started. Discard. |
-| `InvalidStream` | Stream id is not 0 to 2. |
-| `Fault(SequenceFault { stream, expected, received, kind })` | Discontinuity. The expectation is unchanged. |
+| `Sequencer::new(SequencerConfig)` | No epoch started, so every record is `OtherEpoch` |
+| `start_epoch(epoch)` | Accepts `epoch`, clears every stream's held records, and sets each next expected sequence to 0 |
+| `stop()` | Accepts no epoch and clears held records; every record is `OtherEpoch` until `start_epoch` |
+| `epoch()` | The accepted epoch, if any |
+| `push(&DataRecord, now_ms, &mut Vec<SequencerEvent>) -> PushOutcome` | Offers one validated record; releases in-order data, and anything it unblocks, into `events` |
+| `poll(now_ms, &mut Vec<SequencerEvent>)` | Declares gaps lost whose oldest held record has waited `max_wait_ms`; call it periodically |
+| `stats(stream) -> SequencerStats` | Counters; all zero for a stream id outside 0 to 2 |
 
-`Gap` means records were skipped, or the first record was not sequence 0.
-`Stale` means a duplicate or reordered record.
+`SequencerConfig { max_held: 8, max_wait_ms: 20 }` is the default.
 
-**No advance after a fault.** `first_record_must_be_zero` checks that the next
-in-order record is still accepted after faults.
+### Semantics
 
-**Intended application reaction (superseded in M3).** The crate only reports
-the fault. A single missing, duplicated or reordered record does not justify a
-capture restart: the PC drops the affected frame and the decoder re-synchronizes
-on the next in-band frame delimiter. `RESTART_CAPTURE` is reserved for sustained
-loss (a windowed frame-loss-rate threshold or a decode stall). Because this type
-stops advancing after a gap, M3 replaces it with a reorder and loss tracker; see
-the M3 documentation.
+For expected sequence `e` and received `s`, `d = s.wrapping_sub(e)`:
+
+| `d` | Result |
+| --- | --- |
+| `0` | `Accepted`. Emit `Chunk`, advance, then release the consecutive held records. |
+| `1` to `2^31 - 1` (ahead) | Hold a copy of the payload. `Duplicate` if that sequence is already held, else `Accepted`. |
+| `2^31` or more (behind) | `Stale`. Held records are always ahead, so a behind record is never a duplicate of a held one. |
+
+Checks run in this order: stream id outside 0 to 2 (`OtherEpoch`, uncounted; a
+parsed record cannot have one), epoch (`OtherEpoch`), then distance.
+
+**Declaring a loss.** The gap before the lowest held sequence is lost: emit
+`Lost { stream, first: expected, count }`, jump `expected` to that sequence, then
+release the consecutive held records. This happens:
+
+- in `push`, while more than `max_held` records are held (repeating while the
+  limit is still exceeded), so a stream never holds more than `max_held` records
+  after a call, and never more than `max_held + 1` at any moment;
+- in `poll`, while the oldest held record of a stream (by arrival time) has
+  waited at least `max_wait_ms`. A jump of any size is one gap, and `count` is
+  its real length.
+
+### Events and stats
+
+`SequencerEvent::Chunk { stream, sequence, payload }` is the next in-order chunk.
+`SequencerEvent::Lost { stream, first, count }` is emitted before the chunk that
+follows the gap, so consumers see the loss at the right position in the stream.
+
+`SequencerStats` has `released`, `lost` (sequences, not gaps), `duplicates`,
+`stale`, `reordered` (held chunks released because their gap filled; chunks
+released after a loss are not counted) and `other_epoch` (counted on the
+record's own stream). **Counters persist across epochs**, including through
+`start_epoch` and `stop`, so they are session totals.
 
 ## 8. Implementation choices beyond the spec
 
@@ -373,9 +397,9 @@ is a workspace member).
 | --- | ---: | --- |
 | [`data_record.rs`](../crates/protocol/tests/data_record.rs) | 10 | CRC check value; golden header and CRC; parse round trip; each `DataError` variant (CRC refreshed); payload bit flip gives `BadCrc` |
 | [`control_vectors.rs`](../crates/protocol/tests/control_vectors.rs) | 14 | Derived keys and inputs; vector list; encode, decode, re-encode of all 18 vectors; flags and types; wrong credentials; every one-byte tamper of a `PING`; framing, direction, body and string errors; encoder `AuthMismatch` and limits; key length and redacted Debug; enum conversions |
-| [`replay_continuity.rs`](../crates/protocol/tests/replay_continuity.rs) | 7 | Replay verdict sequence; no epoch; first record zero; gap and stale; old epoch; independent streams; `start_epoch` reset |
-| [`continuity.rs`](../crates/protocol/src/continuity.rs) (inline) | 1 | Sequence wraparound modulo 2^32 |
-| **Total** | **32** | |
+| [`replay_sequencer.rs`](../crates/protocol/tests/replay_sequencer.rs) | 18 | Replay verdict sequence; in-order release; no epoch; other epoch; duplicate; stale; reorder; loss by held limit and by poll; younger gaps kept; multiple gaps; large jump; half-range distance; independent streams; `start_epoch`; `stop`; unknown-stream stats; bounded holding |
+| [`sequencer.rs`](../crates/protocol/src/sequencer.rs) (inline) | 2 | Wraparound modulo 2^32 (hold and release; loss across the wrap) |
+| **Total** | **44** | |
 
 `data_record.rs` loads `spec/v2/golden_vectors.json`, and `control_vectors.rs`
 loads `spec/v2/control_golden_vectors.json`, both through `CARGO_MANIFEST_DIR`.
