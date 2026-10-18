@@ -337,12 +337,13 @@ checks in this order:
 **No advance after a fault.** `first_record_must_be_zero` checks that the next
 in-order record is still accepted after faults.
 
-**Intended application reaction.** The crate only reports the fault. Per the
-spec's reliability section, the PC sends `RESTART_CAPTURE` and discards
-old-epoch decoder state, and the C5 deasserts READY and resumes after
-`EPOCH_STARTED`. In this API the application sends `RESTART_CAPTURE`, discards
-records until `EPOCH_STARTED`, then calls `start_epoch` with the new epoch.
-Until then, the stream keeps faulting.
+**Intended application reaction (superseded in M3).** The crate only reports
+the fault. A single missing, duplicated or reordered record does not justify a
+capture restart: the PC drops the affected frame and the decoder re-synchronizes
+on the next in-band frame delimiter. `RESTART_CAPTURE` is reserved for sustained
+loss (a windowed frame-loss-rate threshold or a decode stall). Because this type
+stops advancing after a gap, M3 replaces it with a reorder and loss tracker; see
+the M3 documentation.
 
 ## 8. Implementation choices beyond the spec
 
