@@ -50,7 +50,7 @@ The colours are deliberately low in saturation (tuned after the first review), s
 
 ## 5. Shell
 
-- **Title bar:** the window is frameless (`decorations: false`). The title bar is a drag region that holds the page title, the status pill (on every page except Devices) and our own minimize, maximize and close buttons. Close turns `--bad` on hover.
+- **Title bar:** the window is frameless (`decorations: false`). The title bar is a drag region that holds the flat logo and the page title, the status pill (on every page except Devices) and our own minimize, maximize and close buttons. Close turns `--bad` on hover.
 - **Status pill:** shows the device name, a state dot and the mean camera fps. Clicking it opens Devices.
 - **Dock:** sits bottom-centre and floats over the page. Pages reserve `--dock-clearance` below their content (`Page.svelte`).
 - **Window:** 1280×760 by default, with a minimum of 1024×640. It starts hidden and is shown once the UI settings have been applied, so it never flashes white or appears at the wrong text size. The backend shows it after 3 s as a fallback.
@@ -69,7 +69,7 @@ The interactive primitives wrap **bits-ui** (headless, accessible) and style it 
 | `Dialog` | `--lift`, blurred overlay, title, body and action snippets |
 | `Collapsible` | rotating chevron |
 | `Field`, `TextInput` | label, hint and error layout |
-| `Panel`, `Badge` | surface; tone pill with a dot |
+| `Panel`, `Badge` | surface with an optional `aside` at the right end of its heading row (status badges sit there, as on device cards and the device panel); tone pill with a dot |
 
 Icons come from `@lucide/svelte`.
 

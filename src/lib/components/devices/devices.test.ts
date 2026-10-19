@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { DeviceView } from '../../api/types'
-import { formatRelative, relativeBucket, resolveSelection, shortId } from './devices'
+import { formatRelative, lastSeenMs, relativeBucket, resolveSelection, shortId } from './devices'
 
 const device = (deviceId: string, patch: Partial<DeviceView> = {}): DeviceView => ({
     deviceId,
@@ -40,6 +40,22 @@ describe('resolveSelection', () => {
     // Property: an empty list selects nothing.
     it('selects nothing without devices', () => {
         expect(resolveSelection([], 'a')).toBeNull()
+    })
+})
+
+describe('lastSeenMs', () => {
+    const now = 1_700_000_000_000
+    const stale = now - 10 * 60_000
+
+    // Property: a connected device is live, so it reads as seen now even though its stored time is old.
+    it('is now while connected', () => {
+        expect(lastSeenMs(device('a', { connected: true, lastSeenUnixMs: stale }), now)).toBe(now)
+    })
+
+    // Property: otherwise the stored time is shown as it is, including never.
+    it('keeps the stored time when not connected', () => {
+        expect(lastSeenMs(device('a', { lastSeenUnixMs: stale }), now)).toBe(stale)
+        expect(lastSeenMs(device('a'), now)).toBeNull()
     })
 })
 

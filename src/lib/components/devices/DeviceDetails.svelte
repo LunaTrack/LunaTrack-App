@@ -8,7 +8,7 @@
     import { client } from '$lib/state/client.svelte'
     import { statusLabel, type DeviceStatus } from '$lib/state/status'
     import { Badge, Button, Panel, Switch } from '$lib/ui'
-    import { formatRelative } from './devices'
+    import { formatRelative, lastSeenMs } from './devices'
     import ForgetDialog from './ForgetDialog.svelte'
     import PairDialog from './PairDialog.svelte'
 
@@ -41,6 +41,8 @@
 
         return session.state.epoch
     })
+
+    const seen = $derived(lastSeenMs(device, now))
 
     const ping = $derived(device.connected ? (client.stats?.control.pingRttMs ?? null) : null)
 
@@ -113,9 +115,7 @@
 
             <dt>{m.devices_detail_last_seen()}</dt>
             <dd>
-                {device.lastSeenUnixMs === null
-                    ? m.devices_detail_never()
-                    : formatRelative(device.lastSeenUnixMs, now, getLocale())}
+                {seen === null ? m.devices_detail_never() : formatRelative(seen, now, getLocale())}
             </dd>
         </dl>
 
@@ -171,10 +171,13 @@
         gap: var(--s-5);
     }
 
+    /* The badge sits at the right end of the name row, as on the cards and the capture panel */
     header {
-        display: grid;
-        justify-items: start;
-        gap: var(--s-2);
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: var(--s-2) var(--s-3);
     }
 
     h2 {

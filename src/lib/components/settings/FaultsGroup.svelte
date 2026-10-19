@@ -80,6 +80,14 @@
         send(faults)
     }
 
+    function setFromSlider(field: FaultRateField, position: number) {
+        // The slider snaps a rate set from outside (a preset, a typed value) to its nearest step and writes that back;
+        // anything within one step of the current rate is that echo, not a drag.
+        if (Math.abs(position - rateToSlider(sim.faults[field])) < 1) return
+
+        setRate(field, sliderToRate(position))
+    }
+
     // Typed or stepped values are deliberate, so they go out at once.
     function commitPercent(field: FaultRateField, percent: number) {
         setRate(field, percent / 100)
@@ -139,8 +147,7 @@
                     <div class="slider">
                         <Slider
                             bind:value={
-                                () => rateToSlider(sim.faults[field]),
-                                v => setRate(field, sliderToRate(Array.isArray(v) ? v[0] : v))
+                                () => rateToSlider(sim.faults[field]), v => setFromSlider(field, Array.isArray(v) ? v[0] : v)
                             }
                             {disabled}
                             min={0}

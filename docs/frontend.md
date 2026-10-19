@@ -220,7 +220,7 @@ The M8 additions, all pure:
 | `src/lib/components/settings/{sections,faults}.test.ts` | Only listed section slugs are accepted and the default is one of them; every fault preset is complete and within 0..1. |
 | `src/lib/debounce.test.ts` | A burst runs once with the latest arguments; flush runs a pending call once; cancel drops it. |
 
-`pnpm test` runs 92 test cases (M8, `feature/ui-shell`).
+`pnpm test` runs 94 test cases (M8, `feature/ui-shell`).
 
 ### 8.2 Commands
 

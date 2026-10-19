@@ -5,6 +5,7 @@
     "common_cancel": "Cancel",
     "devices_auto_connect": "Auto-connect",
     "devices_auto_connect_hint": "Connect automatically when this device appears",
+    "devices_card_ping": "Ping {ms} ms",
     "devices_connect": "Connect",
     "devices_count_many": "{count} devices on this network",
     "devices_count_one": "1 device on this network",

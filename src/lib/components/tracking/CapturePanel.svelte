@@ -22,14 +22,11 @@
 
 <Panel>
     {#snippet heading()}{m.tracking_capture()}{/snippet}
+    {#snippet aside()}<Badge tone={summary.tone}>{statusLabel(summary.stateKind)}</Badge>{/snippet}
 
-    <div class="status">
-        <Badge tone={summary.tone}>{statusLabel(summary.stateKind)}</Badge>
-
-        {#if epoch !== null}
-            <p class="epoch num">{m.tracking_epoch({ epoch })}</p>
-        {/if}
-    </div>
+    {#if epoch !== null}
+        <p class="epoch num">{m.tracking_epoch({ epoch })}</p>
+    {/if}
 
     {#if hasDevice}
         <div class="buttons">
@@ -88,12 +85,6 @@
 </Panel>
 
 <style>
-    .status {
-        display: grid;
-        justify-items: start;
-        gap: var(--s-1);
-    }
-
     .epoch {
         color: var(--ink-dim);
         font-size: var(--fs-sm);

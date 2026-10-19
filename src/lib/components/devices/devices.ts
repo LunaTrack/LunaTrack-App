@@ -48,6 +48,17 @@ export function relativeBucket(thenMs: number, nowMs: number): RelativeBucket {
 }
 
 /**
+ * When the device was last heard from, for display.
+ *
+ * @param device The device.
+ * @param nowMs Current Unix time in milliseconds.
+ * @returns Now for a connected device, whose stored time only updates on discovery; otherwise the stored time, or null.
+ */
+export function lastSeenMs(device: DeviceView, nowMs: number): number | null {
+    return device.connected ? nowMs : device.lastSeenUnixMs
+}
+
+/**
  * Format a past time in words, such as "5 minutes ago".
  *
  * @param thenMs Unix time of the event in milliseconds.

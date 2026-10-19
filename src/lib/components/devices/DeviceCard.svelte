@@ -2,9 +2,10 @@
     import { getLocale } from '$lib/paraglide/runtime'
     import { m } from '$lib/paraglide/messages'
     import type { DeviceView } from '$lib/api/types'
+    import { client } from '$lib/state/client.svelte'
     import { statusLabel, type DeviceStatus } from '$lib/state/status'
     import { Badge } from '$lib/ui'
-    import { formatRelative, shortId } from './devices'
+    import { formatRelative, lastSeenMs, shortId } from './devices'
 
     interface Props {
         device: DeviceView
@@ -16,28 +17,37 @@
     }
 
     let { device, status, selected, now, onselect }: Props = $props()
+
+    const seen = $derived(lastSeenMs(device, now))
+
+    // Only the connected device has a measured round trip.
+    const ping = $derived(device.connected ? (client.stats?.control.pingRttMs ?? null) : null)
 </script>
 
 <button type="button" class="card" aria-pressed={selected} onclick={onselect}>
-    <span class="name">{device.name}</span>
+    <span class="top">
+        <span class="name">{device.name}</span>
+        <Badge tone={status.tone}>{statusLabel(status.kind)}</Badge>
+    </span>
 
-    <Badge tone={status.tone}>{statusLabel(status.kind)}</Badge>
+    <span class="live">
+        {#if ping !== null}
+            <span class="num">{m.devices_card_ping({ ms: ping.toFixed(1) })}</span>
+        {/if}
+        {#if seen !== null}
+            <span>{m.devices_last_seen({ when: formatRelative(seen, now, getLocale()) })}</span>
+        {/if}
+    </span>
 
     <span class="ids num">
         {#if device.addr !== null}<span>{device.addr}</span>{/if}
         <span>{shortId(device.deviceId)}</span>
     </span>
-
-    <!-- A connected device is live, so when it was last seen adds nothing -->
-    {#if !device.connected && device.lastSeenUnixMs !== null}
-        <span class="seen">{m.devices_last_seen({ when: formatRelative(device.lastSeenUnixMs, now, getLocale()) })}</span>
-    {/if}
 </button>
 
 <style>
     .card {
         display: grid;
-        justify-items: start;
         align-content: start;
         gap: var(--s-2);
         padding: var(--s-4);
@@ -59,6 +69,15 @@
         }
     }
 
+    /* Name and badge share the first row, as in the details panel */
+    .top {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: var(--s-2) var(--s-3);
+    }
+
     .name {
         font-family: var(--font-display);
         font-size: var(--fs-lg);
@@ -74,7 +93,11 @@
         font-size: var(--fs-xs);
     }
 
-    .seen {
+    .live {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--s-1) var(--s-3);
+        min-height: 1lh;
         color: var(--ink-dim);
         font-size: var(--fs-xs);
     }

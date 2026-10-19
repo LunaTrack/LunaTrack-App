@@ -44,6 +44,7 @@
 
 <!-- Only the element itself drags, so every non-button child carries the attribute too -->
 <header data-tauri-drag-region>
+    <img class="logo" src="/logo/LunaColoredFlat.svg" alt="" data-tauri-drag-region />
     <h1 data-tauri-drag-region>{title}</h1>
 
     <div class="gap" data-tauri-drag-region></div>
@@ -84,6 +85,12 @@
         padding-left: var(--gutter);
     }
 
+    .logo {
+        height: 2.6rem;
+        /* The mark sits low in its square; this lines its middle up with the title's */
+        margin-top: -0.2rem;
+    }
+
     h1 {
         font-size: var(--fs-3xl);
         font-weight: 500;
@@ -96,9 +103,10 @@
         align-self: stretch;
     }
 
+    /* Caption buttons keep the usual Windows size in the top corner, whatever the header height */
     .window-buttons {
         display: flex;
-        align-self: stretch;
+        align-self: flex-start;
         margin-left: var(--s-2);
     }
 
@@ -106,7 +114,7 @@
         display: grid;
         place-items: center;
         width: 46px;
-        height: var(--header-h);
+        height: 36px;
         padding: 0;
         border: 0;
         background: transparent;

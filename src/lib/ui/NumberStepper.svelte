@@ -120,7 +120,7 @@
     button {
         display: grid;
         place-items: center;
-        width: 2.25rem;
+        width: 3rem;
         border: 0;
         border-radius: var(--r-control);
         background: transparent;
@@ -141,7 +141,7 @@
         display: inline-flex;
         align-items: baseline;
         justify-content: center;
-        padding: var(--s-1) 0;
+        padding: var(--s-1) var(--s-2);
         cursor: text;
     }
 
