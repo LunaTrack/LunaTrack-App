@@ -60,7 +60,7 @@ export function installBackend(scenario: string | null): void {
                       connected: true,
                       active: true
                   }),
-                  device({ deviceId: DESK_ID, name: 'Desk C5', addr: '192.168.4.22:4210', needsPairing: true }),
+                  device({ deviceId: DESK_ID, name: 'Desk C5', addr: '192.168.4.22:4210', paired: false }),
                   device({ deviceId: SPARE_ID, name: 'Spare C5', addr: '192.168.4.23:4210', paired: true, active: true })
               ]
 
@@ -177,7 +177,7 @@ export function installBackend(scenario: string | null): void {
             const target = find(args)
             if (target.connected) drop()
 
-            patchDevice(target.deviceId, { paired: false, needsPairing: target.discovered, autoConnect: false })
+            patchDevice(target.deviceId, { paired: false, needsPairing: false, autoConnect: false })
         },
         set_auto_connect: args => patchDevice(find(args).deviceId, { autoConnect: args.enabled === true }),
 

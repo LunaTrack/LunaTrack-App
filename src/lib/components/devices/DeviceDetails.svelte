@@ -8,7 +8,7 @@
     import { client } from '$lib/state/client.svelte'
     import { statusLabel, type DeviceStatus } from '$lib/state/status'
     import { Badge, Button, Panel, Switch } from '$lib/ui'
-    import { formatRelative, lastSeenMs } from './devices'
+    import { formatRelative, lastSeenMs, primaryAction } from './devices'
     import ForgetDialog from './ForgetDialog.svelte'
     import PairDialog from './PairDialog.svelte'
 
@@ -44,6 +44,8 @@
 
     const seen = $derived(lastSeenMs(device, now))
 
+    const primary = $derived(primaryAction(device))
+
     const ping = $derived(device.connected ? (client.stats?.control.pingRttMs ?? null) : null)
 
     async function toggleAutoConnect(enabled: boolean) {
@@ -73,11 +75,11 @@
         {/if}
 
         <div class="actions">
-            {#if device.connected}
+            {#if primary === 'disconnect'}
                 <Button busy={action.pending} onclick={() => action.run(disconnect)}>{m.devices_disconnect()}</Button>
-            {:else if device.needsPairing}
+            {:else if primary === 'pair'}
                 <Button variant="primary" onclick={() => (pairOpen = true)}>{m.devices_pair()}</Button>
-            {:else if device.paired}
+            {:else}
                 <Button
                     variant="primary"
                     busy={action.pending}

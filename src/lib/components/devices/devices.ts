@@ -20,6 +20,25 @@ export function resolveSelection(devices: readonly DeviceView[], chosen: string 
     return (devices.find(d => d.connected) ?? devices[0])?.deviceId ?? null
 }
 
+/** The main action of the device panel. */
+export type PrimaryAction = 'disconnect' | 'pair' | 'connect'
+
+/**
+ * Pick the main action for a device.
+ *
+ * @param device The device.
+ * @returns Disconnect while connected; Pair when there is no usable stored session (never paired, forgotten,
+ *   or rejected); Connect otherwise.
+ */
+export function primaryAction(device: DeviceView): PrimaryAction {
+    if (device.connected) return 'disconnect'
+
+    // `needsPairing` only marks a stored session the device rejected; a device without one needs pairing too.
+    if (!device.paired || device.needsPairing) return 'pair'
+
+    return 'connect'
+}
+
 /** The first 8 hex digits of a device id, enough to tell devices apart on a card. */
 export function shortId(deviceId: string): string {
     return deviceId.slice(0, 8)

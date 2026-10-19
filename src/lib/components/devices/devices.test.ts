@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { DeviceView } from '../../api/types'
-import { formatRelative, lastSeenMs, relativeBucket, resolveSelection, shortId } from './devices'
+import { formatRelative, lastSeenMs, primaryAction, relativeBucket, resolveSelection, shortId } from './devices'
 
 const device = (deviceId: string, patch: Partial<DeviceView> = {}): DeviceView => ({
     deviceId,
@@ -56,6 +56,24 @@ describe('lastSeenMs', () => {
     it('keeps the stored time when not connected', () => {
         expect(lastSeenMs(device('a', { lastSeenUnixMs: stale }), now)).toBe(stale)
         expect(lastSeenMs(device('a'), now)).toBeNull()
+    })
+})
+
+describe('primaryAction', () => {
+    // Property: a device that was never paired (or was forgotten) offers Pair even though no session was rejected.
+    it('offers pairing for an unpaired device', () => {
+        expect(primaryAction(device('a', { paired: false, needsPairing: false }))).toBe('pair')
+    })
+
+    // Property: a stored session the device rejected also leads to pairing.
+    it('offers pairing when the stored session was rejected', () => {
+        expect(primaryAction(device('a', { needsPairing: true }))).toBe('pair')
+    })
+
+    // Property: a paired device connects, and a connected one disconnects, whatever its pairing flags.
+    it('connects a paired device and disconnects a connected one', () => {
+        expect(primaryAction(device('a'))).toBe('connect')
+        expect(primaryAction(device('a', { connected: true, needsPairing: true }))).toBe('disconnect')
     })
 })
 

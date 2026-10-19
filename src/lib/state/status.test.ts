@@ -92,6 +92,18 @@ describe('deviceStatus', () => {
     })
 })
 
+describe('deviceStatus of unpaired devices', () => {
+    // Property: a discovered device without a stored session reads as not paired, in the info tone.
+    it('marks an unpaired discovered device as not paired', () => {
+        expect(deviceStatus(device({ paired: false, discovered: true }), null)).toEqual({ tone: 'info', kind: 'notPaired' })
+    })
+
+    // Property: another PC holding the device matters more than our pairing state.
+    it('keeps in use elsewhere for an unpaired busy device', () => {
+        expect(deviceStatus(device({ paired: false, discovered: true, active: true }), null).kind).toBe('inUseElsewhere')
+    })
+})
+
 describe('sessionSummary', () => {
     // Property: with no session the pill has nothing to name.
     it('has no device and no fps without a session', () => {

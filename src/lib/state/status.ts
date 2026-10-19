@@ -4,7 +4,7 @@ import type { Tone } from '../ui/tone'
 
 /** What a device list row says about a device. */
 export type DeviceStatusKind =
-    'running' | 'reconnecting' | 'connected' | 'needsPairing' | 'inUseElsewhere' | 'available' | 'offline'
+    'running' | 'reconnecting' | 'connected' | 'needsPairing' | 'inUseElsewhere' | 'notPaired' | 'available' | 'offline'
 
 /** What the header pill says about the session: the device kinds plus the states only a session has. */
 export type SessionStatusKind = DeviceStatusKind | 'connecting' | 'pairing' | 'idle'
@@ -33,6 +33,7 @@ const TONES: Record<SessionStatusKind, Tone> = {
     pairing: 'warn',
     needsPairing: 'warn',
     inUseElsewhere: 'warn',
+    notPaired: 'info',
     available: 'info',
     idle: 'neutral',
     offline: 'bad'
@@ -55,6 +56,9 @@ export function deviceStatus(device: DeviceView, session: SessionView | null): D
         if (device.connected) return 'connected'
         if (device.needsPairing) return 'needsPairing'
         if (device.active) return 'inUseElsewhere'
+
+        // Never paired, or forgotten: it is there, but only the key can connect it.
+        if (!device.paired && device.discovered) return 'notPaired'
         if (device.discovered) return 'available'
 
         return 'offline'
@@ -128,6 +132,8 @@ export function statusLabel(kind: SessionStatusKind): string {
             return m.status_needs_pairing()
         case 'inUseElsewhere':
             return m.status_in_use_elsewhere()
+        case 'notPaired':
+            return m.status_not_paired()
         case 'available':
             return m.status_available()
         case 'idle':

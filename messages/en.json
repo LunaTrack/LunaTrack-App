@@ -150,6 +150,7 @@
     "status_in_use_elsewhere": "In use by another PC",
     "status_needs_pairing": "Needs pairing",
     "status_no_device": "No device",
+    "status_not_paired": "Not paired",
     "status_offline": "Offline",
     "status_pairing": "Pairing",
     "status_read": "Read status",
