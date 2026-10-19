@@ -8,15 +8,17 @@
 
 pub mod commands;
 pub mod frames;
+pub mod settings;
 #[cfg(feature = "embedded-sim")]
 pub mod sim;
 pub mod state;
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use client::{Client, ClientConfig, ClientEvent};
-use tauri::{AppHandle, Emitter, Manager, RunEvent, Runtime};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, Runtime, WebviewWindow};
 use tokio::sync::broadcast::error::RecvError;
 use tracing_subscriber::EnvFilter;
 
@@ -127,6 +129,26 @@ fn build_state(app: &AppHandle) -> AppState {
     }
 }
 
+/// How long the frontend gets to show the window before the backend does.
+const SHOW_WINDOW_FALLBACK: Duration = Duration::from_secs(3);
+
+/// Shows the window if the frontend has not after [`SHOW_WINDOW_FALLBACK`].
+///
+/// The window starts hidden so the user never sees an unpainted frame, and the
+/// frontend shows it once it has mounted. If the frontend fails to load, this
+/// keeps the app from running invisibly with no way to close it.
+fn show_window_fallback<R: Runtime>(window: WebviewWindow<R>) {
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(SHOW_WINDOW_FALLBACK).await;
+
+        if matches!(window.is_visible(), Ok(false))
+            && let Err(error) = window.show()
+        {
+            tracing::warn!("cannot show the main window: {error}");
+        }
+    });
+}
+
 /// Best-effort shutdown of the client and the simulator when the app exits.
 fn shutdown(app: &AppHandle) {
     let state = app.state::<AppState>();
@@ -152,6 +174,10 @@ pub fn run() {
         let state = build_state(app.handle());
         app.manage(state);
 
+        if let Some(window) = app.get_webview_window("main") {
+            show_window_fallback(window);
+        }
+
         Ok(())
     });
 
@@ -172,6 +198,8 @@ pub fn run() {
         commands::restart_capture,
         commands::get_status,
         commands::get_network_info,
+        commands::get_ui_settings,
+        commands::set_ui_settings,
         commands::subscribe_frames,
         commands::unsubscribe_frames,
     ]);
@@ -193,6 +221,8 @@ pub fn run() {
         commands::restart_capture,
         commands::get_status,
         commands::get_network_info,
+        commands::get_ui_settings,
+        commands::set_ui_settings,
         commands::subscribe_frames,
         commands::unsubscribe_frames,
         sim::start_embedded_sim,

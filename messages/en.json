@@ -1,0 +1,19 @@
+{
+    "$schema": "https://inlang.com/schema/inlang-message-format",
+    "app_name": "LunaTrack",
+    "nav_calibration": "Calibration",
+    "nav_devices": "Devices",
+    "nav_settings": "Settings",
+    "nav_tracking": "Tracking",
+    "startup_failed": "LunaTrack could not start",
+    "startup_loading": "Loading {step}",
+    "startup_step_build": "app info",
+    "startup_step_events": "event listener",
+    "startup_step_frames": "camera stream",
+    "startup_step_network": "network",
+    "startup_step_snapshot": "devices and session",
+    "window_close": "Close",
+    "window_maximize": "Maximize",
+    "window_minimize": "Minimize",
+    "window_restore": "Restore"
+}
