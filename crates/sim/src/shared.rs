@@ -52,8 +52,9 @@ pub struct SimStats {
     pub handshakes_rejected: u64,
 
     /// Control datagrams dropped without a reply: malformed, forged, from the
-    /// wrong endpoint, replayed without a cached response, or ignored while
-    /// `silent`.
+    /// wrong endpoint, replayed without a cached response, ignored while
+    /// `silent`, or a `PROBE` that names another device or comes less than
+    /// 100 ms after the previous one from the same source.
     pub control_dropped: u64,
 
     /// Control responses withheld by `drop_control_reply_rate`.
