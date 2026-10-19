@@ -87,7 +87,7 @@ The constants are `FRAME_SIDE` (224), `FRAME_PIXELS` (50 176), `FRAME_HEADER_BYT
 
 Two properties of the Rust side shape this code:
 
-- A second `subscribe_frames` replaces the first subscriber at once. There is **no unsubscribe** command. The function therefore returns `Promise<void>` and offers no cancel.
+- A second `subscribe_frames` replaces the first subscriber at once. `unsubscribeFrames()` invokes `unsubscribe_frames`, which drops the channel on the Rust side; frames are then discarded until the next subscribe. `subscribeFrames` itself returns `Promise<void>` and offers no cancel.
 - The Rust side forgets the channel after a failed send (the webview went away). The frontend re-subscribes on load, which is why `subscribeFrames` runs at every page start (section 5).
 
 ## 4. State
@@ -239,7 +239,7 @@ A typical simulator session, from [`app-backend.md` section 10.6](app-backend.md
 ## 9. Known limitations and follow-ups
 
 - **No event replay and no lag signal.** Events missed before the listener attaches, or lost after a `Lagged` gap on the Rust side, are not recovered by the UI. The only recovery is the Refresh button (or a reload). The UI shows no warning when events were lost. A follow-up could show a warning, or re-read snapshots after a lag notice.
-- **Frame subscription is not torn down.** `subscribeFrames` has no unsubscribe, and the page's cleanup does not stop it. A new page load replaces the subscriber on the Rust side, so this is harmless in the app today.
+- **Frame subscription teardown is best effort.** The page's cleanup calls `unsubscribeFrames()` (when it had subscribed) and ignores a failure, since the Rust side also forgets the channel of a vanished webview.
 - **The key is cleared before the pair attempt.** `submitPair` empties the key field first, whatever the outcome, so the user must retype it after a failure. This avoids keeping the secret in state longer than needed, but it costs a retype.
 - **The key is held in component state while typed.** It lives in a plain `$state` string until the attempt starts. It is not stored or logged by the frontend.
 - **Simulator key is not paired automatically.** `DevSimPanel` shows the key, and the user pairs by hand. This is deliberate for now, since it keeps the panels independent.

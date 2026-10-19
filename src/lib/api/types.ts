@@ -110,19 +110,19 @@ export interface SimStarted {
     controlAddr: string
 }
 
-/** Argument of `set_sim_faults`; every field is optional on the wire. */
+/** Argument of `set_sim_faults`; Rust defaults every missing field to zero or false. */
 export interface SimFaults {
-    dropRate: number
-    duplicateRate: number
-    reorderRate: number
-    crcCorruptRate: number
-    bitFlipRate: number
-    dropControlReplyRate: number
-    silent: boolean
+    dropRate?: number
+    duplicateRate?: number
+    reorderRate?: number
+    crcCorruptRate?: number
+    bitFlipRate?: number
+    dropControlReplyRate?: number
+    silent?: boolean
 }
 
-/** All faults off. */
-export const NO_FAULTS: SimFaults = {
+/** All faults off, with every field spelled out so the form inputs have values. */
+export const NO_FAULTS: Required<SimFaults> = {
     dropRate: 0,
     duplicateRate: 0,
     reorderRate: 0,

@@ -77,6 +77,7 @@ async fn auto_connect_loop(inner: Arc<Inner>) {
 
     let mut tick = tokio::time::interval(interval);
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut searching_ticks = 0;
 
     loop {
         let periodic = tokio::select! {
@@ -86,7 +87,7 @@ async fn auto_connect_loop(inner: Arc<Inner>) {
         };
 
         if periodic {
-            probe_known_devices(&inner).await;
+            probe_known_devices(&inner, interval, &mut searching_ticks).await;
         }
 
         auto_connect_once(&inner, interval).await;
@@ -94,12 +95,31 @@ async fn auto_connect_loop(inner: Arc<Inner>) {
 }
 
 /// Probes for the devices an idle or offline client would connect to.
-async fn probe_known_devices(inner: &Inner) {
+///
+/// A C5 answers each source at most once per 100 ms, so a tick never sends it
+/// two probes: either unicast probes or one broadcast, never both, since the
+/// broadcast reaches the same devices.
+///
+/// - A device announcing itself (broadcasting, so serving nobody) needs no probe.
+/// - A busy device heard within two intervals is probed at its address; its
+///   answer keeps it listed.
+/// - A device not heard for longer is searched for: ticks alternate between a
+///   unicast probe at its last address and a broadcast probe, which finds it
+///   at a new address. Without any known address every tick broadcasts.
+///
+/// `searching_ticks` counts the consecutive ticks with a device being searched
+/// for and picks the alternation.
+async fn probe_known_devices(inner: &Inner, interval: Duration, searching_ticks: &mut u32) {
     let resting = matches!(
         lock(&inner.session).state,
         SessionState::Idle | SessionState::Discovered | SessionState::Offline
     );
-    let addrs: Vec<_> = {
+    if !resting {
+        *searching_ticks = 0;
+        return;
+    }
+
+    let known: Vec<_> = {
         let registry = lock(&inner.registry);
 
         registry
@@ -109,14 +129,44 @@ async fn probe_known_devices(inner: &Inner) {
             .map(|d| (d.device_id, d.last_addr))
             .collect()
     };
-    if !resting || addrs.is_empty() {
-        return;
+
+    // Sort the devices into unicast targets and devices being searched for.
+    let mut unicast = Vec::new();
+    let mut searching = false;
+    let mut blind = false;
+    for (id, last_addr) in known {
+        let heard = inner.discovery.get(&id);
+
+        // Its own DISCOVERY keeps arriving; nothing to ask.
+        if let Some(device) = &heard
+            && device.announced
+            && device.last_seen.elapsed() < interval
+        {
+            continue;
+        }
+
+        let fresh = heard
+            .as_ref()
+            .is_some_and(|d| d.last_seen.elapsed() <= interval * 2);
+        let addr = heard.map(|d| d.addr).or(last_addr);
+
+        searching |= !fresh;
+        match addr {
+            Some(addr) => unicast.push((addr, id)),
+            None => blind = true,
+        }
     }
 
-    // A failed probe is retried at the next tick.
-    let _ = inner.discovery.probe().await;
-    for (id, addr) in addrs {
-        if let Some(addr) = addr {
+    // Unicast on odd searching ticks (and whenever nothing is searched for),
+    // broadcast on even ones.
+    *searching_ticks = if searching { *searching_ticks + 1 } else { 0 };
+    let broadcast = blind || (searching && *searching_ticks % 2 == 0);
+
+    // A failed probe is retried at a later tick.
+    if broadcast {
+        let _ = inner.discovery.probe().await;
+    } else {
+        for (addr, id) in unicast {
             let _ = inner.discovery.probe_at(addr, id).await;
         }
     }

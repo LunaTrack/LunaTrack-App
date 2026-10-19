@@ -12,7 +12,7 @@ re-vendor.
 | `v2/CONTROL_UDP.md` | `protocol/v2/CONTROL_UDP.md` |
 | `v2/control_golden_vectors.json` | `protocol/v2/control_golden_vectors.json` |
 
-Source commit: `9fa451e` (HDL `main`).
+Source commit: `3dfbef5` (HDL `main`).
 
 Relative links inside the copied documents that point outside `protocol/v2/`
 refer to the HDL repository.

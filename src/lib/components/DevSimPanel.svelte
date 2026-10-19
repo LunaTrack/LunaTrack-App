@@ -9,7 +9,8 @@
     let keyInput = $state('')
     let started = $state<SimStarted | null>(null)
     let copied = $state(false)
-    let faults = $state<SimFaults>({ ...NO_FAULTS })
+    // The form edits a complete copy, so the inputs always bind to defined values.
+    let faults = $state<Required<SimFaults>>({ ...NO_FAULTS })
 
     const rateFields: { field: Exclude<keyof SimFaults, 'silent'>; label: string }[] = [
         { field: 'dropRate', label: 'Drop rate' },

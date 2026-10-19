@@ -12,10 +12,11 @@ pub mod frames;
 pub mod sim;
 pub mod state;
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use client::{Client, ClientConfig, ClientEvent};
-use tauri::{AppHandle, Emitter, Manager, RunEvent};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, Runtime};
 use tokio::sync::broadcast::error::RecvError;
 use tracing_subscriber::EnvFilter;
 
@@ -51,8 +52,9 @@ fn init_logging() {
         .try_init();
 }
 
-/// Starts the client with its state in the app config directory.
-async fn start_client(app: &AppHandle) -> Result<Client, String> {
+/// Starts the client with its state in the app config directory, which is
+/// returned too.
+async fn start_client(app: &AppHandle) -> Result<(Client, PathBuf), String> {
     let state_dir = app
         .path()
         .app_config_dir()
@@ -61,17 +63,21 @@ async fn start_client(app: &AppHandle) -> Result<Client, String> {
         .map_err(|error| format!("cannot create {}: {error}", state_dir.display()))?;
 
     let config = ClientConfig {
-        state_dir,
+        state_dir: state_dir.clone(),
         ..ClientConfig::default()
     };
 
-    Client::start(config)
+    let client = Client::start(config)
         .await
-        .map_err(|error| format!("cannot start the network client: {error}"))
+        .map_err(|error| format!("cannot start the network client: {error}"))?;
+
+    Ok((client, state_dir))
 }
 
 /// Forwards client events to the frontend until the client goes away.
-fn forward_events(app: AppHandle, client: &Client) {
+///
+/// Public and generic over the runtime so tests can run it on a mock app.
+pub fn forward_events<R: Runtime>(app: AppHandle<R>, client: &Client) {
     let mut events = client.subscribe();
 
     tauri::async_runtime::spawn(async move {
@@ -90,7 +96,7 @@ fn forward_events(app: AppHandle, client: &Client) {
 }
 
 /// Emits one event; a failure only means the window is gone.
-fn emit_event(app: &AppHandle, event: &ClientEvent) {
+fn emit_event<R: Runtime>(app: &AppHandle<R>, event: &ClientEvent) {
     if let Err(error) = app.emit(CLIENT_EVENT, event) {
         tracing::debug!("cannot emit {CLIENT_EVENT}: {error}");
     }
@@ -104,8 +110,8 @@ fn emit_event(app: &AppHandle, event: &ClientEvent) {
 fn build_state(app: &AppHandle) -> AppState {
     // Starting only binds sockets and spawns tasks, so waiting here is brief
     // and guarantees the state exists before the first command.
-    let client = match tauri::async_runtime::block_on(start_client(app)) {
-        Ok(client) => client,
+    let (client, state_dir) = match tauri::async_runtime::block_on(start_client(app)) {
+        Ok(started) => started,
         Err(message) => {
             tracing::error!("{message}");
             return AppState::failed(message);
@@ -116,8 +122,8 @@ fn build_state(app: &AppHandle) -> AppState {
 
     // The receiver is taken once; the hub keeps it so frontends can re-subscribe.
     match client.take_frame_receiver() {
-        Some(receiver) => AppState::new(client, FrameHub::start(receiver)),
-        None => AppState::new(client, FrameHub::idle()),
+        Some(receiver) => AppState::new(client, FrameHub::start(receiver), state_dir),
+        None => AppState::new(client, FrameHub::idle(), state_dir),
     }
 }
 
@@ -167,6 +173,7 @@ pub fn run() {
         commands::get_status,
         commands::get_network_info,
         commands::subscribe_frames,
+        commands::unsubscribe_frames,
     ]);
 
     #[cfg(feature = "embedded-sim")]
@@ -187,6 +194,7 @@ pub fn run() {
         commands::get_status,
         commands::get_network_info,
         commands::subscribe_frames,
+        commands::unsubscribe_frames,
         sim::start_embedded_sim,
         sim::stop_embedded_sim,
         sim::set_sim_faults,

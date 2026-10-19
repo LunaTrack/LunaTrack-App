@@ -191,6 +191,8 @@ Policy: a single missing, duplicated or reordered record only drops the affected
 
 **M7: End-to-end verification**
 
+Status: automated part done on `feature/e2e`; see docs/e2e.md. Manual checklist pending.
+
 - An integration test that runs the sim plus the backend core on loopback:
     - discovery, then a key handshake, then a session handshake after a restart (persisted)
     - a wrong key is rejected
@@ -204,7 +206,7 @@ Policy: a single missing, duplicated or reordered record only drops the affected
 
 ## Verification commands
 
-- `cargo test --workspace`, `cargo clippy --workspace -- -D warnings`, `cargo fmt --check`
+- `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --check`
 - `pnpm check`
 - `npm run test:protocol` in hdl, for the vectors
 - `cargo run -p sim -- …` + `pnpm tauri dev`
@@ -217,3 +219,8 @@ Policy: a single missing, duplicated or reordered record only drops the affected
 - Unpairing on the C5 (revoking a stored session): deferred. Forget is PC-local for now.
 - The C5 firmware still has to implement control v2. That work goes in the C5 repo.
 - Frame-rate target, recording/export and UI design are all deferred.
+- Graceful session end: the protocol has no message that ends a connection, so a C5 notices a PC that quit only after its 5 s idle timeout. A `BYE`-style request would be a control v2 change in the HDL spec and the C5 firmware. The same applies to a takeover: the C5 silently drops the old PC's packets (its remaining PINGs and the RESTART it sends after the data stall, about 8 per takeover in the simulator's `dropped_ctl`), and the old PC goes Offline only after 3 missed PINGs. An authenticated "superseded" notice to the old PC would end it at once.
+- UI design (M8) notes from M7 testing:
+  - Pair is enabled for every discovered device, so a paired device can be re-paired with its key (replacing the stored session). It should read as "Re-pair" and sit apart from the main actions unless `needsPairing` is set.
+  - The simulator fault fields are plain number inputs; sliders or presets would fit better.
+  - A taken-over instance briefly shows `Recovering` (data stall) before `Offline`; the UI could explain that another PC holds the device.

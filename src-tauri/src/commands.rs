@@ -204,6 +204,15 @@ pub async fn subscribe_frames(
     Ok(())
 }
 
+/// Stops frame delivery; later frames are discarded until `subscribe_frames`
+/// is called again. Succeeds when nobody is subscribed.
+#[tauri::command]
+pub async fn unsubscribe_frames(state: State<'_, AppState>) -> CommandResult<()> {
+    state.frames.unsubscribe();
+
+    Ok(())
+}
+
 /// Lower-case hex of `bytes`, two digits per byte.
 pub fn to_hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()

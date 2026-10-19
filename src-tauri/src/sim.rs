@@ -8,7 +8,7 @@
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Manager, State};
+use tauri::State;
 
 use crate::commands::{CommandError, CommandResult};
 use crate::state::{AppState, lock};
@@ -80,18 +80,14 @@ pub fn loopback_target(addr: SocketAddr) -> SocketAddr {
 /// Starts (or restarts) the simulator and returns its key and control address.
 #[tauri::command]
 pub async fn start_embedded_sim(
-    app: AppHandle,
     state: State<'_, AppState>,
     key: Option<String>,
 ) -> CommandResult<SimStarted> {
     let client = state.client()?;
 
     // The session store lives next to the client's own state.
-    let dir = app
-        .path()
-        .app_config_dir()
-        .map_err(|error| CommandError(format!("no config directory: {error}")))?;
-    std::fs::create_dir_all(&dir)
+    let dir = state.state_dir();
+    std::fs::create_dir_all(dir)
         .map_err(|error| CommandError(format!("cannot create {}: {error}", dir.display())))?;
 
     // Release the old instance first so a restart can reuse its resources.

@@ -6,6 +6,14 @@
 
 #![allow(dead_code)]
 
+mod metrics;
+mod relay;
+
+#[allow(unused_imports)]
+pub use metrics::{ProcessMetrics, process_metrics};
+#[allow(unused_imports)]
+pub use relay::{Relay, Selector, Tamper};
+
 use std::net::{SocketAddr, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::sync::Once;
@@ -253,4 +261,30 @@ impl FrameLog {
         self.pump();
         assert!(condition(self), "timed out waiting for {what}");
     }
+}
+
+/// How far a frame's `frame_index` lags the simulator's true frame number.
+///
+/// After a discard the client only estimates how many frames were lost, so
+/// the label may be off by a frame or two for the rest of the epoch
+/// (`docs/app-backend.md`, 8.3). The pixels still have to equal the reference
+/// reconstruction of some frame within `max` of the label; `None` means they
+/// match none, that is, the frame is corrupt.
+pub fn frame_drift(frame: &FrameUpdate, max: i64) -> Option<i64> {
+    // The common cases first: exact, then the nearest labels.
+    (0..=max)
+        .flat_map(|d| [d, -d])
+        .find(|&k| drift_is(frame, k))
+}
+
+/// Whether the frame's pixels equal the reference frame `k` away from its label.
+pub fn drift_is(frame: &FrameUpdate, k: i64) -> bool {
+    let Some(index) = i64::try_from(frame.frame_index)
+        .ok()
+        .and_then(|label| u64::try_from(label + k).ok())
+    else {
+        return false;
+    };
+
+    frame.pixels == codec::reconstruct(&sim::synthetic_frame(frame.stream, index))
 }

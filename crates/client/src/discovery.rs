@@ -1,7 +1,11 @@
 //! C5 discovery: listens for `DISCOVERY`, sends `PROBE`, and hands out nonces.
 //!
-//! The socket is bound to the discovery port and also sends the `PROBE`s, so a
-//! C5's unicast answer (sent to the probe's source) lands here too. Entries not
+//! Two sockets are read. The discovery socket is bound to the shared discovery
+//! port and receives the broadcasts. `PROBE`s go out from a second socket on an
+//! ephemeral port, and the C5's unicast answer (sent to the probe's source)
+//! comes back there. Several PC instances on one machine share the discovery
+//! port, and the OS delivers a unicast datagram to only one of them, so an
+//! answer sent to the shared port could reach the wrong instance. Entries not
 //! heard from for a while are dropped. A handshake needs a nonce from a recent
 //! `DISCOVERY`; [`Discovery::fresh_offer`] returns one, probing if necessary.
 
@@ -52,6 +56,10 @@ pub struct DiscoveredDevice {
     /// Set once the nonce has been used or refused (`STALE_NONCE`); cleared by
     /// the next `DISCOVERY`.
     pub nonce_spent: bool,
+
+    /// The latest `DISCOVERY` arrived on the discovery socket, so the device is
+    /// announcing itself; an answer to our `PROBE` arrives on the probe socket.
+    pub announced: bool,
 }
 
 /// What changed in a device, for the change counter.
@@ -64,9 +72,9 @@ struct Table {
     devices: HashMap<DeviceId, DiscoveredDevice>,
 }
 
-/// The discovery socket and its table.
+/// The discovery sockets and their table.
 pub struct Discovery {
-    socket: Arc<UdpSocket>,
+    probe_socket: Arc<UdpSocket>,
     local_addr: SocketAddr,
     probe_target: SocketAddr,
     table: Arc<Mutex<Table>>,
@@ -76,7 +84,7 @@ pub struct Discovery {
 }
 
 impl Discovery {
-    /// Binds the discovery socket and starts the receive task.
+    /// Binds the discovery and probe sockets and starts the receive task.
     pub(crate) fn start(
         bind: SocketAddr,
         probe_target: SocketAddr,
@@ -89,6 +97,12 @@ impl Discovery {
             .map_err(|e| ClientError::Io(format!("discovery: {e}")))?;
         let socket = Arc::new(socket);
 
+        // The probe socket is private to this instance: same interface, any free port.
+        let probe_bind = SocketAddr::new(bind.ip(), 0);
+        let probe_socket = bind_probe_socket(probe_bind)
+            .map_err(|e| ClientError::Io(format!("probe socket: {e}")))?;
+        let probe_socket = Arc::new(probe_socket);
+
         let table = Arc::new(Mutex::new(Table {
             devices: HashMap::new(),
         }));
@@ -96,7 +110,8 @@ impl Discovery {
         let changes = Arc::new(watch::channel(0).0);
 
         let task = tokio::spawn(run(
-            Arc::clone(&socket),
+            socket,
+            Arc::clone(&probe_socket),
             Arc::clone(&table),
             Arc::clone(&heard),
             Arc::clone(&changes),
@@ -105,7 +120,7 @@ impl Discovery {
         ));
 
         let discovery = Self {
-            socket,
+            probe_socket,
             local_addr,
             probe_target,
             table,
@@ -181,7 +196,7 @@ impl Discovery {
         )
         .map_err(|e| ClientError::Protocol(e.to_string()))?;
 
-        self.socket
+        self.probe_socket
             .send_to(&datagram, target)
             .await
             .map_err(|e| ClientError::Io(format!("probe: {e}")))?;
@@ -249,9 +264,24 @@ fn bind_socket(bind: SocketAddr) -> std::io::Result<UdpSocket> {
     UdpSocket::from_std(socket.into())
 }
 
-/// Receive loop: records every valid `DISCOVERY` and expires old entries.
+/// Creates the probe socket: broadcast enabled, no address reuse (the port is
+/// this instance's own), non-blocking for tokio.
+fn bind_probe_socket(bind: SocketAddr) -> std::io::Result<UdpSocket> {
+    let domain = socket2::Domain::for_address(bind);
+    let socket = socket2::Socket::new(domain, socket2::Type::DGRAM, None)?;
+
+    socket.set_broadcast(true)?;
+    socket.bind(&bind.into())?;
+    socket.set_nonblocking(true)?;
+
+    UdpSocket::from_std(socket.into())
+}
+
+/// Receive loop: records every valid `DISCOVERY` from either socket and
+/// expires old entries.
 async fn run(
     socket: Arc<UdpSocket>,
+    probe_socket: Arc<UdpSocket>,
     table: Arc<Mutex<Table>>,
     heard: Arc<watch::Sender<u64>>,
     changes: Arc<watch::Sender<u64>>,
@@ -259,6 +289,7 @@ async fn run(
     mut shutdown: Shutdown,
 ) {
     let mut buf = vec![0u8; 2048];
+    let mut probe_buf = vec![0u8; 2048];
     let mut prune = tokio::time::interval(PRUNE_INTERVAL);
     prune.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
@@ -293,65 +324,99 @@ async fn run(
             }
 
             received = socket.recv_from(&mut buf) => {
-                let (len, src) = match received {
-                    Ok(received) => received,
-                    // Windows reports an ICMP "port unreachable" from an
-                    // earlier probe as a receive error; it is not a failure.
-                    Err(e) if e.kind() == ErrorKind::ConnectionReset => continue,
-                    Err(e) => {
-                        tracing::warn!("discovery receive failed: {e}");
-                        tokio::time::sleep(Duration::from_millis(50)).await;
-                        continue;
-                    }
-                };
-
-                let decoded = match decode_s2c(&buf[..len]) {
-                    Ok(decoded) => decoded,
-                    Err(error) => {
-                        packets::dropped_with(src, len, "decode error", error);
-                        continue;
-                    }
-                };
-                packets::received(src, &decoded, len);
-                let S2C::Discovery { device_id, nonce, active, name } = decoded.message else {
-                    packets::dropped(src, len, "not a DISCOVERY");
-                    continue;
-                };
-
-                let entry = DiscoveredDevice {
-                    device_id,
-                    name,
-                    addr: src,
-                    active,
-                    last_seen: Instant::now(),
-                    nonce,
-                    nonce_spent: false,
-                };
-                let changed = {
-                    let mut table = lock(&table);
-                    let old = table.devices.get(&device_id);
-                    let changed = old.is_none_or(|old| visible_change(old, &entry));
-
-                    // Only the first sighting is lifecycle news; the rest is the 1 Hz beat.
-                    if old.is_none() {
-                        tracing::info!(
-                            device = %device_id.short(),
-                            addr = %src,
-                            name = %entry.name,
-                            active,
-                            "device discovered"
-                        );
-                    }
-                    table.devices.insert(device_id, entry);
-
-                    changed
-                };
-
-                if changed {
-                    changes.send_modify(|n| *n += 1);
+                if let Some((len, src)) = accept(received).await {
+                    record(&buf[..len], src, true, &table, &heard, &changes);
                 }
-                heard.send_modify(|n| *n += 1);
+            }
+
+            received = probe_socket.recv_from(&mut probe_buf) => {
+                if let Some((len, src)) = accept(received).await {
+                    record(&probe_buf[..len], src, false, &table, &heard, &changes);
+                }
             }
         }
     }
+}
+
+/// Unwraps a receive result; errors are logged or skipped and give `None`.
+async fn accept(received: std::io::Result<(usize, SocketAddr)>) -> Option<(usize, SocketAddr)> {
+    match received {
+        Ok(received) => Some(received),
+
+        // Windows reports an ICMP "port unreachable" from an earlier probe as
+        // a receive error; it is not a failure.
+        Err(e) if e.kind() == ErrorKind::ConnectionReset => None,
+
+        Err(e) => {
+            tracing::warn!("discovery receive failed: {e}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            None
+        }
+    }
+}
+
+/// Records one datagram if it is a valid `DISCOVERY`. `announced` tells
+/// whether it came in on the discovery socket rather than the probe socket.
+fn record(
+    datagram: &[u8],
+    src: SocketAddr,
+    announced: bool,
+    table: &Mutex<Table>,
+    heard: &watch::Sender<u64>,
+    changes: &watch::Sender<u64>,
+) {
+    let len = datagram.len();
+    let decoded = match decode_s2c(datagram) {
+        Ok(decoded) => decoded,
+        Err(error) => {
+            packets::dropped_with(src, len, "decode error", error);
+            return;
+        }
+    };
+    packets::received(src, &decoded, len);
+    let S2C::Discovery {
+        device_id,
+        nonce,
+        active,
+        name,
+    } = decoded.message
+    else {
+        packets::dropped(src, len, "not a DISCOVERY");
+        return;
+    };
+
+    let entry = DiscoveredDevice {
+        device_id,
+        name,
+        addr: src,
+        active,
+        last_seen: Instant::now(),
+        nonce,
+        nonce_spent: false,
+        announced,
+    };
+    let changed = {
+        let mut table = lock(table);
+        let old = table.devices.get(&device_id);
+        let changed = old.is_none_or(|old| visible_change(old, &entry));
+
+        // Only the first sighting is lifecycle news; the rest is the 1 Hz beat.
+        if old.is_none() {
+            tracing::info!(
+                device = %device_id.short(),
+                addr = %src,
+                name = %entry.name,
+                active,
+                "device discovered"
+            );
+        }
+        table.devices.insert(device_id, entry);
+
+        changed
+    };
+
+    if changed {
+        changes.send_modify(|n| *n += 1);
+    }
+    heard.send_modify(|n| *n += 1);
 }
