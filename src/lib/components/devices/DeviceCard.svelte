@@ -26,7 +26,7 @@
 
 <button type="button" class="card" aria-pressed={selected} onclick={onselect}>
     <span class="top">
-        <span class="name">{device.name}</span>
+        <span class="name" title={device.name}>{device.name}</span>
         <Badge tone={status.tone}>{statusLabel(status.kind)}</Badge>
     </span>
 
@@ -74,11 +74,19 @@
         display: flex;
         align-items: center;
         justify-content: space-between;
-        flex-wrap: wrap;
-        gap: var(--s-2) var(--s-3);
+        gap: var(--s-3);
+
+        /* The badge never wraps to its own row: a long name gives way with an ellipsis instead */
+        & > :global(.badge) {
+            flex: none;
+        }
     }
 
     .name {
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
         font-family: var(--font-display);
         font-size: var(--fs-lg);
         letter-spacing: -0.02em;

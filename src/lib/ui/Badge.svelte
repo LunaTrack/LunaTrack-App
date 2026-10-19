@@ -24,8 +24,11 @@
         gap: var(--s-2);
         padding: 2px var(--s-3);
         border-radius: var(--r-pill);
-        background: var(--twilight);
+        /* Tinted by its own tone, so it stands out on any surface, including a selected card */
+        background: color-mix(in oklab, var(--tone) 14%, var(--void));
+        box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--tone) 32%, transparent);
         color: var(--ink-dim);
+        white-space: nowrap;
         font-size: var(--fs-xs);
 
         &.ok {

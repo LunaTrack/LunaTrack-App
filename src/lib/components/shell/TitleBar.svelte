@@ -49,30 +49,35 @@
 
     <div class="gap" data-tauri-drag-region></div>
 
-    {#if showPill}
-        <StatusPill />
-    {/if}
+    <!-- Caption buttons on top, the status pill under them, flush with the content's right edge -->
+    <div class="right" data-tauri-drag-region>
+        <div class="window-buttons">
+            <button type="button" aria-label={m.window_minimize()} onclick={() => appWindow.minimize()}>
+                <Minus size="1.1em" />
+            </button>
 
-    <div class="window-buttons">
-        <button type="button" aria-label={m.window_minimize()} onclick={() => appWindow.minimize()}>
-            <Minus size="1.1em" />
-        </button>
+            <button
+                type="button"
+                aria-label={maximized ? m.window_restore() : m.window_maximize()}
+                onclick={() => appWindow.toggleMaximize()}
+            >
+                {#if maximized}
+                    <Copy size="1em" />
+                {:else}
+                    <Square size="1em" />
+                {/if}
+            </button>
 
-        <button
-            type="button"
-            aria-label={maximized ? m.window_restore() : m.window_maximize()}
-            onclick={() => appWindow.toggleMaximize()}
-        >
-            {#if maximized}
-                <Copy size="1em" />
-            {:else}
-                <Square size="1em" />
-            {/if}
-        </button>
+            <button type="button" class="close" aria-label={m.window_close()} onclick={() => appWindow.close()}>
+                <X size="1.1em" />
+            </button>
+        </div>
 
-        <button type="button" class="close" aria-label={m.window_close()} onclick={() => appWindow.close()}>
-            <X size="1.1em" />
-        </button>
+        {#if showPill}
+            <div class="pill">
+                <StatusPill />
+            </div>
+        {/if}
     </div>
 </header>
 
@@ -85,14 +90,16 @@
         padding-left: var(--gutter);
     }
 
+    /* Offsets tuned by eye: the mark's crescent sits off-centre in its square, and Gmarket Sans rides high */
     .logo {
-        height: 2.6rem;
-        /* The mark sits low in its square; this lines its middle up with the title's */
-        margin-top: -0.2rem;
+        height: 4.3rem;
+        margin-top: 5px;
+        margin-left: -18px;
     }
 
     h1 {
-        font-size: var(--fs-3xl);
+        margin-top: 10px;
+        font-size: calc(var(--fs-3xl) + 0.3rem);
         font-weight: 500;
         letter-spacing: -0.02em;
         white-space: nowrap;
@@ -103,11 +110,20 @@
         align-self: stretch;
     }
 
+    .right {
+        display: flex;
+        flex-direction: column;
+        align-items: flex-end;
+        align-self: stretch;
+    }
+
     /* Caption buttons keep the usual Windows size in the top corner, whatever the header height */
     .window-buttons {
         display: flex;
-        align-self: flex-start;
-        margin-left: var(--s-2);
+    }
+
+    .pill {
+        margin-right: var(--gutter);
     }
 
     button {

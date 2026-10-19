@@ -131,7 +131,7 @@
 
     .cards {
         display: grid;
-        grid-template-columns: repeat(auto-fill, minmax(16rem, 1fr));
+        grid-template-columns: repeat(auto-fill, minmax(18rem, 1fr));
         align-content: start;
         gap: var(--s-4);
         min-height: 0;
