@@ -206,7 +206,7 @@ Status: done, merged as 477fb44; see docs/e2e.md. Silent mode and CPU % left unc
 
 **M8: UI shell (LunaTrack)**
 
-Status: implemented on `feature/ui-shell`; see docs/design.md and docs/frontend.md. Manual check in the Tauri window pending.
+Status: done on `feature/ui-shell`, checked by hand in the Tauri window against the simulator over three review rounds; see docs/design.md and docs/frontend.md.
 
 - Design system: moonlit tokens from the logo, Gmarket Sans titles, Pretendard body, rem scale driven by a font-size setting, dark only.
 - Frameless window with our own title bar, status pill and floating dock; startup splash only when startup takes over 300 ms.

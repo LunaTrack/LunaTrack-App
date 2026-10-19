@@ -263,4 +263,4 @@ A typical simulator session, from [`app-backend.md` section 10.6](app-backend.md
 - **Fault inputs are not range-checked in code.** Limits come only from the HTML `min` and `max` attributes. `SimFaults` types every field as required, but the Rust side reads them as optional.
 - **Log rows are keyed by index.** `LogGroup` uses `(i)` as the key, so each append re-renders the visible rows. The log is capped at 500, so this is acceptable for now. Keying by a sequence number would avoid it.
 - **Camera loops run continuously.** Each `CameraView` runs a `requestAnimationFrame` loop while mounted, even when no frames arrive. The per-tick cost is one check, but the loop is never paused.
-- **Styled since M8, but no automated GUI test.** The pages were checked in the browser mock only, not in the Tauri window. The first end-to-end check should be the simulator session in section 8.3.
+- **Styled since M8, but no automated GUI test.** The pages were reviewed by hand in the Tauri window against the embedded simulator (section 8.3) and in the browser mock; nothing checks the rendered UI automatically.
