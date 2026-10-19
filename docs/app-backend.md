@@ -24,7 +24,8 @@ The frontend is not wired to these commands yet. The GUI has not been driven end
    lib.rs       forward_events task: Client::subscribe() --> app.emit("client-event")
    |
  client::Client  crates/client/src/session.rs
-   |- Discovery      UDP 47530 (PC discovery port), DISCOVERY in, PROBE out
+   |- Discovery      UDP 47530 (PC discovery port), DISCOVERY in;
+   |                 UDP ephemeral (probe socket), PROBE out, unicast DISCOVERY in
    |- ControlClient  UDP ephemeral, C5 control port 47531, handshake + requests
    |- DataReceiver   UDP ephemeral (announced as data_port), records in
    |- Registry       devices.json in the state directory
@@ -42,7 +43,7 @@ The frontend is not wired to these commands yet. The GUI has not been driven end
 | [`packets.rs`](../crates/client/src/packets.rs) | DEBUG lines for control packets and drops (section 11.6). Private. |
 | [`events.rs`](../crates/client/src/events.rs) | UI-facing types: `ClientEvent`, `DeviceView`, `SessionState`, `SessionView`, `StatsView`, `StreamStatsView`, `ControlStatsView`, `LogLine`, `LogLevel`, `CaptureView`, `FrameUpdate`. |
 | [`registry.rs`](../crates/client/src/registry.rs) | `Registry` (the `devices.json` file), `KnownDevice`, `format_device_id`, `parse_device_id`. |
-| [`discovery.rs`](../crates/client/src/discovery.rs) | `Discovery`: the discovery socket, the table of heard devices, probes and fresh nonces. |
+| [`discovery.rs`](../crates/client/src/discovery.rs) | `Discovery`: the discovery and probe sockets, the table of heard devices, probes and fresh nonces. |
 | [`control.rs`](../crates/client/src/control.rs) | `ControlClient`: the control socket, handshakes, session requests, pending-txid routing. `Connection`, `Credential`, `HandshakeParams`, `Established`, `RequestResult`. |
 | [`receiver.rs`](../crates/client/src/receiver.rs) | `DataReceiver`: the data socket, the receiver thread, three decode workers and the frame forwarder. |
 | [`session.rs`](../crates/client/src/session.rs) | `Client` (the public entry point) and `Inner`: the session state machine, connect, pair, capture operations, views. |
@@ -57,7 +58,7 @@ Public re-exports (`lib.rs`) are: `Client`, `ClientConfig`, `Timing`, the two de
 
 | Field | Default | Meaning |
 | --- | --- | --- |
-| `discovery_bind` | `0.0.0.0:47530` | Where `DISCOVERY` is received and `PROBE` is sent from. |
+| `discovery_bind` | `0.0.0.0:47530` | Where broadcast `DISCOVERY` is received. `PROBE`s go out from a second socket on the same address with an ephemeral port. |
 | `probe_target` | `255.255.255.255:47531` | Destination of broadcast `PROBE`s. |
 | `control_bind` | `0.0.0.0:0` | Local control socket. Port 0 picks a free port. |
 | `data_bind` | `0.0.0.0:0` | Local data socket. The bound port is announced to the C5 as `data_port`. |
@@ -165,7 +166,7 @@ The control and session state use `std::sync::Mutex` values that are never held 
 - **Updates.** Each valid `DISCOVERY` replaces the entry. The `heard` counter moves on every `DISCOVERY`. The `changes` counter moves when a device appears or disappears, or when its name, address or `active` flag changes.
 - **Expiry.** Every 500 ms the table drops entries with `last_seen` older than `discovery_expiry_ms`.
 - **Forget.** `Discovery::forget` removes an entry. `go_offline` calls it, because the old `active` flag says nothing about who holds the device after a loss.
-- **Probes.** `probe()` broadcasts a `PROBE` with a zero filter to the probe target. `probe_at(target, filter)` sends one to a given address.
+- **Probes.** `probe()` broadcasts a `PROBE` with a zero filter to the probe target. `probe_at(target, filter)` sends one to a given address. Probes leave from the probe socket, which has an ephemeral port of its own, and the C5 answers there with a unicast `DISCOVERY`. The discovery port is shared (`SO_REUSEADDR`) by every app instance on the machine, and the OS hands a unicast datagram to only one of them. With a shared source port, an answer could reach another instance, so a second instance could never get a nonce from a device that serves the first one and has stopped broadcasting. Both sockets feed the same table.
 - **`fresh_offer`.** It returns the entry if its nonce is unspent and no older than `nonce_max_age_ms`. Otherwise it probes the device's known address, the registry's `last_addr` (the hints), and the probe target. It repeats this every 300 ms until a new `DISCOVERY` arrives or `discovery_wait_ms` (3 s) passes, which returns `DeviceNotFound`.
 
 ### 5.2 `DeviceView` merge
@@ -709,11 +710,11 @@ Counted from the sources (`#[test]` and `#[tokio::test]`).
 | `crates/client/src/util.rs` (unit) | 1 | The log throttle lets one line per interval and kind through and counts the rest. |
 | `crates/client/src/registry.rs` (unit) | 4 | Save and load round trip, no temp file left, damaged file untouched, forget persists, device id hex. |
 | `crates/client/tests/pairing.rs` | 8 | Discovery lists the simulator. Probe finds a quiet one. Silent devices expire. Pairing stores a derived session, never the key. Wrong key gives `BAD_PROOF` and stores nothing. Short key refused locally. A restarted client resumes with the stored session, and disconnect stops auto-reconnect. Forget removes the entry. |
-| `crates/client/tests/liveness.rs` | 4 | A silent device goes offline and reconnects by itself. A second client takes over, and the first does not steal it back. Simultaneous state changes never meet `BUSY`. Junk datagrams on the control socket are ignored. |
+| `crates/client/tests/liveness.rs` | 5 | A silent device goes offline and reconnects by itself. A second client takes over, and the first does not steal it back. A second instance sharing the discovery port and state directory is not taken over by auto-connect but can take over with a manual connect. Simultaneous state changes never meet `BUSY`. Junk datagrams on the control socket are ignored. |
 | `crates/client/tests/capture.rs` | 7 | Statistics are kept after a disconnect and reset by the next connection. Frames of all streams equal the reference reconstruction, and stop with capture. Sustained loss causes a restart, and frames resume. Isolated loss does not restart. Foreign datagrams are counted and ignored. A running device without a known epoch gets a restart. A stopped device ends the followed epoch. |
 | `crates/client/tests/e2e.rs` | 6 | M7 gaps, through a recording relay between client and simulator: replayed genuine replies change nothing, a replayed handshake accept does not hijack a new handshake, wrong-tag replies are ignored, mixed isolated faults cost no restart, a restarted simulator is reconnected with the stored session (capture needs an explicit start), repeated sustained loss restarts at a bounded rate. See [e2e.md](e2e.md). |
 | `crates/client/tests/soak.rs` | 1 (ignored) | Long run with low isolated faults; run on demand (`SOAK_SECS`). |
-| **client total** | **32** (+1 ignored) | |
+| **client total** | **33** (+1 ignored) | |
 | `src-tauri/tests/commands.rs` | 5 | Device id validation. Errors serialize as bare strings. Status bytes are hex. Commands answer through a mock app. A failed startup is reported. |
 | `src-tauri/tests/frames.rs` | 3 | Packed frame layout and offsets. Header size keeps pixels word-aligned. Frames stop after `unsubscribe` and resume after a new `subscribe`. |
 | `src-tauri/tests/sim.rs` | 2 | Only with `--features embedded-sim` (`#![cfg(feature = "embedded-sim")]`). Loopback target for an unspecified address. Missing fault fields default to zero. |
@@ -730,7 +731,7 @@ cargo test -p facial_v2_pc
 cargo test -p facial_v2_pc --features embedded-sim
 ```
 
-- `cargo test -p client` runs the 32 client tests (the soak test is ignored by default). The integration tests use real loopback sockets and the `sim` crate (a dev dependency).
+- `cargo test -p client` runs the 33 client tests (the soak test is ignored by default). The integration tests use real loopback sockets and the `sim` crate (a dev dependency).
 - `cargo test -p facial_v2_pc` runs `commands.rs` and `frames.rs`. `--features embedded-sim` adds `sim.rs`.
 - The brief gives about 6 s for the client suite. This review did not run it.
 

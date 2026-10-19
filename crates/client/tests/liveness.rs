@@ -97,6 +97,35 @@ async fn a_second_client_takes_the_device_over() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_second_instance_on_the_same_machine_can_take_over() {
+    // Property: two app instances on one machine share the discovery port and
+    // the state directory. The busy device no longer broadcasts, so the second
+    // instance relies on its PROBE answer, which must reach it and not the
+    // first instance. Auto-connect does not take over; a manual connect with
+    // the stored session does.
+    let dir = TempDir::new("same-machine");
+    let (sim, first, port) = connected_pair(&dir).await;
+    first.start_capture().await.expect("start capture");
+
+    let second = start_client(dir.path(), port, sim.control_addr(), |_| {}).await;
+
+    // Auto-connect skips a device that serves another PC.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert!(is_connected(&first), "auto-connect did not take over");
+    assert!(!is_connected(&second));
+
+    second.connect(sim_id()).await.expect("manual takeover");
+
+    wait_for(LIMIT, "the first instance to go offline", || {
+        is_offline(&first)
+    })
+    .await;
+    assert!(is_connected(&second));
+    let epoch = second.start_capture().await.expect("capture on the second");
+    assert_eq!(epoch_of(&second), Some(epoch));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn concurrent_state_changes_never_meet_busy() {
     // Property: simultaneous start, restart and stop calls are serialized by
     // the client; every one succeeds and none is refused with BUSY.
