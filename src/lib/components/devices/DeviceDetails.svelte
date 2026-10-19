@@ -148,7 +148,13 @@
 
                 <div class="actions">
                     {#if !device.needsPairing}
-                        <Button variant="quiet" disabled={!device.discovered} onclick={() => (pairOpen = true)}>
+                        <!-- A connected tracker stops announcing itself, so it drops out of discovery after a few
+                             seconds; pairing still reaches it by probing its known address -->
+                        <Button
+                            variant="quiet"
+                            disabled={!device.discovered && !device.connected}
+                            onclick={() => (pairOpen = true)}
+                        >
                             {m.devices_repair()}
                         </Button>
                     {/if}
