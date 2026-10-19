@@ -1,0 +1,272 @@
+import { emit } from '@tauri-apps/api/event'
+import { mockIPC, mockWindows } from '@tauri-apps/api/mocks'
+import { version } from '../../../package.json'
+import { FRAME_HEADER_BYTES, FRAME_MESSAGE_BYTES, FRAME_SIDE } from '../api/frames'
+import { CLIENT_EVENT } from '../api/events'
+import type {
+    CaptureView,
+    ClientEvent,
+    DeviceView,
+    LogLevel,
+    SessionState,
+    SessionView,
+    StatsView,
+    UiSettings
+} from '../api/types'
+import { DEFAULT_SETTINGS } from '../state/settings'
+
+type Args = Record<string, unknown>
+
+/** What the page gives `subscribe_frames`: the Channel itself, since a mock never serializes it. */
+interface FrameChannel {
+    onmessage: (buffer: ArrayBuffer) => void
+}
+
+const FRAME_INTERVAL_MS = 1000 / 30
+const STATS_INTERVAL_MS = 100
+
+const LUNA_ID = 'a1b2c3d4e5f60718'
+const DESK_ID = '0f1e2d3c4b5a6978'
+const SPARE_ID = '5566778899aabbcc'
+
+const device = (patch: Partial<DeviceView> & Pick<DeviceView, 'deviceId' | 'name'>): DeviceView => ({
+    addr: null,
+    discovered: true,
+    active: false,
+    paired: false,
+    connected: false,
+    needsPairing: false,
+    autoConnect: false,
+    lastSeenUnixMs: Date.now(),
+    ...patch
+})
+
+/**
+ * Install a fake Tauri backend with a few canned devices. Scenarios, chosen by `?mock=`:
+ * `empty` has no devices, `fail` is a client that did not start, `slow` delays every command.
+ *
+ * @param scenario The query value, if any.
+ */
+export function installBackend(scenario: string | null): void {
+    let devices: DeviceView[] =
+        scenario === 'empty'
+            ? []
+            : [
+                  device({
+                      deviceId: LUNA_ID,
+                      name: 'LunaTrack C5',
+                      addr: '192.168.4.21:4210',
+                      paired: true,
+                      connected: true,
+                      active: true
+                  }),
+                  device({ deviceId: DESK_ID, name: 'Desk C5', addr: '192.168.4.22:4210', needsPairing: true }),
+                  device({ deviceId: SPARE_ID, name: 'Spare C5', addr: '192.168.4.23:4210', paired: true, active: true })
+              ]
+
+    let session: SessionView =
+        scenario === 'empty'
+            ? { state: { kind: 'idle' }, deviceId: null, deviceName: null }
+            : { state: { kind: 'connected', capture: 'running', epoch: 7 }, deviceId: LUNA_ID, deviceName: 'LunaTrack C5' }
+
+    let settings: UiSettings = DEFAULT_SETTINGS
+    let maximized = false
+    let channel: FrameChannel | null = null
+    let epoch = 7
+    let frameIndex = 0
+    let counter = 0
+
+    const send = (event: ClientEvent) => emit(CLIENT_EVENT, event)
+
+    const log = (level: LogLevel, message: string) => send({ type: 'log', data: { tsUnixMs: Date.now(), level, message } })
+
+    const publishDevices = () => send({ type: 'devices', data: devices })
+
+    const setSession = (state: SessionState, target: DeviceView | null = null) => {
+        session = { state, deviceId: target?.deviceId ?? null, deviceName: target?.name ?? null }
+        send({ type: 'session', data: session })
+    }
+
+    const patchDevice = (deviceId: string, patch: Partial<DeviceView>) => {
+        devices = devices.map(d => (d.deviceId === deviceId ? { ...d, ...patch } : d))
+        publishDevices()
+    }
+
+    const find = (args: Args): DeviceView => {
+        const found = devices.find(d => d.deviceId === args.deviceId)
+        if (!found) throw 'unknown device'
+
+        return found
+    }
+
+    const setCapture = (capture: CaptureView) => {
+        if (session.state.kind !== 'connected') throw 'not connected'
+
+        setSession({ kind: 'connected', capture, epoch }, find({ deviceId: session.deviceId }))
+    }
+
+    /** Leave the active device; the device list keeps it as paired. */
+    const drop = () => {
+        for (const d of devices) if (d.connected) patchDevice(d.deviceId, { connected: false, active: false })
+        setSession({ kind: 'idle' })
+    }
+
+    const statsView = (): StatsView => {
+        counter += 1
+        const jitter = () => Math.random() - 0.5
+
+        return {
+            streams: [0, 1, 2].map(stream => ({
+                stream,
+                recordsPerS: Math.round(1800 + jitter() * 120),
+                chunksLost: Math.floor(counter / 400),
+                duplicates: 0,
+                stale: Math.floor(counter / 900),
+                framesDecoded: counter * 3,
+                framesDiscarded: Math.floor(counter / 300),
+                windowDecoded: Math.round(30 + jitter() * 2),
+                windowDiscarded: 0,
+                decodeFps: 30 + jitter() * 2,
+                framesForwarded: counter * 3,
+                framesSuperseded: Math.floor(counter / 500)
+            })),
+            control: { pingRttMs: 3 + Math.random() * 2, restarts: 1, lastRestartReason: 'EpochChange' },
+            badDatagrams: 0,
+            foreignDatagrams: 2
+        }
+    }
+
+    const handlers: Record<string, (args: Args) => unknown> = {
+        get_build_info: () => ({
+            embeddedSim: true,
+            version,
+            startupError: scenario === 'fail' ? 'Could not bind the control socket (address already in use)' : null
+        }),
+        list_devices: () => devices,
+        get_session: () => session,
+        get_stats: statsView,
+        get_network_info: () => ({ discoveryAddr: '0.0.0.0:4200', controlAddr: '0.0.0.0:4210', dataPort: 4220 }),
+        get_status: () => '0102030405060708',
+        get_ui_settings: () => settings,
+        set_ui_settings: args => (settings = args.settings as UiSettings),
+
+        probe: () => {
+            log('info', 'Probe sent')
+            publishDevices()
+        },
+        pair: args => {
+            const target = find(args)
+            if (args.key === 'wrong') throw 'pairing failed: the device rejected the key'
+
+            patchDevice(target.deviceId, { paired: true, needsPairing: false })
+            log('info', `Paired with ${target.name}`)
+        },
+        connect: args => {
+            const target = find(args)
+            drop()
+            setSession({ kind: 'connecting' }, target)
+
+            setTimeout(() => {
+                patchDevice(target.deviceId, { connected: true, active: true })
+                setSession({ kind: 'connected', capture: 'stopped', epoch: null }, target)
+                log('info', `Connected to ${target.name}`)
+            }, 600)
+        },
+        disconnect: drop,
+        forget: args => {
+            const target = find(args)
+            if (target.connected) drop()
+
+            patchDevice(target.deviceId, { paired: false, needsPairing: target.discovered, autoConnect: false })
+        },
+        set_auto_connect: args => patchDevice(find(args).deviceId, { autoConnect: args.enabled === true }),
+
+        start_capture: () => {
+            setCapture('starting')
+            epoch += 1
+            setTimeout(() => setCapture('running'), 400)
+
+            return epoch
+        },
+        stop_capture: () => setCapture('stopped'),
+        restart_capture: () => {
+            epoch += 1
+            setCapture('running')
+
+            return epoch
+        },
+
+        start_embedded_sim: () => ({ key: 'mock-simulator-key-0123456789', controlAddr: '127.0.0.1:4210' }),
+        stop_embedded_sim: () => null,
+        set_sim_faults: () => null,
+
+        subscribe_frames: args => {
+            channel = args.channel as FrameChannel
+        },
+        unsubscribe_frames: () => {
+            channel = null
+        },
+
+        'plugin:window|is_maximized': () => maximized,
+        'plugin:window|toggle_maximize': () => {
+            maximized = !maximized
+            emit('tauri://resize')
+        }
+    }
+
+    mockIPC(
+        async (cmd, args) => {
+            // A slow backend, to review the splash screen
+            if (scenario === 'slow' && !cmd.startsWith('plugin:')) await new Promise(resolve => setTimeout(resolve, 500))
+
+            return handlers[cmd]?.((args ?? {}) as Args) ?? null
+        },
+        { shouldMockEvents: true }
+    )
+    mockWindows('main')
+
+    // Live data: frames while capture runs, statistics at 10 Hz
+    setInterval(() => {
+        const running = session.state.kind === 'connected' && session.state.capture === 'running'
+        if (!channel || !running) return
+
+        frameIndex += 1
+        for (let stream = 0; stream < 3; stream++) channel.onmessage(renderFrame(stream, frameIndex, epoch))
+    }, FRAME_INTERVAL_MS)
+
+    setInterval(() => {
+        if (session.state.kind === 'connected') send({ type: 'stats', data: statsView() })
+    }, STATS_INTERVAL_MS)
+}
+
+/**
+ * Draw one synthetic camera frame: a dim gradient with a bright ellipse that drifts, a different path per camera.
+ *
+ * @param stream Camera 0 to 2.
+ * @param index Frame number; drives the motion.
+ * @param epoch Capture epoch for the header.
+ */
+function renderFrame(stream: number, index: number, epoch: number): ArrayBuffer {
+    const buffer = new ArrayBuffer(FRAME_MESSAGE_BYTES)
+
+    const view = new DataView(buffer)
+    view.setUint8(0, stream)
+    view.setUint16(2, epoch, true)
+    view.setBigUint64(4, BigInt(index), true)
+
+    const pixels = new Uint8Array(buffer, FRAME_HEADER_BYTES)
+    const t = index / 30 + stream * 1.7
+    const cx = FRAME_SIDE / 2 + 50 * Math.sin(t)
+    const cy = FRAME_SIDE / 2 + 30 * Math.cos(t * 0.8)
+
+    for (let y = 0; y < FRAME_SIDE; y++) {
+        for (let x = 0; x < FRAME_SIDE; x++) {
+            const distance = ((x - cx) / 38) ** 2 + ((y - cy) / 50) ** 2
+            const face = distance < 1 ? 60 + 120 * (1 - distance) : 0
+
+            pixels[y * FRAME_SIDE + x] = Math.min(255, 30 + ((x + y) / (2 * FRAME_SIDE)) * 50 + face)
+        }
+    }
+
+    return buffer
+}

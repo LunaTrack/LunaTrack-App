@@ -1,0 +1,143 @@
+import { describe, expect, it } from 'vitest'
+import type { DeviceView, SessionState, SessionView } from '../api/types'
+import { deviceStatus, sessionSummary } from './status'
+
+const device = (patch: Partial<DeviceView> = {}): DeviceView => ({
+    deviceId: 'a1',
+    name: 'LunaTrack C5',
+    addr: null,
+    discovered: false,
+    active: false,
+    paired: true,
+    connected: false,
+    needsPairing: false,
+    autoConnect: false,
+    lastSeenUnixMs: null,
+    ...patch
+})
+
+const session = (state: SessionState, deviceId: string | null = 'a1'): SessionView => ({
+    state,
+    deviceId,
+    deviceName: 'LunaTrack C5'
+})
+
+const running: SessionState = { kind: 'connected', capture: 'running', epoch: 7 }
+const stopped: SessionState = { kind: 'connected', capture: 'stopped', epoch: null }
+
+describe('deviceStatus', () => {
+    // Property: the most specific state wins, so a running capture is never shown as plain "connected".
+    it('reports Running when this client is connected and capture runs', () => {
+        expect(deviceStatus(device({ connected: true }), session(running))).toEqual({ tone: 'ok', kind: 'running' })
+    })
+
+    // Property: a connected device with capture stopped is Connected.
+    it('reports Connected when connected with capture stopped', () => {
+        expect(deviceStatus(device({ connected: true }), session(stopped))).toEqual({ tone: 'ok', kind: 'connected' })
+    })
+
+    // Property: Recovering is reachable even though the backend keeps `connected` true while recovering.
+    it('reports Reconnecting for a recovering session although the device still counts as connected', () => {
+        const status = deviceStatus(device({ connected: true }), session({ kind: 'recovering', reason: 'timeout' }))
+
+        expect(status).toEqual({ tone: 'warn', kind: 'reconnecting' })
+    })
+
+    // Property: the session state only applies to the device it belongs to.
+    it('does not borrow the running state of a session that belongs to another device', () => {
+        const status = deviceStatus(device({ connected: true }), session(running, 'b2'))
+
+        expect(status.kind).toBe('connected')
+    })
+
+    // Property: an unpaired device in reach asks for pairing in the moon (attention) tone.
+    it('reports Needs pairing for an unpaired device', () => {
+        expect(deviceStatus(device({ needsPairing: true, discovered: true, paired: false }), null)).toEqual({
+            tone: 'moon',
+            kind: 'needsPairing'
+        })
+    })
+
+    // Property: a device serving another PC is flagged, not offered as free.
+    it('reports In use by another PC for an active device this client is not connected to', () => {
+        expect(deviceStatus(device({ active: true, discovered: true }), null)).toEqual({ tone: 'warn', kind: 'inUseElsewhere' })
+    })
+
+    // Property: a discovered idle device is neutral and available.
+    it('reports Available for a discovered idle device', () => {
+        expect(deviceStatus(device({ discovered: true }), null)).toEqual({ tone: 'neutral', kind: 'available' })
+    })
+
+    // Property: a device that nothing mentions is offline.
+    it('reports Offline when nothing else applies', () => {
+        expect(deviceStatus(device(), null)).toEqual({ tone: 'bad', kind: 'offline' })
+    })
+
+    // Property: the priority order puts pairing before another PC's claim.
+    it('prefers Needs pairing over In use by another PC', () => {
+        expect(deviceStatus(device({ needsPairing: true, active: true }), null).kind).toBe('needsPairing')
+    })
+})
+
+describe('sessionSummary', () => {
+    // Property: with no session the pill has nothing to name.
+    it('has no device and no fps without a session', () => {
+        expect(sessionSummary(null, [], [])).toEqual({ tone: 'neutral', name: null, stateKind: 'idle', fps: null })
+    })
+
+    // Property: fps is the rounded mean of the three camera rates.
+    it('rounds the mean frame rate of the cameras while running', () => {
+        const summary = sessionSummary(session(running), [device({ connected: true })], [30, 29, 30])
+
+        expect(summary).toEqual({ tone: 'ok', name: 'LunaTrack C5', stateKind: 'running', fps: 30 })
+    })
+
+    // Property: a frame rate is only meaningful while capture runs.
+    it('has no fps unless capture runs', () => {
+        const summary = sessionSummary(session(stopped), [device({ connected: true })], [30, 30, 30])
+
+        expect(summary).toMatchObject({ stateKind: 'connected', fps: null })
+    })
+
+    // Property: recovering is a warning, not an error.
+    it('maps recovering to a warning', () => {
+        const summary = sessionSummary(session({ kind: 'recovering', reason: 'x' }), [device()], [0, 0, 0])
+
+        expect(summary).toMatchObject({ tone: 'warn', stateKind: 'reconnecting' })
+    })
+
+    // Property: transitional states keep their own kinds.
+    it('maps connecting and pairing to their own kinds', () => {
+        expect(sessionSummary(session({ kind: 'connecting' }), [], []).stateKind).toBe('connecting')
+        expect(sessionSummary(session({ kind: 'pairing' }), [], [])).toMatchObject({ tone: 'moon', stateKind: 'pairing' })
+    })
+
+    // Property: a discovered session reads as Available.
+    it('maps a discovered session to Available', () => {
+        expect(sessionSummary(session({ kind: 'discovered' }), [], []).stateKind).toBe('available')
+    })
+
+    // Property: a takeover by another PC is told apart from a plain loss of the device.
+    it('says in use elsewhere when an idle or offline session meets a device another PC took', () => {
+        const taken = [device({ active: true, connected: false })]
+
+        expect(sessionSummary(session({ kind: 'idle' }), taken, []).stateKind).toBe('inUseElsewhere')
+        expect(sessionSummary(session({ kind: 'offline' }), taken, [])).toMatchObject({
+            tone: 'warn',
+            stateKind: 'inUseElsewhere'
+        })
+    })
+
+    // Property: without a takeover, idle stays neutral and offline stays an error.
+    it('keeps idle neutral and offline bad when the device is free', () => {
+        expect(sessionSummary(session({ kind: 'idle' }), [device()], [])).toMatchObject({ tone: 'neutral', stateKind: 'idle' })
+        expect(sessionSummary(session({ kind: 'offline' }), [device()], [])).toMatchObject({ tone: 'bad', stateKind: 'offline' })
+    })
+
+    // Property: the device list supplies the name when the session has none.
+    it('falls back to the device list for the name', () => {
+        const view: SessionView = { state: { kind: 'idle' }, deviceId: 'a1', deviceName: null }
+
+        expect(sessionSummary(view, [device({ name: 'Desk C5' })], []).name).toBe('Desk C5')
+    })
+})

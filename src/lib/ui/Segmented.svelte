@@ -1,0 +1,49 @@
+<script lang="ts">
+    import { ToggleGroup } from 'bits-ui'
+
+    interface Props {
+        value: string
+        options: { value: string; label: string }[]
+        'aria-label'?: string
+    }
+
+    let { value = $bindable(), options, 'aria-label': label }: Props = $props()
+</script>
+
+<!-- A single-choice group cannot be cleared: pressing the selected segment keeps it -->
+<ToggleGroup.Root type="single" bind:value={() => value, v => v && (value = v)} aria-label={label} class="lt-segmented">
+    {#each options as option (option.value)}
+        <ToggleGroup.Item value={option.value} class="lt-segment">{option.label}</ToggleGroup.Item>
+    {/each}
+</ToggleGroup.Root>
+
+<style>
+    :global(.lt-segmented) {
+        display: inline-flex;
+        gap: var(--s-1);
+        padding: var(--s-1);
+        border-radius: var(--r-pill);
+        background: var(--void);
+    }
+
+    :global(.lt-segment) {
+        padding: var(--s-1) var(--s-4);
+        border: 0;
+        border-radius: var(--r-pill);
+        background: transparent;
+        color: var(--ink-dim);
+        font-size: var(--fs-sm);
+        transition:
+            background-color 120ms var(--ease),
+            color 120ms var(--ease);
+
+        &:hover {
+            color: var(--ink);
+        }
+
+        &[data-state='on'] {
+            background: var(--moon-soft);
+            color: var(--moon);
+        }
+    }
+</style>

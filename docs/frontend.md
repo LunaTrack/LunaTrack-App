@@ -229,6 +229,9 @@ The UI calls Tauri commands, so it must run inside the Tauri window. A plain bro
 - **Real backend:** `pnpm tauri dev`. The Dev Sim panel is hidden, because `embeddedSim` is false in this build.
 - **With the embedded simulator:** `pnpm tauri:dev:sim`, which runs `tauri dev --features embedded-sim`. The panel appears, and the three `sim` commands are registered.
 
+- **Browser mock (dev only):** run `pnpm dev` and open http://localhost:1420/ in a browser. Outside Tauri the layout installs a fake backend from `src/lib/mock/` (three devices, live synthetic frames and stats; it is not part of production builds).
+- **Mock scenarios:** add `?mock=empty` (no devices), `?mock=fail` (the client did not start) or `?mock=slow` (every command delayed, to see the splash screen).
+
 A typical simulator session, from [`app-backend.md` section 10.6](app-backend.md#106-embedded-simulator-embedded-sim-feature):
 
 1. In the Dev Sim panel, press **Start sim**. Copy the key that appears.
