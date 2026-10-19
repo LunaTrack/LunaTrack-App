@@ -1,0 +1,261 @@
+<script lang="ts">
+    import Info from '@lucide/svelte/icons/info'
+    import { connect, disconnect, forget, setAutoConnect } from '$lib/api/commands'
+    import type { DeviceView } from '$lib/api/types'
+    import { m } from '$lib/paraglide/messages'
+    import { getLocale } from '$lib/paraglide/runtime'
+    import { Action } from '$lib/state/action.svelte'
+    import { client } from '$lib/state/client.svelte'
+    import { statusLabel, type DeviceStatus } from '$lib/state/status'
+    import { Badge, Button, Panel, Switch } from '$lib/ui'
+    import { formatRelative } from './devices'
+    import ForgetDialog from './ForgetDialog.svelte'
+    import PairDialog from './PairDialog.svelte'
+
+    interface Props {
+        device: DeviceView
+        status: DeviceStatus
+        /** Current time in Unix milliseconds, so "last seen" stays fresh. */
+        now: number
+    }
+
+    let { device, status, now }: Props = $props()
+
+    const action = new Action()
+
+    let pairOpen = $state(false)
+    let forgetOpen = $state(false)
+
+    // Bumped when saving the switch failed, to rebuild it from the real value.
+    let switchReset = $state(0)
+
+    // An active device that this client is not connected to is serving another PC.
+    const heldElsewhere = $derived(device.active && !device.connected)
+
+    const epoch = $derived.by(() => {
+        const session = client.session
+        if (session?.deviceId !== device.deviceId || session.state.kind !== 'connected') return null
+
+        return session.state.epoch
+    })
+
+    const ping = $derived(device.connected ? (client.stats?.control.pingRttMs ?? null) : null)
+
+    async function toggleAutoConnect(enabled: boolean) {
+        const done = await action.run(async () => {
+            await setAutoConnect(device.deviceId, enabled)
+
+            return true
+        })
+
+        if (!done) switchReset += 1
+    }
+</script>
+
+<Panel>
+    <div class="stack">
+        <header>
+            <h2>{device.name}</h2>
+            <Badge tone={status.tone}>{statusLabel(status.kind)}</Badge>
+        </header>
+
+        {#if heldElsewhere}
+            <p class="notice"><Info size="1.1em" aria-hidden="true" />{m.devices_notice_other_pc()}</p>
+        {:else if status.kind === 'reconnecting'}
+            <p class="notice"><Info size="1.1em" aria-hidden="true" />{m.devices_notice_reconnecting()}</p>
+        {:else if status.kind === 'offline'}
+            <p class="notice"><Info size="1.1em" aria-hidden="true" />{m.devices_notice_offline()}</p>
+        {/if}
+
+        <div class="actions">
+            {#if device.connected}
+                <Button busy={action.pending} onclick={() => action.run(disconnect)}>{m.devices_disconnect()}</Button>
+            {:else if device.needsPairing}
+                <Button variant="primary" onclick={() => (pairOpen = true)}>{m.devices_pair()}</Button>
+            {:else if device.paired}
+                <Button
+                    variant="primary"
+                    busy={action.pending}
+                    disabled={!device.discovered}
+                    onclick={() => action.run(() => connect(device.deviceId))}
+                >
+                    {m.devices_connect()}
+                </Button>
+            {/if}
+        </div>
+
+        {#if action.error}
+            <p class="error" role="alert">{action.error}</p>
+        {/if}
+
+        <dl>
+            <dt>{m.devices_detail_status()}</dt>
+            <dd>{statusLabel(status.kind)}</dd>
+
+            <dt>{m.devices_detail_address()}</dt>
+            <dd class="num">{device.addr ?? m.devices_detail_none()}</dd>
+
+            <dt>{m.devices_detail_id()}</dt>
+            <dd class="num id">{device.deviceId}</dd>
+
+            {#if epoch !== null}
+                <dt>{m.devices_detail_epoch()}</dt>
+                <dd class="num">{epoch}</dd>
+            {/if}
+
+            {#if ping !== null}
+                <dt>{m.devices_detail_ping()}</dt>
+                <dd class="num">{m.devices_detail_ping_value({ ms: ping.toFixed(1) })}</dd>
+            {/if}
+
+            <dt>{m.devices_detail_last_seen()}</dt>
+            <dd>
+                {device.lastSeenUnixMs === null
+                    ? m.devices_detail_never()
+                    : formatRelative(device.lastSeenUnixMs, now, getLocale())}
+            </dd>
+        </dl>
+
+        {#if device.paired}
+            <div class="auto">
+                <div>
+                    <p id="auto-connect-label">{m.devices_auto_connect()}</p>
+                    <p class="hint">{m.devices_auto_connect_hint()}</p>
+                </div>
+
+                {#key switchReset}
+                    <Switch
+                        checked={device.autoConnect}
+                        disabled={action.pending}
+                        aria-labelledby="auto-connect-label"
+                        onCheckedChange={toggleAutoConnect}
+                    />
+                {/key}
+            </div>
+
+            <!-- The rule sets the destructive actions apart from the everyday ones above -->
+            <section class="pairing">
+                <h3>{m.devices_pairing()}</h3>
+
+                <div class="actions">
+                    {#if !device.needsPairing}
+                        <Button variant="quiet" disabled={!device.discovered} onclick={() => (pairOpen = true)}>
+                            {m.devices_repair()}
+                        </Button>
+                    {/if}
+
+                    <Button variant="danger" disabled={action.pending} onclick={() => (forgetOpen = true)}>
+                        {m.devices_forget()}
+                    </Button>
+                </div>
+            </section>
+        {/if}
+    </div>
+</Panel>
+
+<PairDialog bind:open={pairOpen} deviceId={device.deviceId} deviceName={device.name} />
+
+<ForgetDialog bind:open={forgetOpen} deviceName={device.name} onconfirm={() => action.run(() => forget(device.deviceId))} />
+
+<style>
+    .stack {
+        display: grid;
+        align-content: start;
+        gap: var(--s-5);
+    }
+
+    header {
+        display: grid;
+        justify-items: start;
+        gap: var(--s-2);
+    }
+
+    h2 {
+        font-size: var(--fs-xl);
+        overflow-wrap: anywhere;
+    }
+
+    .notice {
+        display: flex;
+        align-items: flex-start;
+        gap: var(--s-3);
+        padding: var(--s-3) var(--s-4);
+        border-radius: var(--r-control);
+        background: var(--moon-soft);
+        font-size: var(--fs-sm);
+
+        & :global(svg) {
+            flex: none;
+            margin-top: 0.15em;
+            color: var(--moon);
+        }
+    }
+
+    .actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--s-2);
+
+        &:empty {
+            display: none;
+        }
+    }
+
+    .error {
+        color: var(--bad);
+        font-size: var(--fs-sm);
+    }
+
+    dl {
+        display: grid;
+        grid-template-columns: max-content minmax(0, 1fr);
+        gap: var(--s-2) var(--s-4);
+        margin: 0;
+        font-size: var(--fs-sm);
+    }
+
+    dt {
+        color: var(--ink-dim);
+    }
+
+    dd {
+        margin: 0;
+        overflow-wrap: anywhere;
+    }
+
+    .id {
+        user-select: text;
+    }
+
+    .auto {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: var(--s-4);
+    }
+
+    .hint {
+        color: var(--ink-faint);
+        font-size: var(--fs-xs);
+    }
+
+    .pairing {
+        display: grid;
+        gap: var(--s-2);
+        padding-top: var(--s-4);
+        border-top: 1px solid var(--twilight);
+
+        /* The quiet buttons line their text up with the heading instead of their own padding */
+        & .actions {
+            margin-left: calc(-1 * var(--s-4));
+        }
+
+        & h3 {
+            color: var(--ink-dim);
+            font-family: var(--font-body);
+            font-size: var(--fs-sm);
+            font-weight: 500;
+            letter-spacing: 0;
+        }
+    }
+</style>

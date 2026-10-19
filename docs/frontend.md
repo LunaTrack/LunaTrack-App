@@ -1,10 +1,10 @@
-# Svelte frontend: code review notes (M6)
+# Svelte frontend: code review notes (M6, updated for M8)
 
 A reviewer's guide to the Svelte 5 frontend in [`src/`](../src): the API layer, the state stores, the components and the one route. It is checked against the source and the unit tests. The Tauri side it calls is described in [`app-backend.md`](app-backend.md), whose section 10 is the IPC contract this frontend implements. Sections 10.3 and 10.4 there are the reference for events and frames.
 
 ## 1. Overview and scope
 
-The M6 milestone delivers a functional frontend and nothing more.
+The M6 milestone delivered a functional frontend and nothing more. The bullets below describe M6; M8 replaced the unstyled panels with the styled pages in section 6.
 
 - **Functional, unstyled.** The UI is plain HTML with the default browser styling, plus three small inline `<style>` blocks (page layout, the camera canvas and the log scroller). Visual design is deferred to a later milestone.
 - **Covers the whole control surface.** Build and startup status, network addresses, devices (probe, pair, connect, disconnect, forget, auto-connect), session and capture control, the embedded simulator, three camera views, statistics and a log.
@@ -16,7 +16,7 @@ The app is a SvelteKit SPA with `ssr = false` and `adapter-static` (see [`src/ro
 
 | Path | Role |
 | --- | --- |
-| [`src/routes/+page.svelte`](../src/routes/+page.svelte) | The only page. Owns startup and the event and frame wiring, and composes the panels. |
+| [`src/routes/`](../src/routes) | One folder per page: `devices`, `tracking`, `calibration` (placeholder) and `settings/[section]`. `+layout.svelte` owns startup (`state/startup.svelte.ts`) and the shell. |
 | [`src/routes/+layout.ts`](../src/routes/+layout.ts) | `ssr = false`: SPA mode, no server rendering. |
 | [`src/app.html`](../src/app.html) | The SvelteKit HTML shell. |
 | [`src/lib/api/types.ts`](../src/lib/api/types.ts) | TypeScript mirrors of the Rust serde types, plus `NO_FAULTS`. |
@@ -31,7 +31,10 @@ The app is a SvelteKit SPA with `ssr = false` and `adapter-static` (see [`src/ro
 | [`src/lib/state/rate.ts`](../src/lib/state/rate.ts) | `RateMeter`: events per second over successive windows. |
 | [`src/lib/state/action.svelte.ts`](../src/lib/state/action.svelte.ts) | `Action`: pending and error state for one user action. |
 | [`src/lib/render.ts`](../src/lib/render.ts) | `grayToRgba`: expands grayscale pixels into a reused RGBA buffer. |
-| [`src/lib/components/`](../src/lib/components) | Panels and the camera view (section 6). |
+| [`src/lib/components/`](../src/lib/components) | Components by area: `shell/`, `devices/`, `tracking/`, `settings/` (section 6). |
+| [`src/lib/ui/`](../src/lib/ui) | Shared primitives: Badge, Button, Collapsible, Dialog, Field, Panel, Segmented, Slider, Switch, TextInput. |
+| [`src/lib/state/sim.svelte.ts`](../src/lib/state/sim.svelte.ts) | `sim`: the embedded simulator's key, address and faults, kept across pages. |
+| [`src/lib/debounce.ts`](../src/lib/debounce.ts) | `debounce` with `flush` and `cancel`, for sliders that save or send while dragged. |
 
 The `.test.ts` files sit beside the code they test (section 8). The `*.svelte.ts` files are the reactive stores (Svelte 5 runes); the other `.ts` files are plain TypeScript with no Svelte dependency.
 
@@ -101,7 +104,7 @@ Two properties of the Rust side shape this code:
 
 ### 4.2 `captureAvailability`
 
-`captureAvailability(state)` decides which capture buttons are enabled. It is the only place that encodes this rule, and both the tests and [`SessionPanel.svelte`](../src/lib/components/SessionPanel.svelte) use it.
+`captureAvailability(state)` decides which capture buttons are enabled. It is the only place that encodes this rule, and both the tests and the capture controls (`CapturePanel.svelte`, `DeviceStatusGroup.svelte`) use it.
 
 | Session state | Start | Stop | Restart | Get status |
 | --- | --- | --- | --- | --- |
@@ -158,6 +161,8 @@ Every component creates its own `Action`, so one panel's busy state does not blo
 
 ## 5. Startup sequence
 
+> **Superseded since M6.** The sequence now lives in [`startup.svelte.ts`](../src/lib/state/startup.svelte.ts), is started by `+layout.svelte`, and shows a splash screen. The steps and their order below still hold; the Refresh button no longer exists, and `app.startupError` ends the start before any page renders.
+
 [`+page.svelte`](../src/routes/+page.svelte) runs the following in `onMount`. The order matters, and each step has a reason.
 
 1. **Start the rate timer.** `startRateTimer()` runs first, so the fps figures are ready for the first frames.
@@ -171,15 +176,11 @@ The cleanup function sets `disposed`, calls the listener's unlisten function, an
 
 ## 6. Components
 
-Each component reads the stores directly. The page passes only `stream` to the camera views.
+Components read the stores directly. The M6 panels (`StartupBanner`, `DevicesPanel`, `SessionPanel`, `StatsPanel`, `LogPanel`, `DevSimPanel`) are gone; their behaviour moved into the pages below.
 
-- **`StartupBanner.svelte`** shows an alert with the startup error, and says that device commands stay unavailable until the app restarts. It renders nothing when there is no error.
-- **`DevicesPanel.svelte`** lists all known devices in a table and holds the Probe button. Pair is enabled for a discovered device and opens an inline password-type form for the key. Connect needs a paired, disconnected device, Disconnect a connected one, and Forget a paired one (after a `confirm()`). The auto-connect checkbox is enabled only for paired devices. The key is cleared as soon as the pair attempt starts (section 9).
-- **`SessionPanel.svelte`** shows the session state as text (`connected (capture running, epoch 3)`, `recovering (reason)`, or the bare kind), the device name and id, and the Start, Stop, Restart and Get status buttons. The buttons follow `captureAvailability` (section 4.2). The panel also shows the network addresses from `app.networkInfo`, and the raw status as hex.
-- **`DevSimPanel.svelte`** renders only when `buildInfo.embeddedSim` is true. It starts and stops the embedded simulator (an empty key means a generated one), and shows the returned key with a Copy button and the control address. Its form sends all six rate fields and the silent flag through `setSimFaults`. The simulator's key is not paired automatically: the user copies it into the Pair form of the devices table.
-- **`CameraView.svelte`** shows one camera (section 7). It has a canvas labelled `Camera N`, and a caption with the epoch, frame index and UI fps.
-- **`StatsPanel.svelte`** shows the per-stream table (records per second, losses, duplicates, stale, decoded and discarded counts, window counts, `decodeFps`, forwarded and superseded) and the control figures (ping RTT, restarts, last restart reason, bad and foreign datagrams). It shows a placeholder until the first `stats` event or refresh.
-- **`LogPanel.svelte`** shows the log with time, level and message, a count, and a Clear button. It scrolls to the newest line only when the user is already near the bottom (within 24 px), so reading older lines is not interrupted.
+- **Devices** (`routes/devices`, `components/devices/`). `DeviceCard` per device (status badge, address, short id, relative last seen) and `DeviceDetails` for the selected one. The selection is page state, resolved by `resolveSelection` in `devices.ts`: the user's pick while it exists, else the connected device, else the first. Connect, Disconnect, auto-connect and Forget run through `Action`, with errors inline. A device that needs pairing offers **Pair...** as its primary action and no Connect; a paired one offers **Re-pair...**. `PairDialog` asks for the key in a password field with a reveal toggle and shows the backend's error under the field. The key is cleared as soon as the attempt starts (section 9). An `active` device this client is not connected to is held by another PC, and the panel says so. The search button calls `probe`.
+- **Tracking** (`routes/tracking`, `components/tracking/`). `CameraCard` per stream (title, `CameraView`, four figures from `client.stats.streams`) and `CapturePanel` (status, epoch, Start, Stop and Restart from `captureAvailability`). The capture panel wraps below the cameras under 1180 px of page width (container query). `CameraView` keeps the rAF and `ImageData` path of section 7 and shows a placeholder when no frame has arrived for a second. Frame rate and Pause are disabled placeholders until the device supports them.
+- **Settings** (`routes/settings/[section]`, `components/settings/`). `sections.ts` lists the slugs; the route's `+page.ts` redirects an unknown one to Appearance. Appearance applies the text size at once through `settings.preview` and saves it debounced. Connection shows the bound addresses and a search button. Filtering is a note. Developer holds the simulator, faults (presets in `faults.ts`, plus fine-tune sliders, sent debounced), the statistics table, the raw device status and the 500-line log. The simulator and fault controls only render when `buildInfo.embeddedSim` is set.
 
 ## 7. Rendering path
 
@@ -197,7 +198,7 @@ The `ImageData` is created once per canvas mount, in the `$effect`, and reused f
 
 ### 8.1 Unit tests
 
-The five test files cover the pure modules. Vitest picks them up from `src/**/*.test.ts` (`include` in [`vite.config.js`](../vite.config.js)). None of them needs a Tauri runtime: the frames test mocks `@tauri-apps/api/core`.
+Thirteen test files cover the pure modules. Vitest picks them up from `src/**/*.test.ts` (`include` in [`vite.config.js`](../vite.config.js)). None of them needs a Tauri runtime: the frames test mocks `@tauri-apps/api/core`.
 
 | File | Properties checked |
 | --- | --- |
@@ -207,7 +208,19 @@ The five test files cover the pure modules. Vitest picks them up from `src/**/*.
 | [`src/lib/state/rate.test.ts`](../src/lib/state/rate.test.ts) | The rate is events per second over the closed window; sampling starts a fresh window; a zero-length window gives 0. |
 | [`src/lib/state/reducer.test.ts`](../src/lib/state/reducer.test.ts) | Each event type changes only its own field; the log is bounded at 500 with the newest line last; JSON-shaped events parse into the typed values; `captureAvailability` disables everything when not connected and offers Start, Stop and Restart as in section 4.2. |
 
-The suite has 26 test cases, counted from the source (four of them are the parameterized frame-size cases). That count was not re-run for this document.
+The M8 additions, all pure:
+
+| File | Properties checked |
+| --- | --- |
+| `src/lib/i18n.test.ts` | Every Korean message key also exists in English. |
+| `src/lib/state/settings.test.ts` | The font scale is clamped to 0.85–1.3 and unknown locales fall back to English. |
+| `src/lib/state/status.test.ts` | Device badges and the header status pill follow the session state, including a device that another PC holds. |
+| `src/lib/components/shell/nav.test.ts` | A dock tab matches its own path and anything below it, but not a sibling that only shares the prefix. |
+| `src/lib/components/devices/devices.test.ts` | The selected card survives list changes or falls back to the connected device, then the first; short ids keep 8 characters; last-seen times read as words, and a future timestamp reads as now. |
+| `src/lib/components/settings/{sections,faults}.test.ts` | Only listed section slugs are accepted and the default is one of them; every fault preset is complete and within 0..1. |
+| `src/lib/debounce.test.ts` | A burst runs once with the latest arguments; flush runs a pending call once; cancel drops it. |
+
+`pnpm test` runs 82 test cases (M8, `feature/ui-shell`).
 
 ### 8.2 Commands
 
@@ -226,18 +239,18 @@ Formatting follows [`.prettierrc`](../.prettierrc): four-space indent, no semico
 
 The UI calls Tauri commands, so it must run inside the Tauri window. A plain browser tab has no backend.
 
-- **Real backend:** `pnpm tauri dev`. The Dev Sim panel is hidden, because `embeddedSim` is false in this build.
-- **With the embedded simulator:** `pnpm tauri:dev:sim`, which runs `tauri dev --features embedded-sim`. The panel appears, and the three `sim` commands are registered.
+- **Real backend:** `pnpm tauri dev`. The simulator controls in Settings > Developer are hidden, because `embeddedSim` is false in this build.
+- **With the embedded simulator:** `pnpm tauri:dev:sim`, which runs `tauri dev --features embedded-sim`. The controls appear, and the three `sim` commands are registered.
 
 - **Browser mock (dev only):** run `pnpm dev` and open http://localhost:1420/ in a browser. Outside Tauri the layout installs a fake backend from `src/lib/mock/` (three devices, live synthetic frames and stats; it is not part of production builds).
 - **Mock scenarios:** add `?mock=empty` (no devices), `?mock=fail` (the client did not start) or `?mock=slow` (every command delayed, to see the splash screen).
 
 A typical simulator session, from [`app-backend.md` section 10.6](app-backend.md#106-embedded-simulator-embedded-sim-feature):
 
-1. In the Dev Sim panel, press **Start sim**. Copy the key that appears.
-2. In the Devices panel, press **Probe**, then **Pair** on the `facial-sim` row, and paste the key. Pair needs the device to be discovered first.
-3. Press **Connect** on the device, then **Start** in the Session panel.
-4. Optionally, use the Dev Sim fault form, then **Apply**, to inject faults while capture runs.
+1. In Settings > Developer, press **Start simulator**. Copy the key that appears.
+2. On Devices, press **Search again**, select `facial-sim`, press **Pair...** and paste the key. Pair needs the device to be discovered first.
+3. Press **Connect**, then **Start** on Tracking.
+4. Optionally, pick a fault preset or fine-tune the sliders in Settings > Developer while capture runs.
 
 ## 9. Known limitations and follow-ups
 
@@ -245,9 +258,9 @@ A typical simulator session, from [`app-backend.md` section 10.6](app-backend.md
 - **Frame subscription teardown is best effort.** The page's cleanup calls `unsubscribeFrames()` (when it had subscribed) and ignores a failure, since the Rust side also forgets the channel of a vanished webview.
 - **The key is cleared before the pair attempt.** `submitPair` empties the key field first, whatever the outcome, so the user must retype it after a failure. This avoids keeping the secret in state longer than needed, but it costs a retype.
 - **The key is held in component state while typed.** It lives in a plain `$state` string until the attempt starts. It is not stored or logged by the frontend.
-- **Simulator key is not paired automatically.** `DevSimPanel` shows the key, and the user pairs by hand. This is deliberate for now, since it keeps the panels independent.
+- **Simulator key is not paired automatically.** `SimulatorGroup` shows the key, and the user pairs by hand. This is deliberate for now, since it keeps the panels independent.
 - **Fps is a UI-side count.** It counts frames that reached the page, and replaced frames count as received even if they were never drawn. It does not match the backend's `decodeFps`. The stats panel is the place for backend figures.
 - **Fault inputs are not range-checked in code.** Limits come only from the HTML `min` and `max` attributes. `SimFaults` types every field as required, but the Rust side reads them as optional.
-- **Log rows are keyed by index.** `LogPanel` uses `(i)` as the key, so each append re-renders the visible rows. The log is capped at 500, so this is acceptable for now. Keying by a sequence number would avoid it.
+- **Log rows are keyed by index.** `LogGroup` uses `(i)` as the key, so each append re-renders the visible rows. The log is capped at 500, so this is acceptable for now. Keying by a sequence number would avoid it.
 - **Camera loops run continuously.** Each `CameraView` runs a `requestAnimationFrame` loop while mounted, even when no frames arrive. The per-tick cost is one check, but the loop is never paused.
-- **No styling, no GUI test.** Visual design is deferred, and the components have not been driven in the Tauri window. The first end-to-end check should be the simulator session in section 8.3.
+- **Styled since M8, but no automated GUI test.** The pages were checked in the browser mock only, not in the Tauri window. The first end-to-end check should be the simulator session in section 8.3.

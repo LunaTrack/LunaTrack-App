@@ -24,6 +24,16 @@ class SettingsStore {
     }
 
     /**
+     * Apply some settings to the document without saving them, for live feedback while a control is dragged.
+     *
+     * @param patch Fields to change.
+     */
+    preview(patch: Partial<UiSettings>): void {
+        this.value = { ...this.value, ...patch }
+        this.apply()
+    }
+
+    /**
      * Change some settings, apply them at once and persist them.
      *
      * @param patch Fields to change.

@@ -3,5 +3,8 @@
 export default {
     outdir: './src/lib/paraglide',
     strategy: ['custom-uiSettings', 'baseLocale'],
+    // The Vite plugin defaults to locale-modules in dev while the CLI (pnpm check) writes message-modules;
+    // both share the outdir, so mixing them left the dev server importing files the CLI had removed.
+    outputStructure: 'message-modules',
     emitTsDeclarations: true
 }
