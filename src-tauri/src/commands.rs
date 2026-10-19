@@ -10,6 +10,7 @@ use serde::Serialize;
 use tauri::State;
 use tauri::ipc::{Channel, InvokeResponseBody};
 
+use crate::settings::UiSettings;
 use crate::state::AppState;
 
 /// A command failure. It serializes to its message so `invoke` rejects with a
@@ -86,6 +87,22 @@ pub async fn get_build_info(state: State<'_, AppState>) -> CommandResult<BuildIn
         version: env!("CARGO_PKG_VERSION"),
         startup_error: state.startup_error().map(str::to_owned),
     })
+}
+
+/// The display preferences; works even when the client is down.
+#[tauri::command]
+pub async fn get_ui_settings(state: State<'_, AppState>) -> CommandResult<UiSettings> {
+    Ok(state.ui_settings())
+}
+
+/// Stores the display preferences and returns them as normalized (clamped
+/// scale, supported locale).
+#[tauri::command]
+pub async fn set_ui_settings(
+    state: State<'_, AppState>,
+    settings: UiSettings,
+) -> CommandResult<UiSettings> {
+    Ok(state.set_ui_settings(settings)?)
 }
 
 /// Discovered and paired devices.

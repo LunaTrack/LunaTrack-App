@@ -1,0 +1,217 @@
+/*
+ * LunaTrack design tokens and base styles. See docs/design.md.
+ * Dark only for now; every colour is a token so a light theme can redefine them.
+ */
+
+@font-face {
+    font-family: 'Gmarket Sans';
+    src: url('/fonts/GmarketSansTTFLight.ttf') format('truetype');
+    font-weight: 300;
+    font-display: block;
+}
+
+@font-face {
+    font-family: 'Gmarket Sans';
+    src: url('/fonts/GmarketSansTTFMedium.ttf') format('truetype');
+    font-weight: 500;
+    font-display: block;
+}
+
+@font-face {
+    font-family: 'Gmarket Sans';
+    src: url('/fonts/GmarketSansTTFBold.ttf') format('truetype');
+    font-weight: 700;
+    font-display: block;
+}
+
+@font-face {
+    font-family: 'Pretendard';
+    src: url('/fonts/PretendardVariable.woff2') format('woff2-variations');
+    font-weight: 45 920;
+    font-display: block;
+}
+
+:root {
+    color-scheme: dark;
+
+    /* Surfaces: tone steps of the night sky around the logo's moon */
+    --night: #1c1a2a;
+    --dusk: #262436;
+    --twilight: #322f45;
+    --twilight-hi: #3d3953;
+    --void: #12111b;
+
+    /* The two logo accents, each with one job:
+       moon = where you are (selection, focus), star = act / your range */
+    --moon: #cdc2da;
+    --moon-soft: rgb(205 194 218 / 0.15);
+    --star: #ecd9a6;
+    --star-ink: #2a2234;
+
+    /* Text */
+    --ink: #ece9f1;
+    --ink-dim: #a29eb3;
+    --ink-faint: #6f6b84;
+
+    /* Live values: calibrated is white, raw (filtered only) is grey */
+    --calib: #ffffff;
+    --raw: #7c7990;
+
+    /* Status; info marks a device that is there and ready */
+    --ok: #96cfb5;
+    --warn: #e6b88d;
+    --bad: #df95a3;
+    --info: #98b6dc;
+
+    /* Type: Gmarket Sans for titles, Pretendard for everything else */
+    --font-display: 'Gmarket Sans', 'Pretendard', sans-serif;
+    --font-body: 'Pretendard', system-ui, sans-serif;
+    --font-code: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+
+    /* 1.25 scale on the root size, which Settings > Appearance scales */
+    --font-scale: 1;
+    --fs-xs: 0.8rem;
+    --fs-sm: 0.9rem;
+    --fs-md: 1rem;
+    --fs-lg: 1.25rem;
+    --fs-xl: 1.5625rem;
+    --fs-2xl: 1.953rem;
+    --fs-3xl: 2.441rem;
+
+    /* Shape: radius encodes hierarchy */
+    --r-panel: 14px;
+    --r-control: 8px;
+    --r-pill: 999px;
+
+    /* Spacing on a 4 px grid */
+    --s-1: 4px;
+    --s-2: 8px;
+    --s-3: 12px;
+    --s-4: 16px;
+    --s-5: 20px;
+    --s-6: 24px;
+    --s-8: 32px;
+
+    /* The one level of depth, for floating elements only (dock, dialogs) */
+    --lift: 0 10px 30px rgb(5 4 14 / 0.55), 0 1px 0 rgb(255 255 255 / 0.04) inset;
+
+    --header-h: 80px;
+    --dock-clearance: 88px;
+    /* Distance of all content from the window edge */
+    --gutter: var(--s-8);
+    --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
+}
+
+html {
+    font-size: calc(14px * var(--font-scale));
+    background: var(--night);
+}
+
+*,
+*::before,
+*::after {
+    box-sizing: border-box;
+}
+
+body {
+    margin: 0;
+    height: 100vh;
+    overflow: hidden;
+    background: var(--night);
+    color: var(--ink);
+    font-family: var(--font-body);
+    font-size: var(--fs-md);
+    line-height: 1.5;
+    font-feature-settings: 'ss06';
+    -webkit-font-smoothing: antialiased;
+    user-select: none;
+}
+
+h1,
+h2,
+h3,
+h4,
+p {
+    margin: 0;
+}
+
+h1,
+h2,
+h3 {
+    font-family: var(--font-display);
+    font-weight: 500;
+    letter-spacing: -0.02em;
+    line-height: 1.15;
+}
+
+button,
+input,
+select,
+textarea {
+    font: inherit;
+    color: inherit;
+}
+
+button {
+    cursor: pointer;
+}
+
+input,
+textarea {
+    user-select: text;
+}
+
+/* Numbers that update live must not jitter */
+.num {
+    font-variant-numeric: tabular-nums;
+}
+
+:focus-visible {
+    outline: 2px solid var(--moon);
+    outline-offset: 2px;
+}
+
+::selection {
+    background: var(--moon-soft);
+}
+
+/* Thin scrollbars in the panel tone (Chromium) */
+* {
+    scrollbar-width: thin;
+    scrollbar-color: var(--twilight-hi) transparent;
+}
+
+/* Reduced motion: the OS setting or Settings > Appearance */
+:root[data-reduce-motion] *,
+:root[data-reduce-motion] *::before,
+:root[data-reduce-motion] *::after {
+    animation-duration: 0s !important;
+    transition-duration: 0s !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+        animation-duration: 0s !important;
+        transition-duration: 0s !important;
+    }
+}
+
+/* Tab change: one short crossfade through the View Transitions API */
+::view-transition-old(root),
+::view-transition-new(root),
+::view-transition-old(page),
+::view-transition-new(page) {
+    animation-duration: 120ms;
+    animation-timing-function: var(--ease);
+}
+
+.visually-hidden {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+}

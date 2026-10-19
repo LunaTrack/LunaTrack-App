@@ -191,7 +191,7 @@ Policy: a single missing, duplicated or reordered record only drops the affected
 
 **M7: End-to-end verification**
 
-Status: automated part done on `feature/e2e`; see docs/e2e.md. Manual checklist pending.
+Status: done, merged as 477fb44; see docs/e2e.md. Silent mode and CPU % left unchecked by choice.
 
 - An integration test that runs the sim plus the backend core on loopback:
     - discovery, then a key handshake, then a session handshake after a restart (persisted)
@@ -203,6 +203,22 @@ Status: automated part done on `feature/e2e`; see docs/e2e.md. Manual checklist 
     - sustained loss leads to RESTART and a new epoch
     - ping silence shows the device Offline, then it reconnects
 - Manual run with `pnpm tauri dev` against the embedded or external sim.
+
+**M8: UI shell (LunaTrack)**
+
+Status: done on `feature/ui-shell`, checked by hand in the Tauri window against the simulator over three review rounds; see docs/design.md and docs/frontend.md.
+
+- Design system: moonlit tokens from the logo, Gmarket Sans titles, Pretendard body, rem scale driven by a font-size setting, dark only.
+- Frameless window with our own title bar, status pill and floating dock; startup splash only when startup takes over 300 ms.
+- Devices (cards, details, pair, re-pair, forget, takeover notes), Tracking (three cameras, capture panel), Settings (appearance, connection, developer with fault presets), Calibration placeholder.
+- Paraglide i18n (English; Korean deferred), UI settings persisted by the backend, dev-only mock backend for browser review.
+
+**M9: Calibration (outline, planned in detail after M8)**
+
+- Rust `calib` crate: raw, filter (inherit, smooth, predict), center, ease range or monotone cubic curve, clamp. Rust is the single source of truth; the graph editor draws curves sampled by Rust.
+- A JSON schema (groups, items, sides, axes, flags, i18n keys) drives one generic item view.
+- A simulated raw-value source pushes raw and calibrated values over a Channel for the live bars and the gaze canvases.
+- Graph editor on `d3-scale` and pointer events over SVG. The 3D/camera preview stays a placeholder.
 
 ## Verification commands
 
@@ -218,9 +234,7 @@ Status: automated part done on `feature/e2e`; see docs/e2e.md. Manual checklist 
 - Camera data encryption and authentication: deferred until a C5 throughput budget exists.
 - Unpairing on the C5 (revoking a stored session): deferred. Forget is PC-local for now.
 - The C5 firmware still has to implement control v2. That work goes in the C5 repo.
-- Frame-rate target, recording/export and UI design are all deferred.
+- Frame-rate target and recording/export are deferred.
+- UI: light theme (tokens are ready), Korean translations, the calibration preview and its popup, CONFIGURE-backed frame rate and tracking pause, and a bundle-identifier change (needs a migration of the app-data directory).
 - Graceful session end: the protocol has no message that ends a connection, so a C5 notices a PC that quit only after its 5 s idle timeout. A `BYE`-style request would be a control v2 change in the HDL spec and the C5 firmware. The same applies to a takeover: the C5 silently drops the old PC's packets (its remaining PINGs and the RESTART it sends after the data stall, about 8 per takeover in the simulator's `dropped_ctl`), and the old PC goes Offline only after 3 missed PINGs. An authenticated "superseded" notice to the old PC would end it at once.
-- UI design (M8) notes from M7 testing:
-  - Pair is enabled for every discovered device, so a paired device can be re-paired with its key (replacing the stored session). It should read as "Re-pair" and sit apart from the main actions unless `needsPairing` is set.
-  - The simulator fault fields are plain number inputs; sliders or presets would fit better.
-  - A taken-over instance briefly shows `Recovering` (data stall) before `Offline`; the UI could explain that another PC holds the device.
+- The M8 notes from M7 testing (Re-pair wording, fault presets and sliders, takeover explanation) are done in M8.

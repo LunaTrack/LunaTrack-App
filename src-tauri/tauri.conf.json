@@ -1,6 +1,6 @@
 {
     "$schema": "https://schema.tauri.app/config/2",
-    "productName": "facial_v2_pc",
+    "productName": "LunaTrack",
     "version": "0.1.0",
     "identifier": "dev.renna.facial_v2.pc",
     "build": {
@@ -12,9 +12,16 @@
     "app": {
         "windows": [
             {
-                "title": "facial_v2_pc",
-                "width": 800,
-                "height": 600
+                "label": "main",
+                "title": "LunaTrack",
+                "width": 1280,
+                "height": 760,
+                "minWidth": 1024,
+                "minHeight": 640,
+                "center": true,
+                "decorations": false,
+                "visible": false,
+                "backgroundColor": "#1c1a2a"
             }
         ],
         "security": {

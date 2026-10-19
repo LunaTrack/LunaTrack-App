@@ -1,5 +1,15 @@
 // TypeScript mirrors of the Rust serde types. Keep in sync with crates/client/src/events.rs and src-tauri/src/{commands,sim}.rs.
 
+/** Display preferences, persisted by the backend (`UiSettings` in src-tauri/src/settings.rs). */
+export interface UiSettings {
+    /** Multiplier of the base font size, 0.85 to 1.3. */
+    fontScale: number
+    /** Language tag; "en" or "ko". */
+    locale: string
+    /** Disable animations and transitions. */
+    reduceMotion: boolean
+}
+
 /** One device as seen by the client (`DeviceView`). */
 export interface DeviceView {
     /** 16 lower-case hex digits. */

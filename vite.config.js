@@ -1,12 +1,17 @@
 import { defineConfig } from 'vitest/config'
 import { sveltekit } from '@sveltejs/kit/vite'
+import { paraglideVitePlugin } from '@inlang/paraglide-js'
 // @ts-expect-error type error without @types/node package
 import process from 'node:process'
 const host = process.env.TAURI_DEV_HOST
 
 // https://vite.dev/config/
 export default defineConfig(() => ({
-    plugins: [sveltekit()],
+    plugins: [
+        sveltekit(),
+        // Compiles messages/*.json into src/lib/paraglide on every build, dev run and test run
+        paraglideVitePlugin({ project: './project.inlang' })
+    ],
 
     test: {
         include: ['src/**/*.test.ts']

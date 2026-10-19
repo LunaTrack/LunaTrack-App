@@ -1,0 +1,87 @@
+# LunaTrack design system
+
+This document covers how the UI looks and why, and the rules components follow. It describes code that exists: the tokens in `src/app.css`, the primitives in `src/lib/ui/`, and the shell in `src/lib/components/shell/`. `docs/frontend.md` covers state, data flow and the pages.
+
+## 1. Concept: "moonlit instrument"
+
+The palette comes from the logo, a lavender crescent with a gold star, and the indigo night around it. LunaTrack is a tool you look at while working, so the UI stays quiet:
+
+- **Flat surfaces separated by tone, not by lines.** The page is `--night`, panels are `--dusk`, and raised or selected things are `--twilight`. Borders appear only where they carry meaning. One example is the rule above the destructive Pairing actions.
+- **One level of depth (Flat 2.0), only for floating things.** The dock and dialogs use `--lift`. Nothing else casts a shadow.
+- **Two accents, each with one job.** `--moon` (lavender) means *where you are*: the active tab, the selected card, the focus ring and selected segments. `--star` (gold) means *act*: the one primary button in a panel, and in M9 the calibration range handles. A panel never shows two gold buttons.
+- **Boldness is spent in one place.** In M9 the live calibration bar is the signature element. Everything around it stays plain.
+
+## 2. Tokens (`src/app.css`)
+
+| Token | Value | Use |
+|---|---|---|
+| `--night` | `#1c1a2a` | app background, window background colour |
+| `--dusk` | `#262436` | panels, cards, dialogs |
+| `--twilight` / `--twilight-hi` | `#322f45` / `#3d3953` | raised controls, hover, selected card |
+| `--void` | `#12111b` | camera letterbox, slider and bar bodies, gaze canvas |
+| `--moon` / `--moon-soft` | `#cdc2da` / 15 % | selection and focus / selected backgrounds |
+| `--star` / `--star-ink` | `#ecd9a6` / `#2a2234` | primary action background / its text |
+| `--ink` / `--ink-dim` / `--ink-faint` | `#ece9f1` / `#a29eb3` / `#6f6b84` | text, secondary text, metadata |
+| `--calib` / `--raw` | `#ffffff` / `#7c7990` | calibrated value (white) and raw filtered value (grey) in M9 |
+| `--ok` / `--warn` / `--bad` | `#96cfb5` / `#e6b88d` / `#df95a3` | connected or running / busy or reconnecting / offline or error |
+| `--info` | `#98b6dc` | a device that is there and ready (Available), and a connected session that is not capturing yet |
+
+The colours are deliberately low in saturation (tuned after the first review), so long sessions stay calm. The UI is dark only. A light theme redefines these tokens; components never hard-code a colour.
+
+## 3. Type
+
+- **Gmarket Sans** (`--font-display`): page titles (`--fs-3xl`, Medium 500, tight −0.02em), panel and section headings, and the wordmark (Bold 700, splash only).
+- **Pretendard Variable** (`--font-body`): everything else. Live numbers use the `num` class (tabular figures) so they do not jitter.
+- Monospace (`--font-code`) is used only for raw data, such as the STATUS hex.
+- The scale is a 1.25 ratio: `--fs-xs` 0.8, `--fs-sm` 0.9, `--fs-md` 1, `--fs-lg` 1.25, `--fs-xl` 1.5625, `--fs-2xl` 1.953 and `--fs-3xl` 2.441 rem.
+- **Text size setting:** the root is `calc(14px * var(--font-scale))`, so every `rem` follows Settings → Appearance → Text size (85–130 %, in steps of 5). It is a stepper, not a slider: text that resizes under a dragged thumb moves the thumb away from the pointer. The value is stored by the backend in `ui_settings.json`.
+- Copy is in sentence case. There are no all-caps labels and no eyebrow labels above headings.
+
+## 4. Shape, spacing, motion
+
+- **Radius encodes hierarchy:** panels use `--r-panel` (14 px), controls use `--r-control` (8 px), and pills, badges and the dock use `--r-pill`.
+- **Spacing** is on a 4 px grid (`--s-1` … `--s-8`). All content keeps `--gutter` (32 px) from the window edge. The UI is left-aligned; only the splash is centred.
+- **Motion:**
+  - On startup, the logo fades in and the star glows once. This happens only when the splash shows at all.
+  - A tab change is a 120 ms View Transitions crossfade.
+  - Dialogs open with a 140 ms fade and scale.
+  - Nothing else moves on its own.
+  - The OS `prefers-reduced-motion` setting and Settings → Reduce motion (`data-reduce-motion` on `<html>`) both turn motion off.
+
+## 5. Shell
+
+- **Title bar:** the window is frameless (`decorations: false`). The title bar is a drag region that holds the logo and the page title, our own minimize, maximize and close buttons, and the status pill (on every page except Devices). The pill sits under the caption buttons, flush with the content's right edge. Close turns `--bad` on hover.
+- **Status pill:** shows the device name, a state dot and the mean camera fps. Clicking it opens Devices.
+- **Dock:** sits bottom-centre and floats over the page. Pages reserve `--dock-clearance` below their content (`Page.svelte`).
+- **Window:** 1280×760 by default, with a minimum of 1024×640. It starts hidden and is shown once the UI settings have been applied, so it never flashes white or appears at the wrong text size. The backend shows it after 3 s as a fallback.
+
+## 6. Primitives (`src/lib/ui/`)
+
+The interactive primitives wrap **bits-ui** (headless, accessible) and style it with tokens:
+
+| Component | Notes |
+|---|---|
+| `Button` | variants `primary` (gold), `secondary`, `quiet`, `danger`; `busy` overlays a spinner without changing the width, and only the caller's `disabled` dims it |
+| `Switch` | checked track is `--moon` |
+| `Slider` | single or range; `--void` track, `--moon` fill |
+| `NumberStepper` | − value + with a typed field; commits on a press, Enter or blur |
+| `Segmented` | single-choice toggle group; options can be disabled |
+| `Dialog` | `--lift`, blurred overlay, title, body and action snippets |
+| `Collapsible` | rotating chevron |
+| `Field`, `TextInput` | label, hint and error layout |
+| `Panel`, `Badge` | surface with an optional `aside` at the right end of its heading row (status badges sit there, as on device cards and the device panel); tone pill with a dot |
+
+Icons come from `@lucide/svelte`.
+
+## 7. Copy and i18n
+
+- Every visible string is a Paraglide message (`messages/en.json`, imported as `m.key()`). Keys are sorted. Korean (`messages/ko.json`) is deferred, and a test keeps its keys a subset of English.
+- The locale comes from the UI settings through a custom strategy (`src/lib/i18n.ts`). Messages are not reactive, so the layout re-renders under `{#key locale}`.
+- Write for the user:
+  - "Search again", not "Probe".
+  - Buttons name their result: "Forget device", "Pair".
+  - Errors say what happened and what to do next.
+
+## 8. Reviewing the UI without a device
+
+`pnpm dev`, then open `http://localhost:1420/` in a browser. Outside Tauri, a dev-only mock backend (`src/lib/mock/`) serves three devices, a running session and synthetic camera frames. The query strings `?mock=empty`, `?mock=fail` and `?mock=slow` show the empty, failed and slow startup states. Production builds do not include the mock.

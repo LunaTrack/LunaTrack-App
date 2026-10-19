@@ -1,0 +1,121 @@
+<script lang="ts">
+    import { m } from '$lib/paraglide/messages'
+    import { Action } from '$lib/state/action.svelte'
+    import { sim } from '$lib/state/sim.svelte'
+    import { Badge, Button, Field, TextInput } from '$lib/ui'
+    import SettingGroup from './SettingGroup.svelte'
+    import SettingRow from './SettingRow.svelte'
+
+    const action = new Action()
+
+    let keyInput = $state('')
+    let copied = $state(false)
+
+    async function start() {
+        await action.run(() => sim.start(keyInput.trim() === '' ? null : keyInput))
+        copied = false
+    }
+
+    async function copyKey() {
+        if (!sim.started) return
+
+        try {
+            await navigator.clipboard.writeText(sim.started.key)
+            copied = true
+        } catch {
+            action.error = m.sim_copy_failed()
+        }
+    }
+</script>
+
+<SettingGroup title={m.sim_heading()}>
+    <SettingRow label={m.sim_state()} hint={sim.started ? m.sim_running_hint() : m.sim_stopped_hint()}>
+        {#snippet children()}
+            <Badge tone={sim.started ? 'ok' : 'neutral'}>{sim.started ? m.sim_running() : m.sim_stopped()}</Badge>
+        {/snippet}
+    </SettingRow>
+
+    {#if !sim.started}
+        <div class="key">
+            <Field label={m.sim_key_label()} hint={m.sim_key_hint()}>
+                {#snippet children({ id })}
+                    <TextInput {id} bind:value={keyInput} autocomplete="off" spellcheck="false" />
+                {/snippet}
+            </Field>
+        </div>
+    {/if}
+
+    <div class="buttons">
+        {#if sim.started}
+            <Button busy={action.pending} onclick={() => action.run(() => sim.stop())}>{m.sim_stop()}</Button>
+        {:else}
+            <Button busy={action.pending} onclick={start}>{m.sim_start()}</Button>
+        {/if}
+    </div>
+
+    {#if action.error}
+        <p class="error" role="alert">{action.error}</p>
+    {/if}
+
+    {#if sim.started}
+        <dl>
+            <dt>{m.sim_key()}</dt>
+            <dd class="code">
+                {sim.started.key}
+                <Button variant="quiet" size="sm" onclick={copyKey}>{copied ? m.sim_copied() : m.sim_copy()}</Button>
+            </dd>
+
+            <dt>{m.sim_control_address()}</dt>
+            <dd class="code">{sim.started.controlAddr}</dd>
+        </dl>
+
+        <p class="hint">{m.sim_pair_hint()}</p>
+    {/if}
+</SettingGroup>
+
+<style>
+    .key {
+        max-width: 24rem;
+    }
+
+    .buttons {
+        display: flex;
+        gap: var(--s-2);
+    }
+
+    .error {
+        color: var(--bad);
+        font-size: var(--fs-sm);
+    }
+
+    dl {
+        display: grid;
+        grid-template-columns: max-content minmax(0, 1fr);
+        gap: var(--s-2) var(--s-4);
+        align-items: center;
+        margin: 0;
+        font-size: var(--fs-sm);
+    }
+
+    dt {
+        color: var(--ink-dim);
+    }
+
+    dd {
+        display: flex;
+        align-items: center;
+        gap: var(--s-2);
+        margin: 0;
+    }
+
+    .code {
+        font-family: var(--font-code);
+        user-select: text;
+        overflow-wrap: anywhere;
+    }
+
+    .hint {
+        color: var(--ink-faint);
+        font-size: var(--fs-sm);
+    }
+</style>

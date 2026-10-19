@@ -1,5 +1,5 @@
 import { invoke } from '@tauri-apps/api/core'
-import type { BuildInfo, DeviceView, NetworkInfo, SessionView, SimFaults, SimStarted, StatsView } from './types'
+import type { BuildInfo, DeviceView, NetworkInfo, SessionView, SimFaults, SimStarted, StatsView, UiSettings } from './types'
 
 /**
  * Convert a rejection into an `Error`. Tauri rejects with a bare string (the Rust error's Display text).
@@ -66,6 +66,12 @@ export const getStatus = () => call<string>('get_status')
 
 /** Bound discovery and control addresses plus the data port. */
 export const getNetworkInfo = () => call<NetworkInfo>('get_network_info')
+
+/** Stored display preferences. */
+export const getUiSettings = () => call<UiSettings>('get_ui_settings')
+
+/** Store display preferences; resolves with the normalized value (clamped scale, supported locale). */
+export const setUiSettings = (settings: UiSettings) => call<UiSettings>('set_ui_settings', { settings })
 
 /** Start the embedded simulator (embedded-sim builds only); an empty key generates one. */
 export const startEmbeddedSim = (key: string | null) => call<SimStarted>('start_embedded_sim', { key })

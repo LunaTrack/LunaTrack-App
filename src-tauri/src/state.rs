@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use client::Client;
 
 use crate::frames::FrameHub;
+use crate::settings::UiSettings;
 
 /// What the commands share: the networking client, the frame fan-out and, in
 /// development builds, the embedded simulator.
@@ -23,6 +24,9 @@ pub struct AppState {
     /// Directory for the app's persistent state (client sessions, simulator
     /// session store).
     state_dir: PathBuf,
+
+    /// Display preferences, persisted as `ui_settings.json` in `state_dir`.
+    settings: Mutex<UiSettings>,
 
     /// The simulator started by `start_embedded_sim`.
     #[cfg(feature = "embedded-sim")]
@@ -47,11 +51,19 @@ impl AppState {
         frames: FrameHub,
         state_dir: PathBuf,
     ) -> Self {
+        // Without a state directory (failed start) the settings stay in memory.
+        let settings = if state_dir.as_os_str().is_empty() {
+            UiSettings::default()
+        } else {
+            UiSettings::load(&state_dir)
+        };
+
         Self {
             client: Mutex::new(client),
             startup_error,
             frames,
             state_dir,
+            settings: Mutex::new(settings),
             #[cfg(feature = "embedded-sim")]
             sim: Mutex::new(None),
         }
@@ -69,6 +81,27 @@ impl AppState {
     /// Directory for the app's persistent state.
     pub fn state_dir(&self) -> &Path {
         &self.state_dir
+    }
+
+    /// The current display preferences.
+    pub fn ui_settings(&self) -> UiSettings {
+        lock(&self.settings).clone()
+    }
+
+    /// Normalizes, stores and persists `settings`; returns what was stored.
+    ///
+    /// The new value stays in memory even if saving fails, like the registry.
+    pub fn set_ui_settings(&self, settings: UiSettings) -> Result<UiSettings, String> {
+        let settings = settings.normalized();
+        *lock(&self.settings) = settings.clone();
+
+        if !self.state_dir.as_os_str().is_empty() {
+            settings
+                .save(&self.state_dir)
+                .map_err(|error| format!("cannot save the UI settings: {error}"))?;
+        }
+
+        Ok(settings)
     }
 
     /// Why the client failed to start, if it did.
