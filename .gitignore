@@ -10,3 +10,6 @@ vite.config.js.timestamp-*
 vite.config.ts.timestamp-*
 # Cargo workspace build output
 /target/
+
+# Local scratch (design drafts etc.), never committed
+__tmp_*/
