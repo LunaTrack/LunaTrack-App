@@ -137,7 +137,7 @@ The working-set figure compares the 5 s baseline with the end of the same run. I
 
 The vendored files in `spec/v2/` are the protocol contract (see [spec/PROVENANCE.md](../spec/PROVENANCE.md)).
 
-- The four files `DATA_RECORD.md`, `golden_vectors.json`, `CONTROL_UDP.md` and `control_golden_vectors.json` have SHA-256 hashes identical to the copies in the HDL repository's `protocol/v2/`. They are also identical to the blobs of HDL commit `9fa451e`, the source commit named in `PROVENANCE.md`.
+- The four files `DATA_RECORD.md`, `golden_vectors.json`, `CONTROL_UDP.md` and `control_golden_vectors.json` have SHA-256 hashes identical to the copies in the HDL repository's `protocol/v2/`. They are also identical to the blobs of HDL commit `3dfbef5`, the source commit named in `PROVENANCE.md`. That commit only clarifies in `CONTROL_UDP.md` that the PC sends `PROBE` from a port of its own; the wire format and version are unchanged since `9fa451e`.
 - In the HDL repository, `npm run test:protocol` (`node tests/proto/test_transport_protocol.js && node tests/proto/test_control_v2.js`) passes. Both suites print `pass`: "transport protocol vectors" and "control v2 vectors". The script lives in HDL; this repository's `package.json` has no protocol test script.
 
 ## 7. Manual checklist
