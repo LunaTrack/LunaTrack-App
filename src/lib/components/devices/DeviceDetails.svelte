@@ -23,6 +23,9 @@
 
     const action = new Action()
 
+    // Auto-connect has its own busy state, so toggling it never touches the connect and pairing buttons.
+    const autoAction = new Action()
+
     let pairOpen = $state(false)
     let forgetOpen = $state(false)
 
@@ -42,7 +45,7 @@
     const ping = $derived(device.connected ? (client.stats?.control.pingRttMs ?? null) : null)
 
     async function toggleAutoConnect(enabled: boolean) {
-        const done = await action.run(async () => {
+        const done = await autoAction.run(async () => {
             await setAutoConnect(device.deviceId, enabled)
 
             return true
@@ -126,12 +129,16 @@
                 {#key switchReset}
                     <Switch
                         checked={device.autoConnect}
-                        disabled={action.pending}
+                        disabled={autoAction.pending}
                         aria-labelledby="auto-connect-label"
                         onCheckedChange={toggleAutoConnect}
                     />
                 {/key}
             </div>
+
+            {#if autoAction.error}
+                <p class="error" role="alert">{autoAction.error}</p>
+            {/if}
 
             <!-- The rule sets the destructive actions apart from the everyday ones above -->
             <section class="pairing">

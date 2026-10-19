@@ -43,7 +43,7 @@
 
             <Button disabled={!available.stop} onclick={() => action.run(stopCapture)}>{m.tracking_stop()}</Button>
 
-            <Button variant="quiet" disabled={!available.restart} onclick={() => action.run(restartCapture)}>
+            <Button variant="secondary" disabled={!available.restart} onclick={() => action.run(restartCapture)}>
                 {m.tracking_restart()}
             </Button>
         </div>

@@ -15,31 +15,32 @@ The palette comes from the logo, a lavender crescent with a gold star, and the i
 
 | Token | Value | Use |
 |---|---|---|
-| `--night` | `#1a1730` | app background, window background colour |
-| `--dusk` | `#25213f` | panels, cards, dialogs |
-| `--twilight` / `--twilight-hi` | `#312b52` / `#3b3462` | raised controls, hover, selected card |
-| `--void` | `#0f0d1c` | camera letterbox, slider and bar bodies, gaze canvas |
-| `--moon` / `--moon-soft` | `#d1bee0` / 16 % | selection and focus / selected backgrounds |
-| `--star` / `--star-ink` | `#f3d88e` / `#2a2234` | primary action background / its text |
-| `--ink` / `--ink-dim` / `--ink-faint` | `#eee9f6` / `#a39cbd` / `#6f6890` | text, secondary text, metadata |
-| `--calib` / `--raw` | `#ffffff` / `#7d7896` | calibrated value (white) and raw filtered value (grey) in M9 |
-| `--ok` / `--warn` / `--bad` | `#8fd9b6` / `#f0b47a` / `#e8889e` | connected or running / busy or reconnecting / offline or error |
+| `--night` | `#1c1a2a` | app background, window background colour |
+| `--dusk` | `#262436` | panels, cards, dialogs |
+| `--twilight` / `--twilight-hi` | `#322f45` / `#3d3953` | raised controls, hover, selected card |
+| `--void` | `#12111b` | camera letterbox, slider and bar bodies, gaze canvas |
+| `--moon` / `--moon-soft` | `#cdc2da` / 15 % | selection and focus / selected backgrounds |
+| `--star` / `--star-ink` | `#ecd9a6` / `#2a2234` | primary action background / its text |
+| `--ink` / `--ink-dim` / `--ink-faint` | `#ece9f1` / `#a29eb3` / `#6f6b84` | text, secondary text, metadata |
+| `--calib` / `--raw` | `#ffffff` / `#7c7990` | calibrated value (white) and raw filtered value (grey) in M9 |
+| `--ok` / `--warn` / `--bad` | `#96cfb5` / `#e6b88d` / `#df95a3` | connected or running / busy or reconnecting / offline or error |
+| `--info` | `#98b6dc` | a device that is there and ready to connect (Available) |
 
-The UI is dark only. A light theme redefines these tokens; components never hard-code a colour.
+The colours are deliberately low in saturation (tuned after the first review), so long sessions stay calm. The UI is dark only. A light theme redefines these tokens; components never hard-code a colour.
 
 ## 3. Type
 
-- **Gmarket Sans** (`--font-display`): page titles (Medium 500, tight −0.02em), panel and section headings, and the wordmark (Bold 700, splash only).
+- **Gmarket Sans** (`--font-display`): page titles (`--fs-3xl`, Medium 500, tight −0.02em), panel and section headings, and the wordmark (Bold 700, splash only).
 - **Pretendard Variable** (`--font-body`): everything else. Live numbers use the `num` class (tabular figures) so they do not jitter.
 - Monospace (`--font-code`) is used only for raw data, such as the STATUS hex.
 - The scale is a 1.25 ratio: `--fs-xs` 0.8, `--fs-sm` 0.9, `--fs-md` 1, `--fs-lg` 1.25, `--fs-xl` 1.5625, `--fs-2xl` 1.953 and `--fs-3xl` 2.441 rem.
-- **Text size setting:** the root is `calc(14px * var(--font-scale))`, so every `rem` follows Settings → Appearance → Text size (85–130 %). The value is stored by the backend in `ui_settings.json`.
+- **Text size setting:** the root is `calc(14px * var(--font-scale))`, so every `rem` follows Settings → Appearance → Text size (85–130 %, in steps of 5). It is a stepper, not a slider: text that resizes under a dragged thumb moves the thumb away from the pointer. The value is stored by the backend in `ui_settings.json`.
 - Copy is in sentence case. There are no all-caps labels and no eyebrow labels above headings.
 
 ## 4. Shape, spacing, motion
 
 - **Radius encodes hierarchy:** panels use `--r-panel` (14 px), controls use `--r-control` (8 px), and pills, badges and the dock use `--r-pill`.
-- **Spacing** is on a 4 px grid (`--s-1` … `--s-8`). The UI is left-aligned; only the splash is centred.
+- **Spacing** is on a 4 px grid (`--s-1` … `--s-8`). All content keeps `--gutter` (32 px) from the window edge. The UI is left-aligned; only the splash is centred.
 - **Motion:**
   - On startup, the logo fades in and the star glows once. This happens only when the splash shows at all.
   - A tab change is a 120 ms View Transitions crossfade.
@@ -60,9 +61,10 @@ The interactive primitives wrap **bits-ui** (headless, accessible) and style it 
 
 | Component | Notes |
 |---|---|
-| `Button` | variants `primary` (gold), `secondary`, `quiet`, `danger`; `busy` shows a spinner |
+| `Button` | variants `primary` (gold), `secondary`, `quiet`, `danger`; `busy` overlays a spinner without changing the width, and only the caller's `disabled` dims it |
 | `Switch` | checked track is `--moon` |
 | `Slider` | single or range; `--void` track, `--moon` fill |
+| `NumberStepper` | − value + with a typed field; commits on a press, Enter or blur |
 | `Segmented` | single-choice toggle group; options can be disabled |
 | `Dialog` | `--lift`, blurred overlay, title, body and action snippets |
 | `Collapsible` | rotating chevron |

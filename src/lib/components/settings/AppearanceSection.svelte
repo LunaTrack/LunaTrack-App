@@ -1,54 +1,36 @@
 <script lang="ts">
-    import { untrack } from 'svelte'
-    import { debounce } from '$lib/debounce'
     import { m } from '$lib/paraglide/messages'
-    import type { UiSettings } from '$lib/api/types'
     import { FONT_SCALE_RANGE } from '$lib/state/settings'
     import { settings } from '$lib/state/settings.svelte'
-    import { Segmented, Slider, Switch } from '$lib/ui'
+    import { NumberStepper, Segmented, Switch } from '$lib/ui'
     import SettingGroup from './SettingGroup.svelte'
     import SettingRow from './SettingRow.svelte'
 
-    /** Quiet time while dragging before the choice is written to disk. */
-    const SAVE_DELAY_MS = 200
-
-    // The slider works in whole percent; the setting is a multiplier.
-    let percent = $state(Math.round(settings.value.fontScale * 100))
-
     let saveError = $state<string | null>(null)
 
-    const save = debounce(async (patch: Partial<UiSettings>) => {
-        saveError = await settings.update(patch)
-    }, SAVE_DELAY_MS)
+    // The setting is a multiplier; the stepper shows whole percent.
+    const percent = $derived(Math.round(settings.value.fontScale * 100))
 
-    // The text resizes while the slider moves, but the disk only sees where it stopped.
-    $effect(() => {
-        const fontScale = percent / 100
-        if (fontScale === untrack(() => settings.value.fontScale)) return
-
-        settings.preview({ fontScale })
-        save({ fontScale })
-    })
-
-    // Leaving the page mid-drag must not lose the last value.
-    $effect(() => () => save.flush())
+    // A stepper, not a slider: resizing the text under a dragged thumb moves the thumb away from the pointer.
+    async function setPercent(value: number) {
+        saveError = await settings.update({ fontScale: value / 100 })
+    }
 </script>
 
 <SettingGroup title={m.settings_group_display()}>
     <SettingRow label={m.settings_text_size()} hint={m.settings_text_size_hint()}>
         {#snippet children()}
-            <div class="slider">
-                <Slider
-                    bind:value={() => percent, v => (percent = Array.isArray(v) ? v[0] : v)}
-                    min={FONT_SCALE_RANGE.min * 100}
-                    max={FONT_SCALE_RANGE.max * 100}
-                    step={5}
-                    format={value => `${value}%`}
-                    aria-label={m.settings_text_size()}
-                />
-            </div>
-
-            <span class="num value" aria-hidden="true">{percent}%</span>
+            <NumberStepper
+                value={percent}
+                min={FONT_SCALE_RANGE.min * 100}
+                max={FONT_SCALE_RANGE.max * 100}
+                step={5}
+                suffix="%"
+                aria-label={m.settings_text_size()}
+                decreaseLabel={m.settings_text_size_smaller()}
+                increaseLabel={m.settings_text_size_larger()}
+                onCommit={setPercent}
+            />
         {/snippet}
     </SettingRow>
 
@@ -83,15 +65,6 @@
 </SettingGroup>
 
 <style>
-    .slider {
-        width: 12rem;
-    }
-
-    .value {
-        min-width: 3.2ch;
-        text-align: right;
-    }
-
     .error {
         color: var(--bad);
         font-size: var(--fs-sm);

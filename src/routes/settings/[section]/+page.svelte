@@ -34,17 +34,15 @@
 <style>
     .layout {
         display: grid;
-        /* The panel ends where its rows end instead of stretching to the window */
-        grid-template-columns: 14rem minmax(0, 50rem);
+        grid-template-columns: 14rem minmax(0, 1fr);
         gap: var(--s-6);
         align-items: start;
     }
 
-    /* Rows stay readable at any window width instead of stretching to it */
+    /* Panel and rows follow the window width, with each control at the row's right end */
     .column {
         display: grid;
         gap: var(--s-8);
-        max-width: 46rem;
     }
 
     .note {

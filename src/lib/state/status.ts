@@ -33,7 +33,7 @@ const TONES: Record<SessionStatusKind, Tone> = {
     pairing: 'moon',
     needsPairing: 'moon',
     inUseElsewhere: 'warn',
-    available: 'neutral',
+    available: 'info',
     idle: 'neutral',
     offline: 'bad'
 }

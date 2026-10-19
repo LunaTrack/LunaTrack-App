@@ -81,11 +81,11 @@
         align-items: center;
         gap: var(--s-4);
         height: var(--header-h);
-        padding-left: var(--s-6);
+        padding-left: var(--gutter);
     }
 
     h1 {
-        font-size: var(--fs-2xl);
+        font-size: var(--fs-3xl);
         font-weight: 500;
         letter-spacing: -0.02em;
         white-space: nowrap;

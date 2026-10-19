@@ -35,32 +35,33 @@
     color-scheme: dark;
 
     /* Surfaces: tone steps of the night sky around the logo's moon */
-    --night: #1a1730;
-    --dusk: #25213f;
-    --twilight: #312b52;
-    --twilight-hi: #3b3462;
-    --void: #0f0d1c;
+    --night: #1c1a2a;
+    --dusk: #262436;
+    --twilight: #322f45;
+    --twilight-hi: #3d3953;
+    --void: #12111b;
 
     /* The two logo accents, each with one job:
        moon = where you are (selection, focus), star = act / your range */
-    --moon: #d1bee0;
-    --moon-soft: rgb(209 190 224 / 0.16);
-    --star: #f3d88e;
+    --moon: #cdc2da;
+    --moon-soft: rgb(205 194 218 / 0.15);
+    --star: #ecd9a6;
     --star-ink: #2a2234;
 
     /* Text */
-    --ink: #eee9f6;
-    --ink-dim: #a39cbd;
-    --ink-faint: #6f6890;
+    --ink: #ece9f1;
+    --ink-dim: #a29eb3;
+    --ink-faint: #6f6b84;
 
     /* Live values: calibrated is white, raw (filtered only) is grey */
     --calib: #ffffff;
-    --raw: #7d7896;
+    --raw: #7c7990;
 
-    /* Status */
-    --ok: #8fd9b6;
-    --warn: #f0b47a;
-    --bad: #e8889e;
+    /* Status; info marks a device that is there and ready */
+    --ok: #96cfb5;
+    --warn: #e6b88d;
+    --bad: #df95a3;
+    --info: #98b6dc;
 
     /* Type: Gmarket Sans for titles, Pretendard for everything else */
     --font-display: 'Gmarket Sans', 'Pretendard', sans-serif;
@@ -94,8 +95,10 @@
     /* The one level of depth, for floating elements only (dock, dialogs) */
     --lift: 0 10px 30px rgb(5 4 14 / 0.55), 0 1px 0 rgb(255 255 255 / 0.04) inset;
 
-    --header-h: 56px;
+    --header-h: 72px;
     --dock-clearance: 88px;
+    /* Distance of all content from the window edge */
+    --gutter: var(--s-8);
     --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
 }
 

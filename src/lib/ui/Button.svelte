@@ -15,18 +15,29 @@
     let { variant = 'secondary', size = 'md', busy = false, icon, children, type = 'button', ...rest }: Props = $props()
 </script>
 
-<button {type} class="lt-button {variant} {size}" aria-busy={busy} {...rest} disabled={rest.disabled || busy}>
+<!-- `off` is the caller's own disabled state; busy alone never dims the button -->
+<button
+    {type}
+    class="lt-button {variant} {size}"
+    class:off={rest.disabled}
+    aria-busy={busy}
+    {...rest}
+    disabled={rest.disabled || busy}
+>
+    <!-- The content keeps its place while busy, so the button never changes width -->
+    <span class="content" class:hidden={busy}>
+        {@render icon?.()}
+        {@render children?.()}
+    </span>
+
     {#if busy}
         <span class="spinner" aria-hidden="true"></span>
-    {:else if icon}
-        {@render icon()}
     {/if}
-
-    {@render children?.()}
 </button>
 
 <style>
     .lt-button {
+        position: relative;
         display: inline-flex;
         align-items: center;
         justify-content: center;
@@ -91,7 +102,7 @@
         }
 
         /* A busy button stays at full strength: the spinner already says why it is inert */
-        &:disabled:not([aria-busy='true']) {
+        &.off {
             opacity: 0.4;
             cursor: default;
         }
@@ -101,7 +112,20 @@
         }
     }
 
+    .content {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--s-2);
+    }
+
+    .hidden {
+        visibility: hidden;
+    }
+
     .spinner {
+        position: absolute;
+        inset: 0;
+        margin: auto;
         width: 1em;
         height: 1em;
         border: 2px solid color-mix(in oklab, currentColor 30%, transparent);

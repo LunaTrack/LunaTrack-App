@@ -40,6 +40,10 @@
             --tone: var(--bad);
         }
 
+        &.info {
+            --tone: var(--info);
+        }
+
         &.moon {
             --tone: var(--moon);
         }

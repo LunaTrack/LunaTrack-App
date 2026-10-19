@@ -1,2 +1,2 @@
-/** Status colour of a badge or pill: ok, warn, bad, moon (needs you) or neutral. */
-export type Tone = 'ok' | 'warn' | 'bad' | 'moon' | 'neutral'
+/** Status colour of a badge or pill: ok, warn, bad, info (there and ready), moon (needs you) or neutral. */
+export type Tone = 'ok' | 'warn' | 'bad' | 'info' | 'moon' | 'neutral'

@@ -22,6 +22,6 @@
     }
 
     h2 {
-        font-size: var(--fs-lg);
+        font-size: var(--fs-xl);
     }
 </style>

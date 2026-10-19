@@ -63,9 +63,9 @@ describe('deviceStatus', () => {
         expect(deviceStatus(device({ active: true, discovered: true }), null)).toEqual({ tone: 'warn', kind: 'inUseElsewhere' })
     })
 
-    // Property: a discovered idle device is neutral and available.
+    // Property: a discovered idle device is available, in the info tone.
     it('reports Available for a discovered idle device', () => {
-        expect(deviceStatus(device({ discovered: true }), null)).toEqual({ tone: 'neutral', kind: 'available' })
+        expect(deviceStatus(device({ discovered: true }), null)).toEqual({ tone: 'info', kind: 'available' })
     })
 
     // Property: a device that nothing mentions is offline.

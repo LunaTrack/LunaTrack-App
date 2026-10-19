@@ -4,12 +4,16 @@
     import type { SimFaults } from '$lib/api/types'
     import { debounce } from '$lib/debounce'
     import { sim } from '$lib/state/sim.svelte'
-    import { Collapsible, Segmented, Slider, Switch } from '$lib/ui'
+    import { Collapsible, NumberStepper, Segmented, Slider, Switch } from '$lib/ui'
     import {
         FAULT_PRESET_IDS,
         FAULT_PRESETS,
         FAULT_RATE_FIELDS,
         matchPreset,
+        rateToSlider,
+        sameRate,
+        SLIDER_MAX,
+        sliderToRate,
         type FaultPresetId,
         type FaultRateField
     } from './faults'
@@ -66,11 +70,20 @@
         send.flush()
     }
 
-    function setRate(field: FaultRateField, percent: number) {
-        const faults = { ...sim.faults, [field]: percent / 100 }
+    function setRate(field: FaultRateField, rate: number) {
+        // The slider echoes its position back when it is set from outside; that is not an edit.
+        if (sameRate(rate, sim.faults[field])) return
+
+        const faults = { ...sim.faults, [field]: rate }
 
         sim.faults = faults
         send(faults)
+    }
+
+    // Typed or stepped values are deliberate, so they go out at once.
+    function commitPercent(field: FaultRateField, percent: number) {
+        setRate(field, percent / 100)
+        send.flush()
     }
 
     function setSilent(silent: boolean) {
@@ -105,19 +118,34 @@
 
         <div class="rates">
             {#each FAULT_RATE_FIELDS as field (field)}
-                {@const percent = Math.round(sim.faults[field] * 100)}
-
                 <div class="rate">
                     <span class="name">{rateLabels[field]()}</span>
-                    <span class="num value">{percent}%</span>
 
+                    <NumberStepper
+                        value={sim.faults[field] * 100}
+                        min={0}
+                        max={100}
+                        step={0.05}
+                        decimals={2}
+                        suffix="%"
+                        {disabled}
+                        aria-label={rateLabels[field]()}
+                        decreaseLabel={m.faults_rate_decrease()}
+                        increaseLabel={m.faults_rate_increase()}
+                        onCommit={percent => commitPercent(field, percent)}
+                    />
+
+                    <!-- Cubic travel: fine steps below 1 %, still able to reach 100 % -->
                     <div class="slider">
                         <Slider
-                            bind:value={() => percent, v => setRate(field, Array.isArray(v) ? v[0] : v)}
+                            bind:value={
+                                () => rateToSlider(sim.faults[field]),
+                                v => setRate(field, sliderToRate(Array.isArray(v) ? v[0] : v))
+                            }
                             {disabled}
                             min={0}
-                            max={100}
-                            format={value => `${value}%`}
+                            max={SLIDER_MAX}
+                            format={position => `${(sliderToRate(position) * 100).toFixed(2)}%`}
                             aria-label={rateLabels[field]()}
                         />
                     </div>
@@ -141,7 +169,7 @@
     .rate {
         display: grid;
         grid-template-columns: 1fr auto;
-        align-items: baseline;
+        align-items: center;
         column-gap: var(--s-4);
         font-size: var(--fs-sm);
     }
