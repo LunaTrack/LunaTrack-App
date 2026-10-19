@@ -219,3 +219,8 @@ Status: automated part done on `feature/e2e`; see docs/e2e.md. Manual checklist 
 - Unpairing on the C5 (revoking a stored session): deferred. Forget is PC-local for now.
 - The C5 firmware still has to implement control v2. That work goes in the C5 repo.
 - Frame-rate target, recording/export and UI design are all deferred.
+- Graceful session end: the protocol has no message that ends a connection, so a C5 notices a PC that quit only after its 5 s idle timeout. A `BYE`-style request would be a control v2 change in the HDL spec and the C5 firmware.
+- UI design (M8) notes from M7 testing:
+  - Pair is enabled for every discovered device, so a paired device can be re-paired with its key (replacing the stored session). It should read as "Re-pair" and sit apart from the main actions unless `needsPairing` is set.
+  - The simulator fault fields are plain number inputs; sliders or presets would fit better.
+  - A taken-over instance briefly shows `Recovering` (data stall) before `Offline`; the UI could explain that another PC holds the device.
