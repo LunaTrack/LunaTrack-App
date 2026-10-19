@@ -137,11 +137,26 @@ async fn waiting_instances_send_only_needed_probes() {
     // Resting next to a broadcasting device: no probes.
     // The protocol has no goodbye, so the device stays busy (and is probed)
     // until its idle timeout ends the connection and it broadcasts again.
+    // Right after the disconnect the device is searched for (its entry is
+    // older than two intervals): unicast and broadcast probes must not share
+    // a tick.
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    let before = sim.stats();
     first.disconnect().await.expect("disconnect");
     wait_for(LIMIT, "the device to end the connection", || {
         !sim.stats().connected
     })
     .await;
+    let after = sim.stats();
+    assert_eq!(
+        after.control_dropped, before.control_dropped,
+        "nothing dropped while the device was searched for"
+    );
+    assert!(
+        after.probes_answered > before.probes_answered,
+        "it was probed"
+    );
+
     tokio::time::sleep(Duration::from_millis(500)).await;
     let before = sim.stats();
     tokio::time::sleep(Duration::from_millis(1500)).await;

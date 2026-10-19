@@ -318,8 +318,8 @@ disconnect() or forget() of the active device --> idle_state()
 - The loop runs on every `DISCOVERY` and on every reconnect tick (2 s by default). On a tick, while the state is `Idle`, `Discovered` or `Offline`, it also probes the auto-connect devices that need it, at most one probe per device:
   - A device whose own `DISCOVERY` (on the discovery socket, `announced`) arrived within the interval is not probed. It broadcasts, so it serves nobody.
   - A busy device is probed at its address (the latest `DISCOVERY` source, or the registry's `last_addr`). Its answer keeps it listed.
-  - A broadcast `PROBE` to the probe target is added when an address is unknown or the device has not been heard for two intervals.
-  - The C5 answers each source at most once per 100 ms. Before this rule, a broadcast and a unicast probe went out together each tick, and the second was always dropped.
+  - A device not heard for two intervals is searched for. Ticks alternate between a unicast probe at its last address and a broadcast `PROBE` to the probe target, which finds it at a new address. Every tick broadcasts when an address is unknown. A device that was connected is in this case right after a disconnect, because a busy C5 sends no `DISCOVERY` and its entry expires.
+  - A tick sends either unicast probes or one broadcast, never both, because the C5 answers each source at most once per 100 ms and the broadcast reaches the same devices. Before this rule the second probe of a tick was always dropped.
 - A **candidate** is a discovered device that:
   - is in the registry with `auto_connect` set;
   - is not `active` (serving another PC);
