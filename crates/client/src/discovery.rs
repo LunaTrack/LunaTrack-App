@@ -56,6 +56,10 @@ pub struct DiscoveredDevice {
     /// Set once the nonce has been used or refused (`STALE_NONCE`); cleared by
     /// the next `DISCOVERY`.
     pub nonce_spent: bool,
+
+    /// The latest `DISCOVERY` arrived on the discovery socket, so the device is
+    /// announcing itself; an answer to our `PROBE` arrives on the probe socket.
+    pub announced: bool,
 }
 
 /// What changed in a device, for the change counter.
@@ -321,13 +325,13 @@ async fn run(
 
             received = socket.recv_from(&mut buf) => {
                 if let Some((len, src)) = accept(received).await {
-                    record(&buf[..len], src, &table, &heard, &changes);
+                    record(&buf[..len], src, true, &table, &heard, &changes);
                 }
             }
 
             received = probe_socket.recv_from(&mut probe_buf) => {
                 if let Some((len, src)) = accept(received).await {
-                    record(&probe_buf[..len], src, &table, &heard, &changes);
+                    record(&probe_buf[..len], src, false, &table, &heard, &changes);
                 }
             }
         }
@@ -351,10 +355,12 @@ async fn accept(received: std::io::Result<(usize, SocketAddr)>) -> Option<(usize
     }
 }
 
-/// Records one datagram if it is a valid `DISCOVERY`.
+/// Records one datagram if it is a valid `DISCOVERY`. `announced` tells
+/// whether it came in on the discovery socket rather than the probe socket.
 fn record(
     datagram: &[u8],
     src: SocketAddr,
+    announced: bool,
     table: &Mutex<Table>,
     heard: &watch::Sender<u64>,
     changes: &watch::Sender<u64>,
@@ -387,6 +393,7 @@ fn record(
         last_seen: Instant::now(),
         nonce,
         nonce_spent: false,
+        announced,
     };
     let changed = {
         let mut table = lock(table);

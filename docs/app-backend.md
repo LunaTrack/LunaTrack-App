@@ -315,7 +315,11 @@ disconnect() or forget() of the active device --> idle_state()
 
 ### 7.3 Automatic connection rules (`supervisor::auto_connect_loop`)
 
-- The loop runs on every `DISCOVERY` and on every reconnect tick (2 s by default). On a tick, while the state is `Idle`, `Discovered` or `Offline`, it also probes the probe target and the last known address of each auto-connect device.
+- The loop runs on every `DISCOVERY` and on every reconnect tick (2 s by default). On a tick, while the state is `Idle`, `Discovered` or `Offline`, it also probes the auto-connect devices that need it, at most one probe per device:
+  - A device whose own `DISCOVERY` (on the discovery socket, `announced`) arrived within the interval is not probed. It broadcasts, so it serves nobody.
+  - A busy device is probed at its address (the latest `DISCOVERY` source, or the registry's `last_addr`). Its answer keeps it listed.
+  - A broadcast `PROBE` to the probe target is added when an address is unknown or the device has not been heard for two intervals.
+  - The C5 answers each source at most once per 100 ms. Before this rule, a broadcast and a unicast probe went out together each tick, and the second was always dropped.
 - A **candidate** is a discovered device that:
   - is in the registry with `auto_connect` set;
   - is not `active` (serving another PC);
@@ -710,11 +714,11 @@ Counted from the sources (`#[test]` and `#[tokio::test]`).
 | `crates/client/src/util.rs` (unit) | 1 | The log throttle lets one line per interval and kind through and counts the rest. |
 | `crates/client/src/registry.rs` (unit) | 4 | Save and load round trip, no temp file left, damaged file untouched, forget persists, device id hex. |
 | `crates/client/tests/pairing.rs` | 8 | Discovery lists the simulator. Probe finds a quiet one. Silent devices expire. Pairing stores a derived session, never the key. Wrong key gives `BAD_PROOF` and stores nothing. Short key refused locally. A restarted client resumes with the stored session, and disconnect stops auto-reconnect. Forget removes the entry. |
-| `crates/client/tests/liveness.rs` | 5 | A silent device goes offline and reconnects by itself. A second client takes over, and the first does not steal it back. A second instance sharing the discovery port and state directory is not taken over by auto-connect but can take over with a manual connect. Simultaneous state changes never meet `BUSY`. Junk datagrams on the control socket are ignored. |
+| `crates/client/tests/liveness.rs` | 6 | A silent device goes offline and reconnects by itself. A second client takes over, and the first does not steal it back. A second instance sharing the discovery port and state directory is not taken over by auto-connect but can take over with a manual connect. Resting clients send no probe the C5 would drop, and none while the device broadcasts. Simultaneous state changes never meet `BUSY`. Junk datagrams on the control socket are ignored. |
 | `crates/client/tests/capture.rs` | 7 | Statistics are kept after a disconnect and reset by the next connection. Frames of all streams equal the reference reconstruction, and stop with capture. Sustained loss causes a restart, and frames resume. Isolated loss does not restart. Foreign datagrams are counted and ignored. A running device without a known epoch gets a restart. A stopped device ends the followed epoch. |
 | `crates/client/tests/e2e.rs` | 6 | M7 gaps, through a recording relay between client and simulator: replayed genuine replies change nothing, a replayed handshake accept does not hijack a new handshake, wrong-tag replies are ignored, mixed isolated faults cost no restart, a restarted simulator is reconnected with the stored session (capture needs an explicit start), repeated sustained loss restarts at a bounded rate. See [e2e.md](e2e.md). |
 | `crates/client/tests/soak.rs` | 1 (ignored) | Long run with low isolated faults; run on demand (`SOAK_SECS`). |
-| **client total** | **33** (+1 ignored) | |
+| **client total** | **34** (+1 ignored) | |
 | `src-tauri/tests/commands.rs` | 5 | Device id validation. Errors serialize as bare strings. Status bytes are hex. Commands answer through a mock app. A failed startup is reported. |
 | `src-tauri/tests/frames.rs` | 3 | Packed frame layout and offsets. Header size keeps pixels word-aligned. Frames stop after `unsubscribe` and resume after a new `subscribe`. |
 | `src-tauri/tests/sim.rs` | 2 | Only with `--features embedded-sim` (`#![cfg(feature = "embedded-sim")]`). Loopback target for an unspecified address. Missing fault fields default to zero. |
@@ -731,7 +735,7 @@ cargo test -p facial_v2_pc
 cargo test -p facial_v2_pc --features embedded-sim
 ```
 
-- `cargo test -p client` runs the 33 client tests (the soak test is ignored by default). The integration tests use real loopback sockets and the `sim` crate (a dev dependency).
+- `cargo test -p client` runs the 34 client tests (the soak test is ignored by default). The integration tests use real loopback sockets and the `sim` crate (a dev dependency).
 - `cargo test -p facial_v2_pc` runs `commands.rs` and `frames.rs`. `--features embedded-sim` adds `sim.rs`.
 - The brief gives about 6 s for the client suite. This review did not run it.
 

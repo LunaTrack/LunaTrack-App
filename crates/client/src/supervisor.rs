@@ -86,7 +86,7 @@ async fn auto_connect_loop(inner: Arc<Inner>) {
         };
 
         if periodic {
-            probe_known_devices(&inner).await;
+            probe_known_devices(&inner, interval).await;
         }
 
         auto_connect_once(&inner, interval).await;
@@ -94,12 +94,24 @@ async fn auto_connect_loop(inner: Arc<Inner>) {
 }
 
 /// Probes for the devices an idle or offline client would connect to.
-async fn probe_known_devices(inner: &Inner) {
+///
+/// Only devices that are not announcing themselves are probed, and one probe
+/// per device is enough: a C5 answers each source at most once per 100 ms, so
+/// a second probe in the same tick would only be dropped. A device announcing
+/// itself (broadcasting, so serving nobody) needs no probe. A busy device is
+/// probed at its address. The broadcast probe is the fallback when the address
+/// is unknown or the device has not answered for two intervals, for example
+/// after it moved to another address.
+async fn probe_known_devices(inner: &Inner, interval: Duration) {
     let resting = matches!(
         lock(&inner.session).state,
         SessionState::Idle | SessionState::Discovered | SessionState::Offline
     );
-    let addrs: Vec<_> = {
+    if !resting {
+        return;
+    }
+
+    let known: Vec<_> = {
         let registry = lock(&inner.registry);
 
         registry
@@ -109,16 +121,39 @@ async fn probe_known_devices(inner: &Inner) {
             .map(|d| (d.device_id, d.last_addr))
             .collect()
     };
-    if !resting || addrs.is_empty() {
-        return;
+
+    let mut broadcast = false;
+    for (id, last_addr) in known {
+        let heard = inner.discovery.get(&id);
+
+        // Its own DISCOVERY keeps arriving; nothing to ask.
+        if let Some(device) = &heard
+            && device.announced
+            && device.last_seen.elapsed() < interval
+        {
+            continue;
+        }
+
+        let fresh = heard
+            .as_ref()
+            .is_some_and(|d| d.last_seen.elapsed() <= interval * 2);
+        let addr = heard.map(|d| d.addr).or(last_addr);
+
+        match addr {
+            // A failed probe is retried at the next tick.
+            Some(addr) if fresh => {
+                let _ = inner.discovery.probe_at(addr, id).await;
+            }
+            Some(addr) => {
+                let _ = inner.discovery.probe_at(addr, id).await;
+                broadcast = true;
+            }
+            None => broadcast = true,
+        }
     }
 
-    // A failed probe is retried at the next tick.
-    let _ = inner.discovery.probe().await;
-    for (id, addr) in addrs {
-        if let Some(addr) = addr {
-            let _ = inner.discovery.probe_at(addr, id).await;
-        }
+    if broadcast {
+        let _ = inner.discovery.probe().await;
     }
 }
 

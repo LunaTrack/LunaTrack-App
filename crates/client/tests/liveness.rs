@@ -126,6 +126,56 @@ async fn a_second_instance_on_the_same_machine_can_take_over() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn waiting_instances_send_only_needed_probes() {
+    // Property: a resting client never sends a PROBE the C5 would drop under
+    // its once-per-100-ms rule. While the device broadcasts it is not probed at
+    // all; while it serves another PC it gets one unicast PROBE per interval,
+    // which keeps it listed.
+    let dir = TempDir::new("probes");
+    let (sim, first, port) = connected_pair(&dir).await;
+
+    // Resting next to a broadcasting device: no probes.
+    // The protocol has no goodbye, so the device stays busy (and is probed)
+    // until its idle timeout ends the connection and it broadcasts again.
+    first.disconnect().await.expect("disconnect");
+    wait_for(LIMIT, "the device to end the connection", || {
+        !sim.stats().connected
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let before = sim.stats();
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let after = sim.stats();
+    assert_eq!(
+        after.control_dropped, before.control_dropped,
+        "nothing dropped"
+    );
+    assert_eq!(
+        after.probes_answered, before.probes_answered,
+        "no probes needed"
+    );
+
+    // A second instance watching the device the first one holds.
+    first.connect(sim_id()).await.expect("connect again");
+    let second = start_client(dir.path(), port, sim.control_addr(), |_| {}).await;
+    wait_for(LIMIT, "the busy device to be listed", || sees_sim(&second)).await;
+
+    let before = sim.stats();
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let after = sim.stats();
+    assert_eq!(
+        after.control_dropped, before.control_dropped,
+        "nothing dropped"
+    );
+    assert!(
+        after.probes_answered > before.probes_answered,
+        "the busy device is probed"
+    );
+    assert!(sees_sim(&second), "it stays listed");
+    assert!(is_connected(&first));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn concurrent_state_changes_never_meet_busy() {
     // Property: simultaneous start, restart and stop calls are serialized by
     // the client; every one succeeds and none is refused with BUSY.
