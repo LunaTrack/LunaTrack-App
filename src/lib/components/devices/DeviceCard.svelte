@@ -108,5 +108,12 @@
         min-height: 1lh;
         color: var(--ink-dim);
         font-size: var(--fs-xs);
+
+        /* A bar between ping and last seen; the empty alt text keeps screen readers from reading it */
+        & > * + *::before {
+            content: '|' / '';
+            margin-right: var(--s-3);
+            color: var(--ink-faint);
+        }
     }
 </style>

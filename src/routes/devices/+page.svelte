@@ -1,5 +1,5 @@
 <script lang="ts">
-    import Radar from '@lucide/svelte/icons/radar'
+    import Antenna from '@lucide/svelte/icons/antenna'
     import RefreshCw from '@lucide/svelte/icons/refresh-cw'
     import { onMount } from 'svelte'
     import { probe } from '$lib/api/commands'
@@ -76,7 +76,7 @@
                 </div>
             {:else}
                 <div class="empty">
-                    <Radar size="5rem" aria-hidden="true" />
+                    <Antenna size="5rem" aria-hidden="true" />
 
                     <h2>{m.devices_empty_title()}</h2>
                     <p>{m.devices_empty_body()}</p>
@@ -138,12 +138,16 @@
         overflow-y: auto;
     }
 
+    /* Centred in the space the cards would fill */
     .empty {
+        flex: 1;
         display: grid;
-        justify-items: start;
+        align-content: center;
+        justify-items: center;
         gap: var(--s-3);
         max-width: 30rem;
-        padding-top: var(--s-8);
+        margin-inline: auto;
+        text-align: center;
 
         & :global(svg) {
             color: var(--moon);
