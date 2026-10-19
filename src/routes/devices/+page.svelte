@@ -40,7 +40,8 @@
 {/snippet}
 
 <Page>
-    <div class="layout">
+    <!-- Without a selected device the list takes the full width, so the empty state centres in the window -->
+    <div class="layout" class:solo={!selected}>
         <div class="list">
             {#if client.devices.length > 0}
                 <header>
@@ -86,14 +87,14 @@
             {/if}
         </div>
 
-        <div class="side">
-            {#if selected}
+        {#if selected}
+            <div class="side">
                 <!-- A new device starts with fresh action state -->
                 {#key selected.deviceId}
                     <DeviceDetails device={selected} status={deviceStatus(selected, client.session)} {now} />
                 {/key}
-            {/if}
-        </div>
+            </div>
+        {/if}
     </div>
 </Page>
 
@@ -104,6 +105,10 @@
         grid-template-columns: minmax(0, 1fr) 22rem;
         gap: var(--s-6);
         height: calc(100vh - var(--header-h) - var(--dock-clearance));
+
+        &.solo {
+            grid-template-columns: minmax(0, 1fr);
+        }
     }
 
     .list {
