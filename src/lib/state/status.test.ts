@@ -50,12 +50,25 @@ describe('deviceStatus', () => {
         expect(status.kind).toBe('connected')
     })
 
-    // Property: an unpaired device in reach asks for pairing in the moon (attention) tone.
+    // Property: an unpaired device in reach asks for pairing in the warn (orange) tone, like "In use by another PC".
     it('reports Needs pairing for an unpaired device', () => {
         expect(deviceStatus(device({ needsPairing: true, discovered: true, paired: false }), null)).toEqual({
-            tone: 'moon',
+            tone: 'warn',
             kind: 'needsPairing'
         })
+    })
+
+    // Property: a device list row that needs pairing is warn, not moon, so the pairing state reads as attention.
+    it('gives a device that needs pairing the warn tone', () => {
+        expect(deviceStatus(device({ needsPairing: true }), null).tone).toBe('warn')
+    })
+
+    // Property: a connected device still reads as ok in the device list, even though the session pill shows info.
+    it('keeps the ok tone for a connected device while the session summary is info', () => {
+        const connected = device({ connected: true })
+
+        expect(deviceStatus(connected, session(stopped)).tone).toBe('ok')
+        expect(sessionSummary(session(stopped), [connected], []).tone).toBe('info')
     })
 
     // Property: a device serving another PC is flagged, not offered as free.
@@ -109,12 +122,20 @@ describe('sessionSummary', () => {
     // Property: transitional states keep their own kinds.
     it('maps connecting and pairing to their own kinds', () => {
         expect(sessionSummary(session({ kind: 'connecting' }), [], []).stateKind).toBe('connecting')
-        expect(sessionSummary(session({ kind: 'pairing' }), [], [])).toMatchObject({ tone: 'moon', stateKind: 'pairing' })
+        expect(sessionSummary(session({ kind: 'pairing' }), [], [])).toMatchObject({ tone: 'warn', stateKind: 'pairing' })
     })
 
-    // Property: a discovered session reads as Available.
-    it('maps a discovered session to Available', () => {
-        expect(sessionSummary(session({ kind: 'discovered' }), [], []).stateKind).toBe('available')
+    // Property: a discovered session has no session of its own, so the pill reads as not connected (idle, neutral).
+    it('maps a discovered session to idle with the neutral tone', () => {
+        expect(sessionSummary(session({ kind: 'discovered' }), [], [])).toMatchObject({ tone: 'neutral', stateKind: 'idle' })
+    })
+
+    // Property: a connected session that is not capturing is info (blue), not the running green.
+    it('gives a connected, not running session the info tone', () => {
+        expect(sessionSummary(session(stopped), [device({ connected: true })], [])).toMatchObject({
+            tone: 'info',
+            stateKind: 'connected'
+        })
     })
 
     // Property: a takeover by another PC is told apart from a plain loss of the device.

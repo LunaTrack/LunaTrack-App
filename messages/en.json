@@ -19,7 +19,7 @@
     "devices_detail_ping_value": "{ms} ms",
     "devices_detail_status": "Status",
     "devices_disconnect": "Disconnect",
-    "devices_empty_body": "Check that the C5 is powered on and connected to the same network as this computer. It can take a few seconds to show up.",
+    "devices_empty_body": "Check that the tracker is powered on and connected to the same network as this computer. It can take a few seconds to show up.",
     "devices_empty_title": "Looking for devices on this network",
     "devices_forget": "Forget…",
     "devices_forget_body": "The stored key and session for this device are removed from this computer. You will need to pair it again before you can connect.",

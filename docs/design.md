@@ -24,7 +24,7 @@ The palette comes from the logo, a lavender crescent with a gold star, and the i
 | `--ink` / `--ink-dim` / `--ink-faint` | `#ece9f1` / `#a29eb3` / `#6f6b84` | text, secondary text, metadata |
 | `--calib` / `--raw` | `#ffffff` / `#7c7990` | calibrated value (white) and raw filtered value (grey) in M9 |
 | `--ok` / `--warn` / `--bad` | `#96cfb5` / `#e6b88d` / `#df95a3` | connected or running / busy or reconnecting / offline or error |
-| `--info` | `#98b6dc` | a device that is there and ready to connect (Available) |
+| `--info` | `#98b6dc` | a device that is there and ready (Available), and a connected session that is not capturing yet |
 
 The colours are deliberately low in saturation (tuned after the first review), so long sessions stay calm. The UI is dark only. A light theme redefines these tokens; components never hard-code a colour.
 
@@ -50,7 +50,7 @@ The colours are deliberately low in saturation (tuned after the first review), s
 
 ## 5. Shell
 
-- **Title bar:** the window is frameless (`decorations: false`). The title bar is a drag region that holds the flat logo and the page title, the status pill (on every page except Devices) and our own minimize, maximize and close buttons. Close turns `--bad` on hover.
+- **Title bar:** the window is frameless (`decorations: false`). The title bar is a drag region that holds the logo and the page title, our own minimize, maximize and close buttons, and the status pill (on every page except Devices). The pill sits under the caption buttons, flush with the content's right edge. Close turns `--bad` on hover.
 - **Status pill:** shows the device name, a state dot and the mean camera fps. Clicking it opens Devices.
 - **Dock:** sits bottom-centre and floats over the page. Pages reserve `--dock-clearance` below their content (`Page.svelte`).
 - **Window:** 1280×760 by default, with a minimum of 1024×640. It starts hidden and is shown once the UI settings have been applied, so it never flashes white or appears at the wrong text size. The backend shows it after 3 s as a fallback.

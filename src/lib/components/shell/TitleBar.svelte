@@ -44,7 +44,7 @@
 
 <!-- Only the element itself drags, so every non-button child carries the attribute too -->
 <header data-tauri-drag-region>
-    <img class="logo" src="/logo/LunaColoredFlat.svg" alt="" data-tauri-drag-region />
+    <img class="logo" src="/logo/LunaColored.svg" alt="" data-tauri-drag-region />
     <h1 data-tauri-drag-region>{title}</h1>
 
     <div class="gap" data-tauri-drag-region></div>
@@ -113,8 +113,10 @@
     .right {
         display: flex;
         flex-direction: column;
+        justify-content: space-between;
         align-items: flex-end;
         align-self: stretch;
+        padding-bottom: 3px;
     }
 
     /* Caption buttons keep the usual Windows size in the top corner, whatever the header height */

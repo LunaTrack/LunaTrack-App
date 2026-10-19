@@ -30,8 +30,8 @@ const TONES: Record<SessionStatusKind, Tone> = {
     connected: 'ok',
     reconnecting: 'warn',
     connecting: 'warn',
-    pairing: 'moon',
-    needsPairing: 'moon',
+    pairing: 'warn',
+    needsPairing: 'warn',
     inUseElsewhere: 'warn',
     available: 'info',
     idle: 'neutral',
@@ -91,8 +91,9 @@ export function sessionSummary(
                 return 'connecting'
             case 'pairing':
                 return 'pairing'
+            // The backend reports `discovered` whenever it sees any device but has no session, so the session itself is not connected.
             case 'discovered':
-                return 'available'
+                return 'idle'
             case 'idle':
             case 'offline':
                 // The session lost the device because another PC took it over.
@@ -104,7 +105,10 @@ export function sessionSummary(
 
     const mean = stateKind === 'running' && fps.length > 0 ? fps.reduce((sum, value) => sum + value, 0) / fps.length : null
 
-    return { tone: TONES[stateKind], name, stateKind, fps: mean === null ? null : Math.round(mean) }
+    // On the capture side, connected-but-idle is "ready" (blue); only a running capture is the green state.
+    const tone: Tone = stateKind === 'connected' ? 'info' : TONES[stateKind]
+
+    return { tone, name, stateKind, fps: mean === null ? null : Math.round(mean) }
 }
 
 /** Localized text of a status kind. Messages are not reactive, so call this while rendering. */

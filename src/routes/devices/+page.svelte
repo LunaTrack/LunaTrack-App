@@ -76,7 +76,7 @@
                 </div>
             {:else}
                 <div class="empty">
-                    <Radar size="2.5rem" aria-hidden="true" />
+                    <Radar size="5rem" aria-hidden="true" />
 
                     <h2>{m.devices_empty_title()}</h2>
                     <p>{m.devices_empty_body()}</p>
