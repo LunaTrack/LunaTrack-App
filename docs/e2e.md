@@ -152,17 +152,32 @@ Commands:
 
 Checklist:
 
-- [ ] Pair with the key shown by the simulator. The device shows as paired and connected.
-- [ ] Enter a wrong key. The app shows a `BAD_PROOF` error.
-- [ ] Forget the device, then pair it again.
-- [ ] Restart the app. It auto-connects to the stored device without asking for the key.
-- [ ] Start, stop and restart capture with three live cameras. All three deliver frames.
-- [ ] Set fault fields (drop, duplicate, reorder, CRC). Discards show in the stats. At high rates the app restarts capture, and the epoch number changes.
+- [x] Pair with the key shown by the simulator. The device shows as paired and connected.
+- [x] Enter a wrong key. The app shows a `BAD_PROOF` error.
+- [x] Forget the device, then pair it again.
+- [x] Restart the app. It auto-connects to the stored device without asking for the key.
+- [x] Start, stop and restart capture with three live cameras. All three deliver frames.
+- [x] Set fault fields (drop, duplicate, reorder, CRC). Discards show in the stats. At high rates the app restarts capture, and the epoch number changes.
 - [ ] Silent mode: with the embedded simulator, set silent in the dev sim panel. The device shows Offline. Clear silent, and the device returns to Connected. With an external simulator there is no runtime switch: stop the process, then restart it without `--silent` using the same `--key`, `--session-store` and `--control-port`.
-- [ ] Second instance: with an external simulator and instance A capturing, start `target/debug/facial_v2_pc.exe` as instance B. B lists the device as active and does not take it over by itself. Press Connect in B: B connects, and A goes Offline and does not take the device back. Connect in A takes it back.
-- [ ] External simulator on a real LAN interface: discovery works from another machine. Handle the Windows Firewall prompt for the app and for the simulator. The defaults are UDP 47530 (discovery) and 47531 (control).
+- [x] Second instance: with an external simulator and instance A capturing, start `target/debug/facial_v2_pc.exe` as instance B. B lists the device as active and does not take it over by itself. Press Connect in B: B connects, and A goes Offline and does not take the device back. Connect in A takes it back.
+- [x] External simulator on a real LAN interface: discovery works from another machine. Handle the Windows Firewall prompt for the app and for the simulator. The defaults are UDP 47530 (discovery) and 47531 (control).
 - [ ] Performance at 30 fps per camera: record backend CPU % and UI frame rate per camera in Task Manager.
-- [ ] Memory: during 20 minutes of capture, `powershell -NoProfile -File scripts/sample-memory.ps1` (backend and WebView2 private bytes every 30 s) shows a plateau, not a steady climb.
+- [x] Memory: during 20 minutes of capture, `powershell -NoProfile -File scripts/sample-memory.ps1` (backend and WebView2 private bytes every 30 s) shows a plateau, not a steady climb.
+
+Results of the owner's run on 2026-10-18 and 2026-10-19 (`pnpm tauri:dev:sim` and an external simulator on a second PC over Wi-Fi):
+
+- Pairing, wrong key, forget, auto-connect, capture control and fault fields work. The fault fields are number inputs, not sliders; that is a UI note for M8.
+- Takeover by a second instance works after two fixes found by this check: `PROBE` now leaves from a per-instance port (b3e83e6), and resting clients no longer send probes the C5 drops (8add592, baa9729). During a takeover the simulator still drops about 8 packets of the old PC (its remaining PINGs and a RESTART), which is expected without a takeover notice (plan.md, deferred).
+- LAN discovery works.
+- Memory, 60 minutes at one sample per minute with DevTools closed (`target/mem2.csv`, not committed):
+
+  | Phase | Backend private | Renderer private | GPU private |
+  | --- | --- | --- | --- |
+  | Warm-up, first 4 min | 6.8 → 8.1 MB | 61 → 118 MB | 167 → 106 MB |
+  | Capturing, 18:38 to 19:14 (36 min) | 8.0 to 8.2 MB | 111 to 130 MB, no trend | 105 to 106 MB |
+  | Simulator gone (notebook asleep), last 19 min | 8.1 MB | falls to 59 MB | 100 MB |
+
+  No leak. The backend is flat. The renderer swings with JavaScript garbage collection but has no upward trend, and it returns to its idle size once frames stop, so the frame buffers are freed. The JS heap stayed between 16 and 40 MB.
 
 ## 8. How to run everything
 
