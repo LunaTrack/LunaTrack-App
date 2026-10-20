@@ -1,10 +1,10 @@
 <script lang="ts">
     import AppearanceSection from '$lib/components/settings/AppearanceSection.svelte'
+    import CalibrationSection from '$lib/components/settings/CalibrationSection.svelte'
     import ConnectionSection from '$lib/components/settings/ConnectionSection.svelte'
     import DeveloperSection from '$lib/components/settings/DeveloperSection.svelte'
     import SettingsNav from '$lib/components/settings/SettingsNav.svelte'
     import Page from '$lib/components/shell/Page.svelte'
-    import { m } from '$lib/paraglide/messages'
     import { Panel } from '$lib/ui'
     import type { PageProps } from './$types'
 
@@ -21,8 +21,8 @@
                     <AppearanceSection />
                 {:else if data.section === 'connection'}
                     <ConnectionSection />
-                {:else if data.section === 'filtering'}
-                    <p class="note">{m.settings_filtering_note()}</p>
+                {:else if data.section === 'calibration'}
+                    <CalibrationSection />
                 {:else}
                     <DeveloperSection />
                 {/if}
@@ -43,9 +43,5 @@
     .column {
         display: grid;
         gap: var(--s-8);
-    }
-
-    .note {
-        color: var(--ink-dim);
     }
 </style>

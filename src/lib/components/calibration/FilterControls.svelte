@@ -1,0 +1,231 @@
+<script lang="ts" module>
+    /** Whether "Fine tune" was open, per control id, so it stays open when the user comes back during a session. */
+    const openState = new Map<string, boolean>()
+</script>
+
+<script lang="ts">
+    import { resolveFilterParams } from '$lib/api/commands'
+    import type { FilterMode, FilterSettings, ParamSpec } from '$lib/api/types'
+    import { layoutLabel } from '$lib/calibration/labels'
+    import { m } from '$lib/paraglide/messages'
+    import { calibration } from '$lib/state/calibration.svelte'
+    import { Button, Collapsible, NumberStepper, Segmented, Slider } from '$lib/ui'
+
+    interface Props {
+        /** Identifies this control for remembering whether "Fine tune" is open. */
+        id: string
+        /** The filter to show and edit. */
+        value: FilterSettings
+        /** Offer "Inherit" (axes do, the global defaults themselves cannot). */
+        allowInherit: boolean
+        /** The global defaults, shown while the value inherits them. */
+        inherited?: FilterSettings
+        /** Called with the whole new settings after each committed change. */
+        onChange: (next: FilterSettings) => void
+    }
+
+    let { id, value, allowInherit, inherited, onChange }: Props = $props()
+
+    /** Strength used when "Use strength" replaces a custom tuning. */
+    const DEFAULT_STRENGTH = 0.5
+
+    /** Quiet time before the parameters of a strength are asked for. */
+    const RESOLVE_DELAY_MS = 150
+
+    // What the user is dragging; the parent only hears about the final value.
+    let dragged = $state<number | null>(null)
+
+    // The id of a control never changes during its life, so reading it once is right.
+    // svelte-ignore state_referenced_locally
+    let open = $state(openState.get(id) ?? false)
+
+    /** Parameter values of the effective mode, for the steppers. */
+    let resolved = $state.raw<Record<string, number>>({})
+
+    // Inherit shows the global default, but edits nothing of it here.
+    const shown = $derived(value.mode === 'inherit' ? (inherited ?? value) : value)
+    const mode = $derived(shown.mode)
+    const custom = $derived(shown.tuning.kind === 'custom')
+    const strength = $derived(shown.tuning.kind === 'strength' ? Math.round(shown.tuning.value * 100) : 0)
+    const specs = $derived<ParamSpec[]>(mode === 'smooth' || mode === 'predict' ? (calibration.specs?.[mode] ?? []) : [])
+
+    const modeOptions = $derived([
+        ...(allowInherit ? [{ value: 'inherit', label: m.calib_filter_inherit() }] : []),
+        { value: 'none', label: m.calib_filter_none() },
+        { value: 'smooth', label: m.calib_filter_smooth() },
+        { value: 'predict', label: m.calib_filter_predict() }
+    ])
+
+    function rememberOpen(next: boolean) {
+        openState.set(id, next)
+    }
+
+    // The stepper values of a strength come from the backend, because the mapping lives there.
+    $effect(() => {
+        const current = value
+        const tuning = shown.tuning
+
+        if (!open || value.mode === 'inherit' || (current.mode !== 'smooth' && current.mode !== 'predict')) return
+
+        if (tuning.kind === 'custom') {
+            // A custom tuning may omit parameters; those run at their defaults.
+            resolved = Object.fromEntries(specs.map(spec => [spec.id, tuning.params[spec.id] ?? spec.default]))
+
+            return
+        }
+
+        let stale = false
+        const timer = setTimeout(async () => {
+            try {
+                const params = await resolveFilterParams(current.mode, tuning)
+                if (!stale) resolved = params
+            } catch {
+                // The steppers keep their last values.
+            }
+        }, RESOLVE_DELAY_MS)
+
+        return () => {
+            stale = true
+            clearTimeout(timer)
+        }
+    })
+
+    function setMode(next: string) {
+        onChange({ mode: next as FilterMode, tuning: value.tuning })
+    }
+
+    function commitStrength(percent: number) {
+        dragged = null
+        onChange({ mode: value.mode, tuning: { kind: 'strength', value: percent / 100 } })
+    }
+
+    function useStrength() {
+        onChange({ mode: value.mode, tuning: { kind: 'strength', value: DEFAULT_STRENGTH } })
+    }
+
+    function setParam(spec: ParamSpec, next: number) {
+        onChange({ mode: value.mode, tuning: { kind: 'custom', params: { ...resolved, [spec.id]: next } } })
+    }
+
+    /** Digits after the decimal point that a step needs. */
+    function decimalsOf(step: number): number {
+        const text = String(step)
+        const dot = text.indexOf('.')
+
+        return dot < 0 ? 0 : text.length - dot - 1
+    }
+</script>
+
+<div class="filter">
+    <Segmented bind:value={() => value.mode, setMode} aria-label={m.calib_filtering()} options={modeOptions} />
+
+    {#if mode !== 'none'}
+        {#if custom}
+            <div class="custom">
+                <p>{m.calib_filter_custom()}</p>
+
+                {#if value.mode !== 'inherit'}
+                    <Button size="sm" variant="quiet" onclick={useStrength}>{m.calib_filter_use_strength()}</Button>
+                {/if}
+            </div>
+        {:else}
+            <div class="strength">
+                <span class="name">{m.calib_filter_strength()}</span>
+
+                <div class="slider">
+                    <Slider
+                        bind:value={() => dragged ?? strength, v => (dragged = Array.isArray(v) ? v[0] : v)}
+                        min={0}
+                        max={100}
+                        step={1}
+                        disabled={value.mode === 'inherit'}
+                        format={v => `${v}%`}
+                        onValueCommit={v => commitStrength(Array.isArray(v) ? v[0] : v)}
+                        aria-label={m.calib_filter_strength()}
+                    />
+                </div>
+
+                <span class="percent num">{dragged ?? strength}%</span>
+            </div>
+        {/if}
+    {/if}
+
+    {#if value.mode === 'inherit'}
+        <a class="defaults" href="/settings/calibration">{m.calib_edit_defaults()}</a>
+    {:else if value.mode !== 'none' && specs.length > 0}
+        <Collapsible bind:open={() => open, v => ((open = v), rememberOpen(v))}>
+            {#snippet title()}{m.calib_filter_fine_tune()}{/snippet}
+
+            <div class="params">
+                {#each specs as spec (spec.id)}
+                    <span class="name">{layoutLabel(spec.labelKey)}</span>
+
+                    <NumberStepper
+                        value={resolved[spec.id] ?? spec.default}
+                        min={spec.min}
+                        max={spec.max}
+                        step={spec.step}
+                        decimals={decimalsOf(spec.step)}
+                        suffix={spec.unit ? ` ${spec.unit}` : ''}
+                        aria-label={layoutLabel(spec.labelKey)}
+                        decreaseLabel={m.calib_step_decrease()}
+                        increaseLabel={m.calib_step_increase()}
+                        onCommit={next => setParam(spec, next)}
+                    />
+                {/each}
+            </div>
+        </Collapsible>
+    {/if}
+</div>
+
+<style>
+    .filter {
+        display: grid;
+        justify-items: start;
+        gap: var(--s-3);
+    }
+
+    .strength {
+        display: grid;
+        grid-template-columns: auto minmax(8rem, 1fr) 3.5ch;
+        align-items: center;
+        gap: var(--s-3);
+        width: 100%;
+        max-width: 28rem;
+        font-size: var(--fs-sm);
+    }
+
+    .name {
+        color: var(--ink-dim);
+    }
+
+    .percent {
+        color: var(--ink-dim);
+        text-align: right;
+    }
+
+    .custom {
+        display: flex;
+        align-items: center;
+        gap: var(--s-3);
+        color: var(--ink-dim);
+        font-size: var(--fs-sm);
+    }
+
+    .defaults {
+        color: var(--ink-dim);
+        font-size: var(--fs-sm);
+
+        &:hover {
+            color: var(--ink);
+        }
+    }
+
+    .params {
+        display: grid;
+        grid-template-columns: 1fr auto;
+        align-items: center;
+        gap: var(--s-2) var(--s-6);
+        font-size: var(--fs-sm);
+    }
+</style>

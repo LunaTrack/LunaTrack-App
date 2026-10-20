@@ -2,11 +2,13 @@
     import '../app.css'
     import { onMount } from 'svelte'
     import { onNavigate } from '$app/navigation'
+    import LookAroundOverlay from '$lib/components/calibration/LookAroundOverlay.svelte'
     import Dock from '$lib/components/shell/Dock.svelte'
     import Splash from '$lib/components/shell/Splash.svelte'
     import TitleBar from '$lib/components/shell/TitleBar.svelte'
     import { installDevMock } from '$lib/mock'
     import { reducedMotion } from '$lib/motion'
+    import { calibration } from '$lib/state/calibration.svelte'
     import { settings } from '$lib/state/settings.svelte'
     import { startup } from '$lib/state/startup.svelte'
 
@@ -42,7 +44,8 @@
 <!-- Messages are not reactive, so a language change rebuilds the whole body -->
 {#if startup.done}
     {#key settings.value.locale}
-        <div class="shell">
+        <!-- The look-around overlay takes over the whole window, so everything behind it is inert -->
+        <div class="shell" inert={calibration.job?.kind === 'lookAround'}>
             <TitleBar />
 
             <main>
@@ -51,6 +54,8 @@
 
             <Dock />
         </div>
+
+        <LookAroundOverlay />
     {/key}
 {/if}
 

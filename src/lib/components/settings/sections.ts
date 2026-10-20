@@ -1,5 +1,5 @@
 import Palette from '@lucide/svelte/icons/palette'
-import Waves from '@lucide/svelte/icons/waves'
+import SlidersHorizontal from '@lucide/svelte/icons/sliders-horizontal'
 import Wifi from '@lucide/svelte/icons/wifi'
 import Wrench from '@lucide/svelte/icons/wrench'
 import type { Component } from 'svelte'
@@ -16,7 +16,7 @@ export interface Section {
 export const SECTIONS: readonly Section[] = [
     { slug: 'appearance', icon: Palette, title: () => m.settings_appearance() },
     { slug: 'connection', icon: Wifi, title: () => m.settings_connection() },
-    { slug: 'filtering', icon: Waves, title: () => m.settings_filtering() },
+    { slug: 'calibration', icon: SlidersHorizontal, title: () => m.settings_calibration() },
     { slug: 'developer', icon: Wrench, title: () => m.settings_developer() }
 ]
 
