@@ -1,0 +1,308 @@
+import layoutJson from '../../../crates/calib/schema/default_layout.json'
+import type {
+    AxisOutput,
+    AxisParams,
+    Calibration,
+    CalibrationEdit,
+    CalibrationStats,
+    Domain,
+    FilterMode,
+    FilterParamSpecs,
+    FilterTuning,
+    Item,
+    JobKind,
+    JobPhase,
+    JobResultView,
+    JobStatus,
+    Layout,
+    LayoutInfo,
+    LiveSnapshot,
+    ParamSpec,
+    Point,
+    Preset
+} from '../api/types'
+import { applyEdit, defaultCalibration, domainRange, findItem } from '../state/calibration'
+
+type Args = Record<string, unknown>
+
+/** What the page gives `watch_calibration`: the Channel itself, since a mock never serializes it. */
+interface SnapshotChannel {
+    onmessage: (snapshot: LiveSnapshot) => void
+}
+
+const SNAPSHOT_INTERVAL_MS = 1000 / 30
+
+/** How long a finished job stays in the snapshots, like RESULT_HOLD_SEC in src-tauri. */
+const RESULT_HOLD_MS = 1000
+
+// The default layout of the backend, imported from the Rust crate so the two cannot drift apart.
+const LAYOUT = layoutJson as Layout
+
+/** A running or just-finished fake job. */
+interface MockJob {
+    item: string
+    kind: JobKind
+    phase: JobPhase
+    endsAt: number
+    /** Set once the countdown is over; the result is shown until `holdUntil`. */
+    holdUntil: number | null
+}
+
+/** Parameter descriptions, copied from `param_specs` in crates/calib/src/filter/mod.rs (defaults are strength 0.5). */
+const SMOOTH_SPECS: ParamSpec[] = [
+    { id: 'minCutoff', labelKey: 'filter_param_min_cutoff', unit: 'Hz', min: 0.05, max: 20, step: 0.05, default: 1.7320508 },
+    { id: 'beta', labelKey: 'filter_param_beta', unit: '', min: 0, max: 2, step: 0.01, default: 0.225 },
+    { id: 'dCutoff', labelKey: 'filter_param_d_cutoff', unit: 'Hz', min: 0.1, max: 10, step: 0.1, default: 1 }
+]
+
+const PREDICT_SPECS: ParamSpec[] = [
+    ...SMOOTH_SPECS,
+    { id: 'leadMs', labelKey: 'filter_param_lead_ms', unit: 'ms', min: 0, max: 100, step: 1, default: 25 },
+    { id: 'maxStep', labelKey: 'filter_param_max_step', unit: '', min: 0, max: 1, step: 0.01, default: 0.15 }
+]
+
+/**
+ * Curve points through a single S-curve (smoothstep) preset.
+ * Mirrors the shapes of `presets` in crates/calib/src/curve.rs, signed ones mirrored through the origin.
+ */
+function sCurve(domain: Domain): Point[] {
+    const f = (x: number) => x * x * (3 - 2 * x)
+
+    if (domain === 'unit') return [0, 0.25, 0.5, 0.75, 1].map(x => ({ x, y: f(x) }))
+
+    const halves = [1, 2 / 3, 1 / 3]
+
+    return [...halves.map(x => ({ x: -x, y: -f(x) })), { x: 0, y: 0 }, ...[...halves].reverse().map(x => ({ x, y: f(x) }))]
+}
+
+/**
+ * Approximation of the monotone cubic of the backend: plain linear interpolation between sorted points.
+ *
+ * @param points Curve points.
+ * @param domain Value range; the samples span it evenly.
+ * @param n Number of samples.
+ */
+function sampleLinear(points: Point[], domain: Domain, n: number): Point[] {
+    const sorted = [...points].sort((a, b) => a.x - b.x)
+    const [lo, hi] = domainRange(domain)
+    const count = Math.min(1024, Math.max(2, Math.round(n)))
+
+    return Array.from({ length: count }, (_, i) => {
+        const x = lo + ((hi - lo) * i) / (count - 1)
+        if (sorted.length === 0) return { x, y: x }
+
+        const after = sorted.findIndex(p => p.x >= x)
+        if (after === -1) return { x, y: sorted[sorted.length - 1].y }
+        if (after === 0) return { x, y: sorted[0].y }
+
+        const a = sorted[after - 1]
+        const b = sorted[after]
+        const t = b.x === a.x ? 0 : (x - a.x) / (b.x - a.x)
+
+        return { x, y: a.y + (b.y - a.y) * t }
+    })
+}
+
+/**
+ * The parameter values of a tuning. Strength follows the formulas of `strength_params` in the filter module
+ * (an approximation if those change); custom values are passed through with defaults filled in.
+ *
+ * @param mode Filter mode.
+ * @param tuning How the parameters are chosen.
+ */
+function resolveParams(mode: FilterMode, tuning: FilterTuning): Record<string, number> {
+    const specs = mode === 'smooth' ? SMOOTH_SPECS : mode === 'predict' ? PREDICT_SPECS : []
+
+    const s = tuning.kind === 'strength' ? Math.min(1, Math.max(0, tuning.value)) : 0.5
+    const strength: Record<string, number> = {
+        minCutoff: 10 * Math.pow(0.3 / 10, s),
+        beta: 0.3 * (1 - 0.5 * s),
+        dCutoff: 1,
+        leadMs: s * 50,
+        maxStep: 0.15
+    }
+
+    return Object.fromEntries(
+        specs.map(spec => [spec.id, tuning.kind === 'custom' ? (tuning.params[spec.id] ?? spec.default) : strength[spec.id]])
+    )
+}
+
+const clamp = (value: number, [lo, hi]: [number, number]) => Math.min(hi, Math.max(lo, value))
+
+/**
+ * One axis through a simplified pipeline: no filter, linear map through the range, clamp. Left/right sync is ignored.
+ *
+ * @param raw The simulated raw value.
+ * @param domain Value range of the axis.
+ * @param params Calibration of the axis.
+ * @param centerable Whether the center offset applies.
+ * @param id Axis id.
+ */
+function runAxis(raw: number, domain: Domain, params: AxisParams, centerable: boolean, id: string): AxisOutput {
+    const centered = centerable ? raw - params.center : raw
+    const [lo, hi] = params.range
+
+    const value =
+        domain === 'unit' ? (centered - lo) / (hi - lo) : centered >= 0 ? centered / Math.abs(hi) : centered / Math.abs(lo)
+
+    return { axis: id, filtered: raw, centered, value: clamp(value, domainRange(domain)), final: clamp(value, params.clamp) }
+}
+
+/**
+ * Handlers for every calibration command of the fake backend. Each call makes an independent mock state.
+ * Live snapshots are only pushed while an item is watched.
+ */
+export function createCalibrationHandlers(): Record<string, (args: Args) => unknown> {
+    let calibration: Calibration = defaultCalibration(LAYOUT)
+    let simRateHz = 30
+    let channel: SnapshotChannel | null = null
+    let watched: string | null = null
+    let timer: ReturnType<typeof setInterval> | null = null
+    let job: MockJob | null = null
+
+    const info: LayoutInfo = { layout: LAYOUT, warning: null, unavailableActions: [] }
+
+    /** Seconds a job of this kind lasts, from the global settings. */
+    const jobSeconds = (kind: JobKind) =>
+        kind === 'recenter' ? calibration.global.recenterDelaySec : calibration.global.autoCalibrateSec
+
+    /** The job and result the snapshot shows at time `now`; ends the job when its time is up. */
+    const jobView = (now: number): { status: JobStatus | null; result: JobResultView | null } => {
+        if (!job) return { status: null, result: null }
+
+        if (job.holdUntil === null && now >= job.endsAt) job.holdUntil = now + RESULT_HOLD_MS
+        if (job.holdUntil !== null) {
+            if (now >= job.holdUntil) {
+                job = null
+
+                return { status: null, result: null }
+            }
+
+            return { status: null, result: job.item === watched ? { kind: job.kind, ok: true, message: null } : null }
+        }
+
+        return {
+            status: { kind: job.kind, item: job.item, phase: job.phase, remainingMs: Math.max(0, Math.round(job.endsAt - now)) },
+            result: null
+        }
+    }
+
+    /** One snapshot of an item with a sine wave per axis, each with its own frequency and phase. */
+    const snapshot = (item: Item, now: number): LiveSnapshot => {
+        const t = now / 1000
+        const view = jobView(now)
+
+        return {
+            item: item.id,
+            sides: item.sides.map((side, s) => ({
+                side: side.id,
+                axes: item.axes.map((axis, a) => {
+                    const wave = Math.sin(t * (0.6 + 0.35 * a) + s * 0.8 + a * 1.3)
+                    const raw = axis.domain === 'unit' ? 0.5 + 0.5 * wave : wave
+                    const params = calibration.items[item.id].sides[side.id].axes[axis.id]
+
+                    return runAxis(raw, axis.domain, params, axis.centerable, axis.id)
+                })
+            })),
+            job: view.status,
+            jobResult: view.result
+        }
+    }
+
+    const stop = () => {
+        if (timer) clearInterval(timer)
+        timer = null
+        channel = null
+        watched = null
+    }
+
+    return {
+        get_calibration_layout: () => info,
+        get_calibration: () => calibration,
+
+        edit_calibration: args => {
+            const edit = args.edit as CalibrationEdit
+
+            // Resets need the defaults, which applyEdit leaves to the backend.
+            if (edit.kind === 'resetItem' || edit.kind === 'resetSide') {
+                const defaults = defaultCalibration(LAYOUT).items[edit.item]
+                const current = calibration.items[edit.item]
+                if (!defaults || !current) throw `unknown item ${edit.item}`
+
+                const item =
+                    edit.kind === 'resetItem'
+                        ? defaults
+                        : { ...current, sides: { ...current.sides, [edit.side]: defaults.sides[edit.side] } }
+
+                calibration = { ...calibration, items: { ...calibration.items, [edit.item]: item } }
+            } else {
+                calibration = applyEdit(calibration, edit)
+            }
+
+            return calibration
+        },
+
+        filter_param_specs: (): FilterParamSpecs => ({ smooth: SMOOTH_SPECS, predict: PREDICT_SPECS }),
+        resolve_filter_params: args => resolveParams(args.mode as FilterMode, args.tuning as FilterTuning),
+        sample_curve: args => sampleLinear(args.points as Point[], args.domain as Domain, args.n as number),
+        curve_presets: (args): Preset[] => {
+            const domain = args.domain as Domain
+            const [lo, hi] = domainRange(domain)
+
+            return [
+                {
+                    id: 'linear',
+                    labelKey: 'curve_preset_linear',
+                    points: [
+                        { x: lo, y: lo },
+                        { x: hi, y: hi }
+                    ]
+                },
+                { id: 'easeInOut', labelKey: 'curve_preset_ease_in_out', points: sCurve(domain) }
+            ]
+        },
+
+        watch_calibration: args => {
+            const item = findItem(LAYOUT, args.item as string)
+            if (!item) throw `unknown item ${String(args.item)}`
+
+            stop()
+            channel = args.channel as SnapshotChannel
+            watched = item.id
+            timer = setInterval(() => channel?.onmessage(snapshot(item, Date.now())), SNAPSHOT_INTERVAL_MS)
+        },
+        unwatch_calibration: stop,
+
+        start_calibration_job: args => {
+            // A finished job in its hold time no longer blocks a new one.
+            if (jobView(Date.now()).status) throw 'a calibration job is already running'
+
+            const item = findItem(LAYOUT, args.item as string)
+            const kind = args.kind as JobKind
+            if (!item) throw `unknown item ${String(args.item)}`
+
+            job = {
+                item: item.id,
+                kind,
+                phase: kind === 'recenter' ? 'countdown' : 'recording',
+                endsAt: Date.now() + jobSeconds(kind) * 1000,
+                holdUntil: null
+            }
+        },
+        cancel_calibration_job: () => {
+            job = null
+        },
+        // The fake jobs never change the calibration, so there is nothing to restore.
+        undo_calibration_job: () => calibration,
+
+        set_sim_tracker_rate: args => {
+            simRateHz = args.hz as number
+        },
+        get_calibration_stats: (): CalibrationStats => ({
+            tickMeanUs: 38 + Math.random() * 6,
+            tickMaxUs: 120,
+            engineRateHz: calibration.global.engineRateHz,
+            simRateHz
+        })
+    }
+}

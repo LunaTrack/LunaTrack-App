@@ -1,5 +1,26 @@
-import { invoke } from '@tauri-apps/api/core'
-import type { BuildInfo, DeviceView, NetworkInfo, SessionView, SimFaults, SimStarted, StatsView, UiSettings } from './types'
+import { Channel, invoke } from '@tauri-apps/api/core'
+import type {
+    BuildInfo,
+    Calibration,
+    CalibrationEdit,
+    CalibrationStats,
+    DeviceView,
+    Domain,
+    FilterMode,
+    FilterParamSpecs,
+    FilterTuning,
+    JobKind,
+    LayoutInfo,
+    LiveSnapshot,
+    NetworkInfo,
+    Point,
+    Preset,
+    SessionView,
+    SimFaults,
+    SimStarted,
+    StatsView,
+    UiSettings
+} from './types'
 
 /**
  * Convert a rejection into an `Error`. Tauri rejects with a bare string (the Rust error's Display text).
@@ -81,3 +102,63 @@ export const stopEmbeddedSim = () => call<void>('stop_embedded_sim')
 
 /** Apply fault injection to the running embedded simulator. */
 export const setSimFaults = (faults: SimFaults) => call<void>('set_sim_faults', { faults })
+
+/** Layout plus load warnings and unavailable actions. */
+export const getCalibrationLayout = () => call<LayoutInfo>('get_calibration_layout')
+
+/** The current calibration, complete for the layout. */
+export const getCalibration = () => call<Calibration>('get_calibration')
+
+/** Apply one edit; resolves with the whole normalized calibration. */
+export const editCalibration = (edit: CalibrationEdit) => call<Calibration>('edit_calibration', { edit })
+
+/** Descriptions of the tunable filter parameters. */
+export const filterParamSpecs = () => call<FilterParamSpecs>('filter_param_specs')
+
+/** The concrete parameter values a tuning means for a mode. */
+export const resolveFilterParams = (mode: FilterMode, tuning: FilterTuning) =>
+    call<Record<string, number>>('resolve_filter_params', { mode, tuning })
+
+/** Sample the monotone curve through points at n evenly spaced inputs (2 to 1024). */
+export const sampleCurve = (points: Point[], domain: Domain, n: number) => call<Point[]>('sample_curve', { points, domain, n })
+
+/** The preset curves offered for a domain. */
+export const curvePresets = (domain: Domain) => call<Preset[]>('curve_presets', { domain })
+
+/** Stop the live snapshots; succeeds when nobody watches. */
+export const unwatchCalibration = () => call<void>('unwatch_calibration')
+
+/** Start a job on an item; only one job runs at a time. */
+export const startCalibrationJob = (item: string, kind: JobKind) => call<void>('start_calibration_job', { item, kind })
+
+/** Abandon the running job without changing the calibration. */
+export const cancelCalibrationJob = () => call<void>('cancel_calibration_job')
+
+/** Restore an item to its calibration before the last job; resolves with the whole calibration. */
+export const undoCalibrationJob = (item: string) => call<Calibration>('undo_calibration_job', { item })
+
+/** Set how fast the simulated tracker produces samples (5 to 120 Hz). */
+export const setSimTrackerRate = (hz: number) => call<void>('set_sim_tracker_rate', { hz })
+
+/** Engine timing figures. */
+export const getCalibrationStats = () => call<CalibrationStats>('get_calibration_stats')
+
+/**
+ * Receive a live snapshot of an item on every engine tick. A new watch replaces the previous one on the Rust side.
+ *
+ * @param item Item id.
+ * @param onSnapshot Called for each snapshot.
+ * @returns A function that stops the watch.
+ */
+export async function watchCalibration(item: string, onSnapshot: (snapshot: LiveSnapshot) => void): Promise<() => Promise<void>> {
+    const channel = new Channel<LiveSnapshot>()
+    channel.onmessage = onSnapshot
+
+    await call<void>('watch_calibration', { item, channel })
+
+    return async () => {
+        // Silence the channel first so a late message cannot reach a caller that already left.
+        channel.onmessage = () => {}
+        await unwatchCalibration()
+    }
+}

@@ -141,3 +141,233 @@ export const NO_FAULTS: Required<SimFaults> = {
     dropControlReplyRate: 0,
     silent: false
 }
+
+// Calibration. Hand-written mirrors of crates/calib (layout, params, filter, curve, jobs, engine) and
+// src-tauri/src/calibration.rs; keep in sync with them. Field names are camelCase and tagged enums use `kind`.
+
+/** Value range of an axis: unit is [0, 1], signed is [-1, 1]. */
+export type Domain = 'unit' | 'signed'
+
+/** How an item can be calibrated automatically. */
+export type AutoMethod = 'lookAround' | 'eyelid'
+
+/** A button of an item, internally tagged by `kind`. */
+export type Action = { kind: 'recenter' } | { kind: 'autoCalibrate'; method: AutoMethod }
+
+/** One side of an item (left eye, a single center, ...). */
+export interface Side {
+    id: string
+    /** An i18n key or plain text; see `layoutLabel`. */
+    label: string
+}
+
+/** One calibrated value of an item. */
+export interface Axis {
+    id: string
+    /** An i18n key or plain text. */
+    label: string
+    domain: Domain
+    /** Has a center offset. */
+    centerable: boolean
+}
+
+/** A calibratable thing: sides that each carry the same axes. */
+export interface Item {
+    /** Unique in the whole layout; routes use it. */
+    id: string
+    label: string
+    sides: Side[]
+    axes: Axis[]
+    /** Both sides can be blended toward their mean. */
+    lrSync: boolean
+    /** The UI shows a 2-D gaze view. */
+    gazeView: boolean
+    actions: Action[]
+    /** Shown only in the advanced view. */
+    advanced: boolean
+}
+
+/** A titled collection of items. */
+export interface Group {
+    id: string
+    label: string
+    items: Item[]
+}
+
+/** The whole calibration layout. */
+export interface Layout {
+    version: number
+    groups: Group[]
+}
+
+/** Which filter an axis uses; `inherit` takes the global default. */
+export type FilterMode = 'inherit' | 'none' | 'smooth' | 'predict'
+
+/** How filter parameters are chosen, internally tagged by `kind`. */
+export type FilterTuning = { kind: 'strength'; value: number } | { kind: 'custom'; params: Record<string, number> }
+
+/** Filter choice and tuning of one axis (or the global default). */
+export interface FilterSettings {
+    mode: FilterMode
+    tuning: FilterTuning
+}
+
+/** Description of one tunable filter parameter. */
+export interface ParamSpec {
+    /** Key in a custom tuning. */
+    id: string
+    /** i18n key of the display name. */
+    labelKey: string
+    /** Short unit text such as `Hz`; empty if unitless. */
+    unit: string
+    min: number
+    max: number
+    step: number
+    /** Value used when a custom tuning omits the parameter. */
+    default: number
+}
+
+/** Result of `filter_param_specs`. */
+export interface FilterParamSpecs {
+    smooth: ParamSpec[]
+    predict: ParamSpec[]
+}
+
+/** A curve point. */
+export interface Point {
+    x: number
+    y: number
+}
+
+/** A preset curve. */
+export interface Preset {
+    id: string
+    /** i18n key of the display name. */
+    labelKey: string
+    points: Point[]
+}
+
+/** How the centered value becomes the output value. */
+export type MapMode = 'simple' | 'graph'
+
+/** Calibration of one axis of one side. */
+export interface AxisParams {
+    filter: FilterSettings
+    /** Raw value that counts as neutral (centerable axes only). */
+    center: number
+    /** Simple mode: centered [lo, hi] that maps to the whole output domain. */
+    range: [number, number]
+    /** Graph mode: the curve points. */
+    curve: Point[]
+    /** Output bounds [lo, hi]. */
+    clamp: [number, number]
+}
+
+/** Calibration of one side, keyed by axis id. */
+export interface SideCalib {
+    mode: MapMode
+    axes: Record<string, AxisParams>
+}
+
+/** Calibration of one item, keyed by side id. */
+export interface ItemCalib {
+    /** Left/right blend, 0 to 1. */
+    lrSync: number
+    sides: Record<string, SideCalib>
+}
+
+/** Engine-wide settings. */
+export interface Global {
+    engineRateHz: number
+    /** Filter of axes whose mode is `inherit`; never `inherit` itself. */
+    filterDefaults: FilterSettings
+    recenterDelaySec: number
+    autoCalibrateSec: number
+}
+
+/** The whole persisted calibration, complete for the layout. */
+export interface Calibration {
+    version: number
+    global: Global
+    items: Record<string, ItemCalib>
+}
+
+/** One change to the calibration (argument of `edit_calibration`), internally tagged by `kind`. */
+export type CalibrationEdit =
+    | { kind: 'axis'; item: string; side: string; axis: string; params: AxisParams }
+    | { kind: 'mode'; item: string; side: string; mode: MapMode }
+    | { kind: 'lrSync'; item: string; value: number }
+    | { kind: 'global'; global: Global }
+    | { kind: 'resetSide'; item: string; side: string }
+    | { kind: 'resetItem'; item: string }
+
+/** An action the engine cannot run; `kind` holds the layout's action. */
+export interface UnavailableAction {
+    item: string
+    kind: Action
+}
+
+/** Result of `get_calibration_layout`. */
+export interface LayoutInfo {
+    layout: Layout
+    /** Why the override file was ignored, if it was. */
+    warning: string | null
+    unavailableActions: UnavailableAction[]
+}
+
+/** What a job does. */
+export type JobKind = 'recenter' | 'lookAround'
+
+/** Which part of a job is running. */
+export type JobPhase = 'countdown' | 'recording'
+
+/** Progress of the running job. */
+export interface JobStatus {
+    kind: JobKind
+    item: string
+    phase: JobPhase
+    remainingMs: number
+}
+
+/** Outcome of a finished job, present in snapshots for about a second. */
+export interface JobResultView {
+    kind: JobKind
+    /** Whether the new calibration was applied. */
+    ok: boolean
+    /** Why it failed; null on success. */
+    message: string | null
+}
+
+/** One axis in every stage of the pipeline. */
+export interface AxisOutput {
+    axis: string
+    filtered: number
+    centered: number
+    value: number
+    /** Serialized as `final` (a reserved word in Rust). */
+    final: number
+}
+
+/** The axes of one side. */
+export interface SideSnapshot {
+    side: string
+    axes: AxisOutput[]
+}
+
+/** Sent on every engine tick for the watched item. */
+export interface LiveSnapshot {
+    item: string
+    sides: SideSnapshot[]
+    /** The running job (of any item). */
+    job: JobStatus | null
+    /** The job that just ended, only in snapshots of its own item. */
+    jobResult: JobResultView | null
+}
+
+/** Engine timing figures for the Developer view. */
+export interface CalibrationStats {
+    tickMeanUs: number
+    tickMaxUs: number
+    engineRateHz: number
+    simRateHz: number
+}

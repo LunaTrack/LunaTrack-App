@@ -14,6 +14,7 @@ import type {
     UiSettings
 } from '../api/types'
 import { DEFAULT_SETTINGS } from '../state/settings'
+import { createCalibrationHandlers } from './calibration'
 
 type Args = Record<string, unknown>
 
@@ -206,6 +207,8 @@ export function installBackend(scenario: string | null): void {
         unsubscribe_frames: () => {
             channel = null
         },
+
+        ...createCalibrationHandlers(),
 
         'plugin:window|is_maximized': () => maximized,
         'plugin:window|toggle_maximize': () => {
