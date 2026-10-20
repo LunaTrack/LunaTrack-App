@@ -81,10 +81,13 @@
                     {/if}
                 </span>
 
+                <span class="separator" aria-hidden="true"></span>
+
                 <div class="bar">
                     <RangeBar
                         domain={axis.domain}
                         range={graph ? undefined : params?.range}
+                        clamp={params?.clamp}
                         live={live ? { filtered: live.filtered, final: live.final } : null}
                         label={m.calib_range_label({ axis: layoutLabel(axis.label) })}
                         onInput={range => previewRange(axis, range)}
@@ -96,14 +99,16 @@
                     {/if}
                 </div>
 
-                <ConfirmButton
-                    compact
-                    label={m.calib_reset()}
-                    confirmLabel={m.calib_reset_confirm()}
-                    onConfirm={() => resetAxis(axis)}
-                >
-                    {#snippet icon()}<RotateCcw size="1em" aria-hidden="true" />{/snippet}
-                </ConfirmButton>
+                <span class="reset">
+                    <ConfirmButton
+                        compact
+                        label={m.calib_reset()}
+                        confirmLabel={m.calib_reset_confirm()}
+                        onConfirm={() => resetAxis(axis)}
+                    >
+                        {#snippet icon()}<RotateCcw size="1em" aria-hidden="true" />{/snippet}
+                    </ConfirmButton>
+                </span>
             </div>
         {/each}
 
@@ -180,11 +185,28 @@
         gap: var(--s-3);
     }
 
+    /* The bar is taller than its track (handles and bubbles stand above it), so the name, separator and reset
+       are boxes as tall as the track at the bottom of the row: their centres line up with the track's */
     .row {
+        --track: 1.1rem;
+
         display: grid;
-        grid-template-columns: 13rem minmax(0, 1fr) auto;
+        grid-template-columns: 13rem auto minmax(0, 1fr) auto;
         align-items: end;
         gap: var(--s-4);
+    }
+
+    .separator {
+        width: 1px;
+        height: var(--track);
+        background: var(--ink-faint);
+        opacity: 0.5;
+    }
+
+    .reset {
+        display: flex;
+        align-items: center;
+        height: var(--track);
     }
 
     /* The range sits at the end of the name column, so it lines up from row to row */
@@ -193,7 +215,7 @@
         align-items: center;
         justify-content: space-between;
         gap: var(--s-2);
-        padding-bottom: 0.1rem;
+        height: var(--track);
         color: var(--ink-dim);
         font-size: var(--fs-sm);
     }

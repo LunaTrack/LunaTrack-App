@@ -217,7 +217,7 @@ Status: done on `feature/ui-shell`, checked by hand in the Tauri window against 
 
 Status: implemented on `feature/calibration`; awaiting the user's review in the Tauri window. The full description is in docs/calibration.md.
 
-- **Pipeline per axis:** raw (input rate) → filter (engine rate, default 60 fps) → minus center → map → clamp → L/R sync blend.
+- **Pipeline per axis:** raw (input rate) → filter (engine rate, default 60 fps) → minus center → map → L/R sync blend → clamp (last, so nothing leaves the bounds).
   - Mapping has two modes. Simple maps an ease range, and keeps signed axes piecewise so 0 stays 0. Graph fit uses a monotone cubic curve (Fritsch–Carlson).
   - Rust does every calculation. The graph editor draws curves sampled by Rust.
 - **Filters:**

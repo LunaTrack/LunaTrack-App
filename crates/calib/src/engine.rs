@@ -87,10 +87,12 @@ pub struct AxisOutput {
     /// After subtracting the center (equals `filtered` if not centerable).
     pub centered: f32,
 
-    /// After the map and the clamp.
+    /// After the map (sensitivity range or curve), before the blend and the clamp.
     pub value: f32,
 
-    /// After the left/right blend; this is what drives the avatar.
+    /// After the left/right blend and then the clamp; this is what drives the
+    /// avatar. The clamp comes last so nothing, the blend included, can push
+    /// the output out of its bounds.
     #[serde(rename = "final")]
     pub final_value: f32,
 }
@@ -176,10 +178,14 @@ struct Slot {
 
     /// Graph-mode curve built from the points it was cached for.
     curve: Option<(Vec<Point>, MonotoneCubic)>,
+
+    /// Output bounds of the latest tick, applied after the blend.
+    clamp: [f32; 2],
 }
 
 impl Slot {
-    /// Runs the pipeline up to (not including) the left/right blend.
+    /// Runs the pipeline up to (not including) the left/right blend and the
+    /// clamp; `final_value` is the clamped value, which the blend may redo.
     fn compute(
         &mut self,
         t: f64,
@@ -231,13 +237,13 @@ impl Slot {
                     .map_or(centered, |(_, c)| c.eval(centered))
             }
         };
-        let value = params.clamp_output(mapped);
+        self.clamp = params.clamp;
 
         AxisOutput {
             filtered,
             centered,
-            value,
-            final_value: value,
+            value: mapped,
+            final_value: params.clamp_output(mapped),
         }
     }
 }
@@ -280,6 +286,7 @@ impl Engine {
                         last_raw: None,
                         fallback: AxisParams::default_for(axis.domain),
                         curve: None,
+                        clamp: axis.domain.range().into(),
                     });
                 }
             }
@@ -346,8 +353,14 @@ impl Engine {
                 let (left, right) = (info.range.start + a, info.range.start + info.axes + a);
                 let mean = (values[left].value + values[right].value) / 2.0;
 
-                values[left].final_value += (mean - values[left].value) * sync;
-                values[right].final_value += (mean - values[right].value) * sync;
+                // The blend starts from the unclamped values and is clamped last,
+                // so each side ends inside its own bounds.
+                for index in [left, right] {
+                    let [lo, hi] = self.slots[index].clamp;
+                    let blended = values[index].value + (mean - values[index].value) * sync;
+
+                    values[index].final_value = blended.clamp(lo, hi);
+                }
             }
         }
 

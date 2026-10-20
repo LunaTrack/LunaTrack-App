@@ -20,6 +20,8 @@
         onCommit?: (range: Range) => void
         /** Text of a value in the readout, the bubbles and for screen readers, for example "0.25". */
         format?: (value: number) => string
+        /** Output bounds; the white lane is hatched outside them, where the final value can never go. */
+        clamp?: Range
     }
 
     let {
@@ -30,7 +32,8 @@
         label,
         onInput,
         onCommit,
-        format = v => formatSigned(v)
+        format = v => formatSigned(v),
+        clamp: outputBounds
     }: Props = $props()
 
     /** The lower and the upper handle. */
@@ -79,6 +82,9 @@
 
         return { from: Math.min(origin, end), to: Math.max(origin, end) }
     }
+
+    // Hatched only where the clamp actually cuts the track.
+    const dead = $derived(outputBounds ? { lo: fraction(outputBounds[0]), hi: fraction(outputBounds[1]) } : null)
 
     const filtered = $derived(live ? span(live.filtered) : null)
     const final = $derived(live ? span(live.final) : null)
@@ -224,7 +230,13 @@
             {#if filtered}<span class="fill raw" style:--from={filtered.from} style:--to={filtered.to}></span>{/if}
         </span>
 
-        <span class="lane">
+        <span class="lane output">
+            <!-- The clamp limits the output only, so its dead zones sit in the white lane -->
+            {#if dead}
+                {#if dead.lo > 0}<span class="dead" style:--from={0} style:--to={dead.lo}></span>{/if}
+                {#if dead.hi < 1}<span class="dead" style:--from={dead.hi} style:--to={1}></span>{/if}
+            {/if}
+
             {#if final}<span class="fill calib" style:--from={final.from} style:--to={final.to}></span>{/if}
         </span>
     </span>
@@ -365,6 +377,25 @@
 
     .lane {
         position: relative;
+    }
+
+    /* Rounded like the fills, so a dead zone at the end of the track follows the pill */
+    .output {
+        overflow: hidden;
+        border-radius: var(--r-pill);
+    }
+
+    /* Faint diagonal stripes: a place the final value cannot reach */
+    .dead {
+        position: absolute;
+        inset-block: 0;
+        left: calc(var(--from) * 100%);
+        right: calc((1 - var(--to)) * 100%);
+        background: repeating-linear-gradient(
+            135deg,
+            color-mix(in oklab, var(--ink) 22%, transparent) 0 1.5px,
+            transparent 1.5px 5px
+        );
     }
 
     /* Each lane is clipped to a pill from its start to its end, so both ends stay round at any length */

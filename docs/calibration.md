@@ -9,7 +9,7 @@ A tracker reports raw numbers, and every face is different. Calibration makes th
 Each axis of each side (for example gaze `x` of the left eye) runs through the same stages:
 
 ```text
-raw ──► filter ──► minus center ──► map ──► clamp ──► L/R sync ──► final
+raw ──► filter ──► minus center ──► map ──► L/R sync ──► clamp ──► final
  │         │                                                          │
  input     engine rate                                        drives the avatar
  rate      (default 60 Hz)
@@ -21,8 +21,8 @@ raw ──► filter ──► minus center ──► map ──► clamp ──
 | Filter | Smooths the raw value (section 2). It is evaluated at the engine rate, so the output is smooth even when input is slower. |
 | Minus center | Subtracts `center`. Only axes with `centerable: true` have a center; others pass through. |
 | Map | Turns the centered value into the output domain, by the side's mode (below). |
-| Clamp | Limits the result to `clamp`, `[lo, hi]`, in both modes. |
-| L/R sync | For items with `lrSync`, blends each side toward the mean of both sides by the item's sync amount (0 to 1). `final = value + (mean - value) * sync`. |
+| L/R sync | For items with `lrSync`, blends each side toward the mean of both sides by the item's sync amount (0 to 1): `value + (mean - value) * sync`, from the unclamped mapped values. |
+| Clamp | Limits the result to the side's own `clamp`, `[lo, hi]`, in both modes. It is the last stage, so nothing (the blend included) can push the output out of its bounds. |
 
 The two map modes:
 
@@ -31,9 +31,9 @@ The two map modes:
 
 ### What the bars and dots show
 
-Every stage is sent to the UI in the live snapshot as `filtered`, `centered`, `value` and `final`.
+Every stage is sent to the UI in the live snapshot as `filtered`, `centered`, `value` (after the map) and `final` (after the blend and the clamp).
 
-- **Range bar.** The bar has two separate lanes: a barely visible grey lane on top for the `filtered` value and a white lane below, twice as high, for the `final` value. Signed bars fill from the centre line, unit bars from the left. The gold sign-shaped handles, pointing down at their value, are the editable range handles. The range is called "sensitivity" in the UI (the internal field is `range`): the centered span that maps to the whole output.
+- **Range bar.** The bar has two separate lanes: a barely visible grey lane on top for the `filtered` value and a white lane below, twice as high, for the `final` value. Signed bars fill from the centre line, unit bars from the left. The gold sign-shaped handles, pointing down at their value, are the editable range handles. The range is called "sensitivity" in the UI (the internal field is `range`): the centered span that maps to the whole output. Outside the clamp bounds the white lane is hatched with faint diagonal stripes, the part of the bar the final value cannot reach.
 - **Gaze view.** The grey dot is the `centered` position (x and y), the white dot is the `final` position. The gap between them is what the map, clamp and sync did.
 
 ## 2. Filters

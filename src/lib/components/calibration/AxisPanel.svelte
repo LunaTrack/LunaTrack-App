@@ -3,6 +3,7 @@
     import type { Axis, AxisParams, CalibrationEdit, FilterSettings, Point } from '$lib/api/types'
     import { layoutLabel } from '$lib/calibration/labels'
     import { m } from '$lib/paraglide/messages'
+    import { defaultAxisParams } from '$lib/state/calibration'
     import { calibration } from '$lib/state/calibration.svelte'
     import { Collapsible, ConfirmButton, Panel } from '$lib/ui'
     import CurveEditor from './CurveEditor.svelte'
@@ -30,6 +31,9 @@
     let error = $state<string | null>(null)
 
     const name = $derived(layoutLabel(axis.label))
+
+    // What a section reset goes back to: the identity calibration of this axis.
+    const defaults = $derived(defaultAxisParams(axis.domain))
     const live = $derived(liveAxis(calibration.live, item, side, axis.id))
     const liveBar = $derived(live ? { filtered: live.filtered, final: live.final } : null)
 
@@ -74,17 +78,29 @@
     <Collapsible bind:open={open.clamp}>
         {#snippet title()}{m.calib_clamp()}{/snippet}
         {#snippet aside()}
-            <RangeChip
-                value={params.clamp}
-                domain={axis.domain}
-                label={m.calib_clamp_label({ axis: name })}
-                onCommit={clamp => change({ clamp })}
-            />
+            <span class="aside">
+                <RangeChip
+                    value={params.clamp}
+                    domain={axis.domain}
+                    label={m.calib_clamp_label({ axis: name })}
+                    onCommit={clamp => change({ clamp })}
+                />
+
+                <ConfirmButton
+                    compact
+                    label={m.calib_reset_clamp()}
+                    confirmLabel={m.calib_reset_confirm()}
+                    onConfirm={() => change({ clamp: defaults.clamp })}
+                >
+                    {#snippet icon()}<RotateCcw size="1em" aria-hidden="true" />{/snippet}
+                </ConfirmButton>
+            </span>
         {/snippet}
 
         <RangeBar
             domain={axis.domain}
             range={params.clamp}
+            clamp={params.clamp}
             live={liveBar}
             label={m.calib_clamp_label({ axis: name })}
             onInput={clamp => preview({ clamp })}
@@ -110,17 +126,29 @@
                 <Collapsible bind:open={open.sensitivity}>
                     {#snippet title()}{m.calib_sensitivity()}{/snippet}
                     {#snippet aside()}
-                        <RangeChip
-                            value={params.range}
-                            domain={axis.domain}
-                            label={m.calib_range_label({ axis: name })}
-                            onCommit={range => change({ range })}
-                        />
+                        <span class="aside">
+                            <RangeChip
+                                value={params.range}
+                                domain={axis.domain}
+                                label={m.calib_range_label({ axis: name })}
+                                onCommit={range => change({ range })}
+                            />
+
+                            <ConfirmButton
+                                compact
+                                label={m.calib_reset_sensitivity()}
+                                confirmLabel={m.calib_reset_confirm()}
+                                onConfirm={() => change({ range: defaults.range })}
+                            >
+                                {#snippet icon()}<RotateCcw size="1em" aria-hidden="true" />{/snippet}
+                            </ConfirmButton>
+                        </span>
                     {/snippet}
 
                     <RangeBar
                         domain={axis.domain}
                         range={params.range}
+                        clamp={params.clamp}
                         live={liveBar}
                         label={m.calib_range_label({ axis: name })}
                         onInput={range => preview({ range })}
@@ -156,6 +184,13 @@
 </Panel>
 
 <style>
+    /* The range and its reset sit together at the end of the section heading */
+    .aside {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--s-1);
+    }
+
     .body {
         display: grid;
         gap: var(--s-5);

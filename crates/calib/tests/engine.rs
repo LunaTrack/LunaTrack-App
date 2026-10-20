@@ -58,13 +58,12 @@ fn pipeline_stages_are_reported() {
     assert!((x.centered - 0.1).abs() < 1e-6);
     assert!((x.value - 0.2).abs() < 1e-6);
 
-    // Past the range end the clamp takes over.
+    // Past the range end the clamp takes over; it shapes the final value only.
     engine.ingest(&gaze_frame(0.9, 0.9), 0.1);
     let out = engine.tick(0.1, &calibration);
-    assert_eq!(
-        out.get(&key("gaze", "left", "x")).expect("output").value,
-        0.8
-    );
+    let x = out.get(&key("gaze", "left", "x")).expect("output");
+    assert!(x.value > 0.8);
+    assert_eq!(x.final_value, 0.8);
 
     // The right eye has the default center of 0.
     assert_eq!(
@@ -258,4 +257,33 @@ fn unknown_raw_keys_are_ignored() {
     engine.ingest(&frame, 0.0);
 
     assert_eq!(engine.tick(0.0, &unfiltered()).len(), 9);
+}
+
+#[test]
+fn clamp_applies_after_the_blend() {
+    // Property: with L/R sync the final value still stays inside each side's
+    // own clamp, even when the other side is allowed further.
+    let mut engine = Engine::new(&Layout::embedded());
+    let mut calibration = unfiltered();
+
+    {
+        let item = calibration.items.get_mut("gaze").expect("item");
+        item.lr_sync = 1.0;
+        item.sides
+            .get_mut("left")
+            .and_then(|s| s.axes.get_mut("x"))
+            .expect("axis")
+            .clamp = [-1.0, 0.3];
+    }
+
+    engine.ingest(&gaze_frame(0.2, 0.8), 0.0);
+    let out = engine.tick(0.0, &calibration);
+    let (l, r) = (
+        out.get(&key("gaze", "left", "x")).expect("l"),
+        out.get(&key("gaze", "right", "x")).expect("r"),
+    );
+
+    // The mean is 0.5: the right side reaches it, the left stops at its clamp.
+    assert!((r.final_value - 0.5).abs() < 1e-6);
+    assert_eq!(l.final_value, 0.3);
 }

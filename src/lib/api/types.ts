@@ -352,8 +352,9 @@ export interface AxisOutput {
     axis: string
     filtered: number
     centered: number
+    /** After the map (sensitivity or curve), before the blend and the clamp. */
     value: number
-    /** Serialized as `final` (a reserved word in Rust). */
+    /** After the L/R blend and then the clamp, which comes last. Serialized as `final` (a reserved word in Rust). */
     final: number
 }
 
