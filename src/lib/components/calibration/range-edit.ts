@@ -1,3 +1,6 @@
+import type { Domain } from '$lib/api/types'
+import { domainRange } from '$lib/state/calibration'
+
 /** A lower and an upper handle value. */
 export type Range = [number, number]
 
@@ -59,4 +62,19 @@ export function parseValue(text: string): number | null {
     const parsed = Number(clean)
 
     return Number.isFinite(parsed) ? parsed : null
+}
+
+/**
+ * Turn the two typed ends of a range into a range, as the range chip does.
+ *
+ * @param texts What the user typed for the lower and the upper end.
+ * @param fallback The range before editing; an end that is not a number keeps its old value.
+ * @param domain Value range of the axis; both ends are clamped into it.
+ * @returns The ends in order; the backend still applies its own rules (such as 0 inside a signed range).
+ */
+export function parseRange(texts: [string, string], fallback: Range, domain: Domain): Range {
+    const [min, max] = domainRange(domain)
+    const [a, b] = texts.map((text, i) => Math.min(max, Math.max(min, parseValue(text) ?? fallback[i])))
+
+    return a <= b ? [a, b] : [b, a]
 }

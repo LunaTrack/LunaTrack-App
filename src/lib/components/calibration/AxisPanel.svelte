@@ -9,6 +9,7 @@
     import FilterControls from './FilterControls.svelte'
     import { liveAxis } from './live'
     import RangeBar from './RangeBar.svelte'
+    import RangeChip from './RangeChip.svelte'
 
     interface Props {
         item: string
@@ -72,6 +73,14 @@
 {#snippet clamping()}
     <Collapsible bind:open={open.clamp}>
         {#snippet title()}{m.calib_clamp()}{/snippet}
+        {#snippet aside()}
+            <RangeChip
+                value={params.clamp}
+                domain={axis.domain}
+                label={m.calib_clamp_label({ axis: name })}
+                onCommit={clamp => change({ clamp })}
+            />
+        {/snippet}
 
         <RangeBar
             domain={axis.domain}
@@ -100,6 +109,14 @@
             {#if !graph}
                 <Collapsible bind:open={open.sensitivity}>
                     {#snippet title()}{m.calib_sensitivity()}{/snippet}
+                    {#snippet aside()}
+                        <RangeChip
+                            value={params.range}
+                            domain={axis.domain}
+                            label={m.calib_range_label({ axis: name })}
+                            onCommit={range => change({ range })}
+                        />
+                    {/snippet}
 
                     <RangeBar
                         domain={axis.domain}

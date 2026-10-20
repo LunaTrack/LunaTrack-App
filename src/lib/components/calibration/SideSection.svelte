@@ -9,10 +9,10 @@
     import type { CalibrationEdit } from '$lib/api/types'
     import { m } from '$lib/paraglide/messages'
     import { calibration } from '$lib/state/calibration.svelte'
-    import { formatRange } from '$lib/state/calibration'
     import { Badge, Button, ConfirmButton } from '$lib/ui'
     import { liveAxis } from './live'
     import RangeBar from './RangeBar.svelte'
+    import RangeChip from './RangeChip.svelte'
 
     interface Props {
         item: Item
@@ -72,7 +72,12 @@
 
                     <!-- The range follows the handles while they are dragged; in graph mode the curve replaces it -->
                     {#if !graph && params}
-                        <span class="range num">{formatRange(params.range)}</span>
+                        <RangeChip
+                            value={params.range}
+                            domain={axis.domain}
+                            label={m.calib_range_label({ axis: layoutLabel(axis.label) })}
+                            onCommit={range => setRange(axis, range)}
+                        />
                     {/if}
                 </span>
 
@@ -197,16 +202,6 @@
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
-    }
-
-    /* A quiet chip, so the numbers read as a value and not as part of the name */
-    .range {
-        flex: none;
-        padding: 0.05rem var(--s-2);
-        border-radius: var(--r-pill);
-        background: var(--void);
-        color: var(--ink-dim);
-        font-size: var(--fs-xs);
     }
 
     .bar {

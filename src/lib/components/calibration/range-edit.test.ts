@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { moveHandle, nearestHandle, parseValue, snapValue } from './range-edit'
+import { moveHandle, nearestHandle, parseRange, parseValue, snapValue } from './range-edit'
 
 const bounds: [number, number] = [-1, 1]
 const STEP = 0.005
@@ -43,5 +43,19 @@ describe('parseValue', () => {
         expect(parseValue('−0.5')).toBe(-0.5)
         expect(parseValue('abc')).toBeNull()
         expect(parseValue('')).toBeNull()
+    })
+})
+
+describe('parseRange', () => {
+    // Property: typed ends are parsed, clamped into the domain and put in order.
+    it('orders and clamps the typed ends', () => {
+        expect(parseRange(['0.5', '−0.25'], [-1, 1], 'signed')).toEqual([-0.25, 0.5])
+        expect(parseRange(['-3', '2'], [-1, 1], 'signed')).toEqual([-1, 1])
+        expect(parseRange(['0,2', '0.9'], [0, 1], 'unit')).toEqual([0.2, 0.9])
+    })
+
+    // Property: an end that is not a number keeps its value from before the edit.
+    it('keeps the old value of an unreadable end', () => {
+        expect(parseRange(['abc', '0.4'], [-0.6, 0.7], 'signed')).toEqual([-0.6, 0.4])
     })
 })
