@@ -37,6 +37,7 @@
     "calib_graph_point_value": "input {x}, output {y}",
     "calib_graph_preset": "Preset",
     "calib_graph_reset": "Reset",
+    "calib_graph_symmetric": "Symmetric",
     "calib_group_eye": "Eyes",
     "calib_group_jaw": "Jaw",
     "calib_handle_high": "{label}, upper limit",

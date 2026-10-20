@@ -2,12 +2,17 @@ import { describe, expect, it } from 'vitest'
 import {
     insertAtWidestGap,
     insertPoint,
+    insertSymmetric,
+    insertSymmetricAtWidestGap,
     interpolate,
     linearCurve,
     MIN_GAP,
     movePoint,
+    moveSymmetric,
     nudgePoint,
-    removePoint
+    removePoint,
+    removeSymmetric,
+    symmetrize
 } from './curve-edit'
 
 const line = linearCurve('signed')
@@ -148,5 +153,81 @@ describe('interpolate', () => {
         expect(interpolate(samples, -3)).toBe(0)
         expect(interpolate(samples, 3)).toBe(2)
         expect(interpolate([], 0.5)).toBe(0)
+    })
+})
+
+/** Whether a curve is odd: every point has its mirror through the origin. */
+function odd(points: { x: number; y: number }[]): boolean {
+    return points.every(p => points.some(q => Math.abs(q.x + p.x) < 1e-9 && Math.abs(q.y + p.y) < 1e-9))
+}
+
+const sym = symmetrize([
+    { x: -1, y: -1 },
+    { x: 0.5, y: 0.3 },
+    { x: 1, y: 1 }
+])
+
+describe('symmetrize', () => {
+    // Property: the kept half survives, the other half is its mirror, and the origin is in the middle.
+    it('mirrors the chosen half through the origin', () => {
+        expect(sym).toEqual([
+            { x: -1, y: -1 },
+            { x: -0.5, y: -0.3 },
+            { x: 0, y: 0 },
+            { x: 0.5, y: 0.3 },
+            { x: 1, y: 1 }
+        ])
+
+        const fromLeft = symmetrize(
+            [
+                { x: -1, y: -0.6 },
+                { x: 1, y: 1 }
+            ],
+            'left'
+        )
+        expect(fromLeft.at(-1)).toEqual({ x: 1, y: 0.6 })
+    })
+
+    // Property: a symmetric curve is unchanged by another pass.
+    it('is idempotent', () => {
+        expect(symmetrize(sym)).toEqual(sym)
+    })
+})
+
+describe('symmetric edits', () => {
+    // Property: moving a point moves its mirror, and the result stays odd and ordered.
+    it('moves the mirror point along', () => {
+        const next = moveSymmetric(sym, 3, { x: 0.6, y: 0.1 }, 'signed')
+
+        expect(next[1]).toEqual({ x: -0.6, y: -0.1 })
+        expect(odd(next) && ordered(next)).toBe(true)
+    })
+
+    // Property: the origin of a symmetric curve cannot be moved or removed.
+    it('keeps the origin fixed', () => {
+        expect(moveSymmetric(sym, 2, { x: 0.2, y: 0.4 }, 'signed')).toBe(sym)
+        expect(removeSymmetric(sym, 2)).toBe(sym)
+    })
+
+    // Property: adding and removing work on both halves at once, and each half keeps a point.
+    it('adds and removes in pairs', () => {
+        const added = insertSymmetric(sym, { x: -0.2, y: -0.4 }, 'signed')
+        expect(added).toHaveLength(7)
+        expect(odd(added)).toBe(true)
+
+        const removed = removeSymmetric(added, 1)
+        expect(removed).toHaveLength(5)
+        expect(odd(removed)).toBe(true)
+
+        const minimal = symmetrize(linearCurve('signed'))
+        expect(removeSymmetric(minimal, 0)).toBe(minimal)
+    })
+
+    // Property: the widest gap is filled on the right and mirrored on the left.
+    it('fills the widest gap on both sides', () => {
+        const next = insertSymmetricAtWidestGap(sym, x => x, 'signed')
+
+        expect(next).toHaveLength(7)
+        expect(odd(next) && ordered(next)).toBe(true)
     })
 })

@@ -33,7 +33,7 @@ The two map modes:
 
 Every stage is sent to the UI in the live snapshot as `filtered`, `centered`, `value` and `final`.
 
-- **Range bar.** The bar has two separate lanes: a barely visible grey lane on top for the `filtered` value and a white lane below, twice as high, for the `final` value. Signed bars fill from the centre line, unit bars from the left. The gold wedges are the editable range handles. The range is called "sensitivity" in the UI (the internal field is `range`): the centered span that maps to the whole output.
+- **Range bar.** The bar has two separate lanes: a barely visible grey lane on top for the `filtered` value and a white lane below, twice as high, for the `final` value. Signed bars fill from the centre line, unit bars from the left. The gold sign-shaped handles, pointing down at their value, are the editable range handles. The range is called "sensitivity" in the UI (the internal field is `range`): the centered span that maps to the whole output.
 - **Gaze view.** The grey dot is the `centered` position (x and y), the white dot is the `final` position. The gap between them is what the map, clamp and sync did.
 
 ## 2. Filters
@@ -220,7 +220,7 @@ The user's calibration lives in `calibration.json` in the state directory. It is
         "<side id>": {
           "mode": "simple" | "graph",
           "axes": {
-            "<axis id>": { filter, center, range: [lo, hi], curve: [{x, y}, ...], clamp: [lo, hi] }
+            "<axis id>": { filter, center, range: [lo, hi], curve: [{x, y}, ...], clamp: [lo, hi], symmetric }
           }
         }
       }
@@ -229,7 +229,7 @@ The user's calibration lives in `calibration.json` in the state directory. It is
 }
 ```
 
-Every struct accepts missing fields and fills them with defaults, so an old or hand-written file still loads. The default axis is the identity: `center` 0, `range` and `clamp` the whole domain, a straight two-point `curve`, and the filter `inherit`.
+Every struct accepts missing fields and fills them with defaults, so an old or hand-written file still loads. The default axis is the identity: `center` 0, `range` and `clamp` the whole domain, a straight two-point `curve`, and the filter `inherit`. `symmetric` defaults to true on signed axes and false on unit axes.
 
 ### 4.2 Global settings
 
@@ -246,6 +246,7 @@ Every load and every edit normalises the whole calibration, and the normalised r
 
 - A value that is not a finite number is replaced by its default. Out-of-range values are clamped.
 - A swapped pair (`range`, `clamp`) is put in order.
+- On a signed axis with `symmetric` set, the curve is made point-symmetric through the origin (`f(-x) = -f(x)`): its right half is kept and mirrored, with a point at (0, 0) between. A curve with nothing right of 0 mirrors its left half. The graph editor applies the same rule while editing, so a point and its mirror move, appear and disappear together and the origin stays fixed.
 - Signed `range`: the low end is clamped to `[-2, -0.01]` and the high end to `[0.01, 2]`. Zero always stays inside, so the piecewise map keeps 0 at 0. Centered values can exceed 1, hence the 2.
 - Unit `range`: the ends are at least 0.01 apart, inside `[-1, 1]` and `[.., 1]`.
 - `center` is clamped to the domain. `clamp` is clamped to the domain.

@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::curve::{MonotoneCubic, Point, normalize_points_in};
+use crate::curve::{MonotoneCubic, Point, normalize_points_in, symmetrize_points};
 use crate::filter::{FilterMode, FilterSettings, FilterTuning};
 use crate::layout::{Domain, Layout};
 
@@ -114,6 +114,10 @@ pub struct AxisParams {
 
     /// Output bounds `[lo, hi]`, applied in both modes.
     pub clamp: [f32; 2],
+
+    /// Graph mode on a signed axis: keep the curve point-symmetric through
+    /// the origin. Ignored on unit axes.
+    pub symmetric: bool,
 }
 
 impl Default for AxisParams {
@@ -133,6 +137,8 @@ impl AxisParams {
             range: [lo, hi],
             curve: vec![Point::new(lo, lo), Point::new(hi, hi)],
             clamp: [lo, hi],
+            // Gaze and jaw sideways move the same either way, so signed curves start mirrored.
+            symmetric: domain == Domain::Signed,
         }
     }
 
@@ -179,6 +185,9 @@ impl AxisParams {
         self.range = [lo, hi];
 
         self.curve = normalize_points_in(&self.curve, dlo, dhi);
+        if self.symmetric && domain == Some(Domain::Signed) {
+            self.curve = symmetrize_points(&self.curve);
+        }
 
         let mut lo = finite_or(self.clamp[0], default.clamp[0]);
         let mut hi = finite_or(self.clamp[1], default.clamp[1]);

@@ -61,6 +61,36 @@ pub fn normalize_points_in(points: &[Point], lo: f32, hi: f32) -> Vec<Point> {
     kept
 }
 
+/// Makes a signed curve point-symmetric through the origin, so
+/// `f(-x) = -f(x)` and the centre keeps mapping to 0.
+///
+/// The right half (x > 0) is kept and mirrored, with the origin added
+/// between; a curve with nothing right of 0 mirrors its left half instead.
+/// Expects normalised points and returns normalised points; running it twice
+/// changes nothing.
+pub fn symmetrize_points(points: &[Point]) -> Vec<Point> {
+    // Points this close to 0 would collide with the origin or their mirror.
+    let half_gap = MIN_POINT_GAP / 2.0;
+
+    let right: Vec<Point> = points.iter().copied().filter(|p| p.x > half_gap).collect();
+    let half: Vec<Point> = if right.is_empty() {
+        points
+            .iter()
+            .filter(|p| p.x < -half_gap)
+            .map(|p| Point::new(-p.x, -p.y))
+            .collect()
+    } else {
+        right
+    };
+
+    // `half` is sorted by x, so its reversed mirror is sorted too.
+    let mut mirrored: Vec<Point> = half.iter().rev().map(|p| Point::new(-p.x, -p.y)).collect();
+    mirrored.push(Point::new(0.0, 0.0));
+    mirrored.extend_from_slice(&half);
+
+    mirrored
+}
+
 /// [`normalize_points_in`] with the bounds of `domain`.
 pub fn normalize_points(points: &[Point], domain: Domain) -> Vec<Point> {
     let (lo, hi) = domain.range();

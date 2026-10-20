@@ -140,3 +140,109 @@ export function interpolate(samples: Point[], x: number): number {
 
     return samples[samples.length - 1].y
 }
+
+/** Which half of a symmetric curve an edit happened in. */
+export type Half = 'left' | 'right'
+
+/** Points this close to x = 0 count as the origin of a symmetric curve. */
+const ORIGIN_SLACK = MIN_GAP / 2
+
+/**
+ * Whether a point is the fixed origin of a symmetric curve.
+ *
+ * @param point Any curve point.
+ */
+export function isOrigin(point: Point): boolean {
+    return Math.abs(point.x) < ORIGIN_SLACK
+}
+
+/**
+ * The half a point belongs to.
+ *
+ * @param point A point off the origin.
+ */
+export function halfOf(point: Point): Half {
+    return point.x < 0 ? 'left' : 'right'
+}
+
+/**
+ * Make a curve point-symmetric through the origin from one of its halves (mirrors `symmetrize_points` in crates/calib).
+ *
+ * @param points Curve points, ordered by x; not modified.
+ * @param from The half to keep; the other one becomes its mirror. An empty half falls back to the other one.
+ * @returns Points ordered by x with the origin in the middle, so f(-x) = -f(x).
+ */
+export function symmetrize(points: Point[], from: Half = 'right'): Point[] {
+    const right = points.filter(p => p.x > ORIGIN_SLACK)
+    const left = points.filter(p => p.x < -ORIGIN_SLACK).map(p => ({ x: -p.x, y: -p.y }))
+
+    // Mirrored left points arrive in falling x, so they are put back in order.
+    left.reverse()
+    const half = from === 'right' ? (right.length > 0 ? right : left) : left.length > 0 ? left : right
+
+    return [...half.toReversed().map(p => ({ x: -p.x, y: -p.y })), { x: 0, y: 0 }, ...half]
+}
+
+/**
+ * {@link movePoint} on a symmetric curve: the mirror point follows and the origin stays put.
+ *
+ * @param points Symmetric curve points, ordered by x; not modified.
+ * @param index Point to move.
+ * @param to Wanted position; the point cannot cross the origin.
+ * @param domain Value range of the axis.
+ */
+export function moveSymmetric(points: Point[], index: number, to: Point, domain: Domain): Point[] {
+    const point = points[index]
+    if (!point || isOrigin(point)) return points
+
+    return symmetrize(movePoint(points, index, to, domain), halfOf(point))
+}
+
+/**
+ * {@link insertPoint} on a symmetric curve: the mirror point is added too.
+ *
+ * @param points Symmetric curve points, ordered by x; not modified.
+ * @param point The new point; one on the origin is refused.
+ * @param domain Value range of the axis.
+ */
+export function insertSymmetric(points: Point[], point: Point, domain: Domain): Point[] {
+    if (isOrigin(point)) return points
+
+    const next = insertPoint(points, point, domain)
+
+    return next === points ? points : symmetrize(next, halfOf(point))
+}
+
+/**
+ * {@link removePoint} on a symmetric curve: the mirror point goes too, while each half keeps one point.
+ *
+ * @param points Symmetric curve points, ordered by x; not modified.
+ * @param index Point to remove; the origin cannot be removed.
+ */
+export function removeSymmetric(points: Point[], index: number): Point[] {
+    const point = points[index]
+    if (!point || isOrigin(point)) return points
+
+    const half = halfOf(point)
+    const sameHalf = points.filter(p => !isOrigin(p) && halfOf(p) === half).length
+    if (sameHalf <= 1) return points
+
+    return symmetrize(
+        points.filter((_, i) => i !== index),
+        half
+    )
+}
+
+/**
+ * {@link insertAtWidestGap} on a symmetric curve: the gap is looked for in the right half and mirrored.
+ *
+ * @param points Symmetric curve points, ordered by x; not modified.
+ * @param yAt The current curve, giving the height at an x.
+ * @param domain Value range of the axis.
+ */
+export function insertSymmetricAtWidestGap(points: Point[], yAt: (x: number) => number, domain: Domain): Point[] {
+    const right = points.filter(p => p.x > -ORIGIN_SLACK)
+    const next = insertAtWidestGap(right, yAt, domain)
+
+    return next === right ? points : symmetrize(next, 'right')
+}

@@ -266,6 +266,8 @@ export interface AxisParams {
     curve: Point[]
     /** Output bounds [lo, hi]. */
     clamp: [number, number]
+    /** Graph mode on a signed axis: the curve stays point-symmetric through the origin. */
+    symmetric: boolean
 }
 
 /** Calibration of one side, keyed by axis id. */

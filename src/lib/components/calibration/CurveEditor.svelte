@@ -8,8 +8,21 @@
     import { m } from '$lib/paraglide/messages'
     import { calibration } from '$lib/state/calibration.svelte'
     import { domainRange } from '$lib/state/calibration'
-    import { Button, Menu } from '$lib/ui'
-    import { insertAtWidestGap, insertPoint, interpolate, linearCurve, movePoint, nudgePoint, removePoint } from './curve-edit'
+    import { Button, Menu, Switch } from '$lib/ui'
+    import {
+        insertAtWidestGap,
+        insertPoint,
+        insertSymmetric,
+        insertSymmetricAtWidestGap,
+        interpolate,
+        isOrigin,
+        linearCurve,
+        movePoint,
+        moveSymmetric,
+        removePoint,
+        removeSymmetric,
+        symmetrize
+    } from './curve-edit'
 
     interface Props {
         /** Value range of the axis, for both input and output. */
@@ -22,9 +35,15 @@
         onInput?: (points: Point[]) => void
         /** Called with the whole new point list once an edit is done. */
         onCommit: (points: Point[]) => void
+        /** Output bounds; the clamped curve is drawn dashed under the curve itself. */
+        clamp?: [number, number]
+        /** Signed axes only: edits keep the curve point-symmetric through the origin. */
+        symmetric?: boolean
+        /** Called when the symmetry switch is flipped, with the curve to use from then on. */
+        onSymmetricChange?: (symmetric: boolean, points: Point[]) => void
     }
 
-    let { domain, points, live = null, onInput, onCommit }: Props = $props()
+    let { domain, points, live = null, onInput, onCommit, clamp, symmetric = false, onSymmetricChange }: Props = $props()
 
     /** Arrow key step in domain units; Shift multiplies it. */
     const NUDGE = 0.01
@@ -55,6 +74,9 @@
 
     const shown = $derived(working ?? points)
     const [lo, hi] = $derived(domainRange(domain))
+
+    // Symmetry only means something when the domain has a centre to mirror through.
+    const mirrored = $derived(symmetric && domain === 'signed')
     const pad = POINT_RADIUS + 4
 
     const xs = $derived(
@@ -69,7 +91,13 @@
     )
 
     // Until the first answer arrives the points themselves are the best guess of the line.
-    const line = $derived((samples.length > 0 ? samples : shown).map(p => `${xs(p.x)},${ys(p.y)}`).join(' '))
+    const curve = $derived(samples.length > 0 ? samples : shown)
+    const line = $derived(curve.map(p => `${xs(p.x)},${ys(p.y)}`).join(' '))
+
+    // What the axis really outputs: the curve cut at the clamp bounds. Drawing only; the backend clamps the value.
+    const clampedLine = $derived(
+        clamp ? curve.map(p => `${xs(p.x)},${ys(Math.min(clamp[1], Math.max(clamp[0], p.y)))}`).join(' ') : null
+    )
 
     const quarters = $derived([0, 0.25, 0.5, 0.75, 1].map(f => lo + f * (hi - lo)))
 
@@ -144,7 +172,8 @@
     function onPointMove(event: PointerEvent, index: number) {
         if (dragging !== index) return
 
-        working = movePoint(shown, index, toData(event), domain)
+        const to = toData(event)
+        working = mirrored ? moveSymmetric(shown, index, to, domain) : movePoint(shown, index, to, domain)
         onInput?.(working)
     }
 
@@ -158,7 +187,7 @@
     function remove(index: number) {
         commitNudges.flush()
 
-        const next = removePoint(shown, index)
+        const next = mirrored ? removeSymmetric(shown, index) : removePoint(shown, index)
         if (next !== shown) onCommit(next)
     }
 
@@ -181,7 +210,9 @@
         if (!move) return
 
         event.preventDefault()
-        working = nudgePoint(shown, index, move[0], move[1], domain)
+        const point = shown[index]
+        const to = { x: point.x + move[0], y: point.y + move[1] }
+        working = mirrored ? moveSymmetric(shown, index, to, domain) : movePoint(shown, index, to, domain)
         onInput?.(working)
         commitNudges()
     }
@@ -190,13 +221,15 @@
         // Double-clicking a point is not an add
         if ((event.target as Element).closest('.point')) return
 
-        const next = insertPoint(shown, toData(event), domain)
+        const point = toData(event)
+        const next = mirrored ? insertSymmetric(shown, point, domain) : insertPoint(shown, point, domain)
         if (next !== shown) onCommit(next)
     }
 
     function addAtWidestGap() {
         const source = samples.length > 0 ? samples : shown
-        const next = insertAtWidestGap(shown, x => interpolate(source, x), domain)
+        const yAt = (x: number) => interpolate(source, x)
+        const next = mirrored ? insertSymmetricAtWidestGap(shown, yAt, domain) : insertAtWidestGap(shown, yAt, domain)
 
         if (next !== shown) onCommit(next)
     }
@@ -204,7 +237,19 @@
     function choosePreset(id: string) {
         const preset = presets.find(p => p.id === id)
 
-        if (preset) onCommit(preset.points)
+        if (preset) onCommit(mirrored ? symmetrize(preset.points) : preset.points)
+    }
+
+    // Switching symmetry on mirrors the right half at once, so the picture matches what the backend keeps.
+    function setSymmetric(next: boolean) {
+        commitNudges.flush()
+        onSymmetricChange?.(next, next ? symmetrize(shown) : shown)
+    }
+
+    function reset() {
+        const straight = linearCurve(domain)
+
+        onCommit(mirrored ? symmetrize(straight) : straight)
     }
 
     const fmt = (v: number) => v.toFixed(2)
@@ -220,7 +265,14 @@
         />
 
         <Button size="sm" variant="quiet" onclick={addAtWidestGap}>{m.calib_graph_add_point()}</Button>
-        <Button size="sm" variant="quiet" onclick={() => onCommit(linearCurve(domain))}>{m.calib_graph_reset()}</Button>
+        <Button size="sm" variant="quiet" onclick={reset}>{m.calib_graph_reset()}</Button>
+
+        {#if domain === 'signed' && onSymmetricChange}
+            <label class="symmetric">
+                <Switch checked={symmetric} onCheckedChange={setSymmetric} />
+                {m.calib_graph_symmetric()}
+            </label>
+        {/if}
     </div>
 
     <!-- Double-clicking empty space adds a point; keyboard users have the Add point button instead -->
@@ -233,6 +285,11 @@
 
         <line class="diagonal" x1={xs(lo)} y1={ys(lo)} x2={xs(hi)} y2={ys(hi)} />
 
+        <!-- The clamped output sits under the curve, so it only shows where the clamp cuts in -->
+        {#if clampedLine}
+            <polyline class="curve clamped" points={clampedLine} />
+        {/if}
+
         <polyline class="curve" points={line} />
 
         {#if live}
@@ -244,6 +301,7 @@
             <circle
                 class="point"
                 class:active={dragging === index}
+                class:fixed={mirrored && isOrigin(point)}
                 cx={xs(point.x)}
                 cy={ys(point.y)}
                 r={POINT_RADIUS}
@@ -311,6 +369,12 @@
         stroke-linejoin: round;
     }
 
+    /* Same colour as the curve; the dash tells the two apart */
+    .clamped {
+        stroke-dasharray: 5 4;
+        stroke-opacity: 0.8;
+    }
+
     .marker {
         stroke: var(--calib);
         stroke-opacity: 0.35;
@@ -337,5 +401,20 @@
             outline: 2px solid var(--moon);
             outline-offset: 2px;
         }
+
+        /* The origin of a symmetric curve does not move, so it does not look grabbable */
+        &.fixed {
+            fill: var(--ink-faint);
+            cursor: default;
+        }
+    }
+
+    .symmetric {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--s-2);
+        margin-left: auto;
+        color: var(--ink-dim);
+        font-size: var(--fs-sm);
     }
 </style>

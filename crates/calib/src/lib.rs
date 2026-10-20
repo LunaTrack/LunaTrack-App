@@ -11,7 +11,7 @@ pub mod layout;
 pub mod params;
 pub mod source;
 
-pub use curve::{MonotoneCubic, Point, Preset, normalize_points, presets};
+pub use curve::{MonotoneCubic, Point, Preset, normalize_points, presets, symmetrize_points};
 pub use engine::{AxisKey, AxisOutput, Engine, Outputs, RawFrame};
 pub use filter::{
     AxisFilter, FilterMode, FilterSettings, FilterTuning, ParamSpec, build, param_specs,

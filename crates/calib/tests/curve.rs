@@ -1,7 +1,7 @@
 //! Monotone cubic curves, point normalisation and presets.
 
 use calib::curve::MIN_POINT_GAP;
-use calib::{Domain, MonotoneCubic, Point, normalize_points, presets};
+use calib::{Domain, MonotoneCubic, Point, normalize_points, presets, symmetrize_points};
 
 fn pts(list: &[(f32, f32)]) -> Vec<Point> {
     list.iter().map(|&(x, y)| Point::new(x, y)).collect()
@@ -138,4 +138,45 @@ fn presets_are_valid_for_both_domains() {
             }
         }
     }
+}
+
+#[test]
+fn symmetrize_mirrors_the_right_half_through_the_origin() {
+    // Property: the result is odd (f(-x) = -f(x)), passes through the
+    // origin, keeps the right half as it was, and is idempotent.
+    let points = vec![
+        Point::new(-1.0, -0.2),
+        Point::new(-0.4, -0.9),
+        Point::new(0.3, 0.5),
+        Point::new(1.0, 0.8),
+    ];
+
+    let symmetric = symmetrize_points(&points);
+
+    assert_eq!(
+        symmetric,
+        vec![
+            Point::new(-1.0, -0.8),
+            Point::new(-0.3, -0.5),
+            Point::new(0.0, 0.0),
+            Point::new(0.3, 0.5),
+            Point::new(1.0, 0.8),
+        ]
+    );
+    assert_eq!(symmetrize_points(&symmetric), symmetric);
+}
+
+#[test]
+fn symmetrize_uses_the_left_half_when_the_right_is_empty() {
+    // Property: a curve with nothing right of 0 is mirrored from its left half.
+    let symmetric = symmetrize_points(&[Point::new(-1.0, -0.6), Point::new(0.0, 0.0)]);
+
+    assert_eq!(
+        symmetric,
+        vec![
+            Point::new(-1.0, -0.6),
+            Point::new(0.0, 0.0),
+            Point::new(1.0, 0.6)
+        ]
+    );
 }

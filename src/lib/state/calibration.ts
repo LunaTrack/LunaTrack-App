@@ -42,7 +42,8 @@ export function defaultAxisParams(domain: Domain): AxisParams {
             { x: lo, y: lo },
             { x: hi, y: hi }
         ],
-        clamp: [lo, hi]
+        clamp: [lo, hi],
+        symmetric: domain === 'signed'
     }
 }
 

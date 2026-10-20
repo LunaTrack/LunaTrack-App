@@ -265,7 +265,10 @@
                         onkeyup={settleKeys}
                         onblur={settleKeys}
                     >
-                        <span class="wedge"></span>
+                        <!-- A sign post pointing down at the value; the stroke in the fill colour rounds its corners -->
+                        <svg class="wedge" viewBox="0 0 10 14" aria-hidden="true">
+                            <path d="M1.5 1.5 H8.5 V8.6 L5 12.5 L1.5 8.6 Z" />
+                        </svg>
                     </div>
 
                     <div class="bubble">
@@ -322,8 +325,8 @@
     .rangebar {
         --bar-h: 1.1rem;
         --pad: 0.2rem;
-        --wedge-w: 1.4rem;
-        --wedge-h: 1rem;
+        --wedge-w: 1rem;
+        --wedge-h: 1.4rem;
         --hit-w: 2.2rem;
 
         display: flex;
@@ -425,16 +428,24 @@
         cursor: grabbing;
     }
 
-    /* A downward star point standing on the track */
+    /* A downward sign post standing on the track */
     .wedge {
+        flex: none;
         width: var(--wedge-w);
         height: var(--wedge-h);
-        background: var(--star);
-        clip-path: polygon(0 0, 100% 0, 50% 100%);
+        overflow: visible;
         transform-origin: 50% 100%;
-        transition:
-            scale 120ms var(--ease),
-            background-color 120ms var(--ease);
+        transition: scale 120ms var(--ease);
+
+        & path {
+            fill: var(--star);
+            stroke: var(--star);
+            stroke-width: 1.5;
+            stroke-linejoin: round;
+            transition:
+                fill 120ms var(--ease),
+                stroke 120ms var(--ease);
+        }
     }
 
     .handle:hover .wedge,
@@ -442,9 +453,10 @@
         scale: 1.1;
     }
 
-    /* A clipped element would lose its outline, so focus is shown by tone */
-    .handle:focus-visible .wedge {
-        background: var(--ink);
+    /* Focus is shown by tone, which reads better on a small shape than an outline */
+    .handle:focus-visible .wedge path {
+        fill: var(--ink);
+        stroke: var(--ink);
     }
 
     /* The bubble sits above the wedge; its bottom padding keeps the pointer inside the handle while it moves up */

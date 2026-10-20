@@ -181,7 +181,15 @@ fn normalization_enforces_ranges_and_domain_rules() {
     assert_eq!(params.range[1], 0.9);
     assert_eq!(params.clamp, [-1.0, 1.0]);
     assert_eq!(params.center, 0.0);
-    assert_eq!(params.curve.len(), 2);
+    // A broken curve falls back to linear, which the default symmetry passes through the origin.
+    assert_eq!(
+        params.curve,
+        vec![
+            Point::new(-1.0, -1.0),
+            Point::new(0.0, 0.0),
+            Point::new(1.0, 1.0)
+        ]
+    );
 }
 
 #[test]
@@ -253,4 +261,32 @@ fn calibration_json_shape_and_missing_fields() {
     assert_eq!(axis["range"], serde_json::json!([-1.0, 1.0]));
     assert_eq!(axis["curve"][0], serde_json::json!({"x": -1.0, "y": -1.0}));
     assert_eq!(axis["filter"]["mode"], "inherit");
+}
+
+#[test]
+fn symmetric_signed_curves_are_mirrored_by_normalisation() {
+    // Property: a signed axis with `symmetric` set gets an odd curve; the
+    // same curve on an axis with it cleared, or on a unit axis, is untouched.
+    let curve = vec![
+        Point::new(-1.0, -1.0),
+        Point::new(0.5, 0.2),
+        Point::new(1.0, 1.0),
+    ];
+    let params = AxisParams {
+        curve: curve.clone(),
+        ..AxisParams::default_for(Domain::Signed)
+    };
+    assert!(params.symmetric);
+
+    let mirrored = params.clone().normalized_for(Domain::Signed).curve;
+    assert_eq!(mirrored[0], Point::new(-1.0, -1.0));
+    assert_eq!(mirrored[1], Point::new(-0.5, -0.2));
+    assert_eq!(mirrored[2], Point::new(0.0, 0.0));
+
+    let free = AxisParams {
+        symmetric: false,
+        ..params
+    };
+    assert_eq!(free.normalized_for(Domain::Signed).curve, curve);
+    assert!(!AxisParams::default_for(Domain::Unit).symmetric);
 }

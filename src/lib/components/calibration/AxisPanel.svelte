@@ -125,6 +125,9 @@
                     live={live ? { x: live.centered, y: live.value } : null}
                     onInput={(curve: Point[]) => preview({ curve })}
                     onCommit={(curve: Point[]) => change({ curve })}
+                    clamp={params.clamp}
+                    symmetric={params.symmetric}
+                    onSymmetricChange={(symmetric: boolean, curve: Point[]) => change({ symmetric, curve })}
                 />
             </div>
         {/if}
