@@ -1,0 +1,73 @@
+{
+  "version": 1,
+  "groups": [
+    {
+      "id": "eye",
+      "label": "calib_group_eye",
+      "items": [
+        {
+          "id": "gaze",
+          "label": "calib_item_gaze",
+          "sides": [
+            { "id": "left", "label": "calib_side_left" },
+            { "id": "right", "label": "calib_side_right" }
+          ],
+          "axes": [
+            { "id": "x", "label": "calib_axis_x", "domain": "signed", "centerable": true },
+            { "id": "y", "label": "calib_axis_y", "domain": "signed", "centerable": true }
+          ],
+          "lrSync": true,
+          "gazeView": true,
+          "actions": [
+            { "kind": "recenter" },
+            { "kind": "autoCalibrate", "method": "lookAround" }
+          ],
+          "advanced": true
+        },
+        {
+          "id": "eyelid",
+          "label": "calib_item_eyelid",
+          "sides": [
+            { "id": "left", "label": "calib_side_left" },
+            { "id": "right", "label": "calib_side_right" }
+          ],
+          "axes": [
+            { "id": "openness", "label": "calib_axis_openness", "domain": "unit" }
+          ],
+          "lrSync": true,
+          "actions": [
+            { "kind": "autoCalibrate", "method": "eyelid" }
+          ],
+          "advanced": true
+        }
+      ]
+    },
+    {
+      "id": "jaw",
+      "label": "calib_group_jaw",
+      "items": [
+        {
+          "id": "jaw_x",
+          "label": "calib_item_jaw_x",
+          "sides": [{ "id": "center", "label": "calib_side_center" }],
+          "axes": [{ "id": "x", "label": "calib_axis_x", "domain": "signed" }],
+          "advanced": true
+        },
+        {
+          "id": "jaw_z",
+          "label": "calib_item_jaw_z",
+          "sides": [{ "id": "center", "label": "calib_side_center" }],
+          "axes": [{ "id": "z", "label": "calib_axis_z", "domain": "signed" }],
+          "advanced": true
+        },
+        {
+          "id": "jaw_open",
+          "label": "calib_item_jaw_open",
+          "sides": [{ "id": "center", "label": "calib_side_center" }],
+          "axes": [{ "id": "openness", "label": "calib_axis_openness", "domain": "unit" }],
+          "advanced": true
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,23 @@
+//! Calibration pipeline of the PC app: raw axis samples go through a filter,
+//! a center offset, a map and a clamp, and finally an optional left/right
+//! blend. Everything here is pure (no I/O, no clock), so the UI, the device
+//! link and the tests can all drive it with explicit timestamps.
+
+pub mod curve;
+pub mod engine;
+pub mod filter;
+pub mod jobs;
+pub mod layout;
+pub mod params;
+pub mod source;
+
+pub use curve::{MonotoneCubic, Point, Preset, normalize_points, presets};
+pub use engine::{AxisKey, AxisOutput, Engine, Outputs, RawFrame};
+pub use filter::{
+    AxisFilter, FilterMode, FilterSettings, FilterTuning, ParamSpec, build, param_specs,
+    resolve_params,
+};
+pub use jobs::{Job, JobError, JobKind, JobPhase, JobResult, JobStatus, JobStep};
+pub use layout::{Action, AutoMethod, Axis, Domain, Group, Item, Layout, LayoutError, Side};
+pub use params::{AxisParams, Calibration, Global, ItemCalib, MapMode, SideCalib};
+pub use source::{RawSource, SynthSource};
