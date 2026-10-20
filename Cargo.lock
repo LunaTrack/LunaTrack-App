@@ -936,6 +936,7 @@ dependencies = [
 name = "facial_v2_pc"
 version = "0.1.0"
 dependencies = [
+ "calib",
  "client",
  "codec",
  "protocol",

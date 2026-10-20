@@ -6,6 +6,7 @@
 //! exposes the client's operations as commands. Decoded frames travel as raw
 //! binary over a channel, see [`frames`].
 
+pub mod calibration;
 pub mod commands;
 pub mod frames;
 pub mod settings;
@@ -172,6 +173,9 @@ pub fn run() {
 
     let builder = tauri::Builder::default().setup(|app| {
         let state = build_state(app.handle());
+
+        // The engine runs for the whole process, also when the client failed.
+        state.calibration().spawn();
         app.manage(state);
 
         if let Some(window) = app.get_webview_window("main") {
@@ -202,6 +206,20 @@ pub fn run() {
         commands::set_ui_settings,
         commands::subscribe_frames,
         commands::unsubscribe_frames,
+        commands::get_calibration_layout,
+        commands::get_calibration,
+        commands::edit_calibration,
+        commands::filter_param_specs,
+        commands::resolve_filter_params,
+        commands::sample_curve,
+        commands::curve_presets,
+        commands::watch_calibration,
+        commands::unwatch_calibration,
+        commands::start_calibration_job,
+        commands::cancel_calibration_job,
+        commands::undo_calibration_job,
+        commands::set_sim_tracker_rate,
+        commands::get_calibration_stats,
     ]);
 
     #[cfg(feature = "embedded-sim")]
@@ -225,6 +243,20 @@ pub fn run() {
         commands::set_ui_settings,
         commands::subscribe_frames,
         commands::unsubscribe_frames,
+        commands::get_calibration_layout,
+        commands::get_calibration,
+        commands::edit_calibration,
+        commands::filter_param_specs,
+        commands::resolve_filter_params,
+        commands::sample_curve,
+        commands::curve_presets,
+        commands::watch_calibration,
+        commands::unwatch_calibration,
+        commands::start_calibration_job,
+        commands::cancel_calibration_job,
+        commands::undo_calibration_job,
+        commands::set_sim_tracker_rate,
+        commands::get_calibration_stats,
         sim::start_embedded_sim,
         sim::stop_embedded_sim,
         sim::set_sim_faults,

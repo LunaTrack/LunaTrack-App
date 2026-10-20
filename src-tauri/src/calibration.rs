@@ -1,0 +1,954 @@
+//! The calibration service: layout and calibration files, the background
+//! engine that turns synthetic raw samples into calibrated values, timed
+//! calibration jobs, and the live snapshots the UI watches.
+//!
+//! Files in the state directory:
+//!
+//! - `calibration_layout.json` overrides the layout embedded in the binary.
+//!   A broken override is ignored and reported as a warning.
+//! - `calibration.json` holds the user's calibration. A corrupt file is moved
+//!   to `calibration.json.corrupt` and the defaults take over.
+//!
+//! With an empty state directory (the client failed to start) everything
+//! stays in memory and no file is ever written.
+//!
+//! # Threading
+//!
+//! [`CalibrationService`] is plain shared state behind a mutex, so commands
+//! and tests use it without any runtime. [`CalibrationService::spawn`] starts
+//! ONE thread that owns the [`Runtime`] (engine, source, job stepping) and
+//! drives it from two deadlines: the next source sample (`sim_rate_hz`) and
+//! the next engine tick (`engineRateHz`). A tick that runs late never causes a
+//! burst: the missed ticks are skipped. The thread lives for the whole
+//! process and never blocks exit.
+//!
+//! Time `t` is in seconds since the service was created.
+
+use std::collections::{BTreeMap, VecDeque};
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use calib::{
+    Action, AutoMethod, Calibration, Engine, Global, ItemCalib, Job, JobKind, JobStatus, JobStep,
+    Layout, MapMode, Outputs, RawSource, SynthSource,
+};
+use serde::{Deserialize, Serialize};
+use tauri::ipc::Channel;
+
+use crate::state::lock;
+
+/// Layout override file inside the state directory.
+const LAYOUT_FILE: &str = "calibration_layout.json";
+
+/// Calibration file inside the state directory.
+const CALIBRATION_FILE: &str = "calibration.json";
+
+/// Suffix of the temporary file used for atomic saves.
+const TEMP_SUFFIX: &str = ".tmp";
+
+/// Suffix a corrupt calibration file is renamed with.
+const CORRUPT_SUFFIX: &str = ".corrupt";
+
+/// Allowed rate of the synthetic source in Hz.
+pub const SIM_RATE_RANGE: (f32, f32) = (5.0, 120.0);
+
+/// Rate of the synthetic source until a command changes it.
+pub const DEFAULT_SIM_RATE_HZ: f32 = 30.0;
+
+/// Seed of the synthetic source, so every run shows the same motion.
+const SYNTH_SEED: u64 = 0x5EED;
+
+/// How long a finished job's result stays in the snapshots, in seconds.
+pub const RESULT_HOLD_SEC: f64 = 1.0;
+
+/// Length of the window the tick statistics cover, in seconds.
+const STATS_WINDOW_SEC: f64 = 1.0;
+
+/// Longest the runtime thread sleeps in one go, so a rate change takes effect
+/// quickly even at a slow rate.
+const MAX_SLEEP: Duration = Duration::from_millis(50);
+
+/// An action of the layout that the engine cannot run (yet).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnavailableAction {
+    /// The item that offers the action.
+    pub item: String,
+
+    /// The action itself, as the layout spells it.
+    pub kind: Action,
+}
+
+/// The layout plus what the UI needs to know about it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LayoutInfo {
+    /// The layout in effect.
+    pub layout: Layout,
+
+    /// Why the override file was ignored, if it was.
+    pub warning: Option<String>,
+
+    /// Actions in the layout that cannot run.
+    pub unavailable_actions: Vec<UnavailableAction>,
+}
+
+/// One change to the calibration, as the UI sends it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum CalibrationEdit {
+    /// Replaces the parameters of one axis.
+    #[serde(rename_all = "camelCase")]
+    Axis {
+        /// Item id.
+        item: String,
+        /// Side id.
+        side: String,
+        /// Axis id.
+        axis: String,
+        /// The new parameters.
+        params: calib::AxisParams,
+    },
+
+    /// Switches the map mode of one side.
+    #[serde(rename_all = "camelCase")]
+    Mode {
+        /// Item id.
+        item: String,
+        /// Side id.
+        side: String,
+        /// The new mode.
+        mode: MapMode,
+    },
+
+    /// Sets the left/right blend of an item.
+    #[serde(rename_all = "camelCase")]
+    LrSync {
+        /// Item id.
+        item: String,
+        /// Blend strength, 0 to 1.
+        value: f32,
+    },
+
+    /// Replaces the engine-wide settings.
+    #[serde(rename_all = "camelCase")]
+    Global {
+        /// The new settings.
+        global: Global,
+    },
+
+    /// Resets one side of an item to the defaults.
+    #[serde(rename_all = "camelCase")]
+    ResetSide {
+        /// Item id.
+        item: String,
+        /// Side id.
+        side: String,
+    },
+
+    /// Resets a whole item to the defaults.
+    #[serde(rename_all = "camelCase")]
+    ResetItem {
+        /// Item id.
+        item: String,
+    },
+}
+
+/// Timing figures for the Developer view.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CalibrationStats {
+    /// Mean duration of an engine tick over the last second, in microseconds.
+    pub tick_mean_us: f32,
+
+    /// Longest tick over the last second, in microseconds.
+    pub tick_max_us: u32,
+
+    /// Configured engine rate.
+    pub engine_rate_hz: f32,
+
+    /// Configured rate of the synthetic source.
+    pub sim_rate_hz: f32,
+}
+
+/// Outcome of a finished job, shown to the UI for [`RESULT_HOLD_SEC`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JobOutcome {
+    /// What the job did.
+    pub kind: JobKind,
+
+    /// Whether the new calibration was applied.
+    pub ok: bool,
+
+    /// Why the job failed; `None` on success.
+    pub message: Option<String>,
+}
+
+/// The values of one axis, in every stage of the pipeline.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AxisSnapshot {
+    /// Axis id.
+    pub axis: String,
+
+    /// The stages: `filtered`, `centered`, `value` and `final`.
+    #[serde(flatten)]
+    pub output: calib::AxisOutput,
+}
+
+/// The axes of one side.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SideSnapshot {
+    /// Side id.
+    pub side: String,
+
+    /// Axes in layout order.
+    pub axes: Vec<AxisSnapshot>,
+}
+
+/// What the UI receives on every engine tick for the item it watches.
+///
+/// `job` is the running job (of any item, so the UI can disable its buttons).
+/// `job_result` is present only in snapshots of the job's own item, for
+/// [`RESULT_HOLD_SEC`] after the job ended, so a UI cannot miss it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveSnapshot {
+    /// The watched item.
+    pub item: String,
+
+    /// Sides in layout order.
+    pub sides: Vec<SideSnapshot>,
+
+    /// The running job, if any.
+    pub job: Option<JobStatus>,
+
+    /// The job that just ended, if any.
+    pub job_result: Option<JobOutcome>,
+}
+
+/// Who receives the live snapshots.
+struct Watcher {
+    /// Distinguishes this subscription from a later one, so a failed send to
+    /// an old channel cannot clear a newer watcher.
+    id: u64,
+    item: String,
+    channel: Channel<LiveSnapshot>,
+}
+
+/// The job that is running and what the snapshots say about it.
+struct ActiveJob {
+    job: Job,
+    kind: JobKind,
+    item: String,
+    status: Option<JobStatus>,
+}
+
+/// A job outcome waiting out its display window.
+struct RecentResult {
+    item: String,
+    outcome: JobOutcome,
+    until: f64,
+}
+
+/// Everything that changes while the app runs.
+struct Inner {
+    calibration: Calibration,
+
+    /// The item's calibration before the last job changed it.
+    undo: BTreeMap<String, ItemCalib>,
+
+    watcher: Option<Watcher>,
+    next_watcher_id: u64,
+    job: Option<ActiveJob>,
+    recent: Option<RecentResult>,
+    sim_rate_hz: f32,
+
+    /// `(time, duration in microseconds)` of the ticks in the stats window.
+    tick_samples: VecDeque<(f64, u32)>,
+}
+
+/// State shared by the service handle and the runtime thread.
+struct Shared {
+    layout: Layout,
+    warning: Option<String>,
+    unavailable: Vec<UnavailableAction>,
+
+    /// Empty means "memory only".
+    dir: PathBuf,
+
+    epoch: Instant,
+    inner: Mutex<Inner>,
+}
+
+/// Handle to the calibration state; cheap to share between commands.
+pub struct CalibrationService {
+    shared: Arc<Shared>,
+}
+
+impl CalibrationService {
+    /// Loads layout and calibration from `dir`; an empty `dir` keeps
+    /// everything in memory.
+    pub fn new(dir: &Path) -> Self {
+        let persistent = !dir.as_os_str().is_empty();
+
+        let (layout, warning) = if persistent {
+            load_layout(dir)
+        } else {
+            (Layout::embedded(), None)
+        };
+        let calibration = if persistent {
+            load_calibration(dir)
+        } else {
+            Calibration::default()
+        }
+        .resolve(&layout);
+
+        let unavailable = layout
+            .items()
+            .flat_map(|item| {
+                item.actions
+                    .iter()
+                    .filter(|action| job_kind_of(action).is_none())
+                    .map(|action| UnavailableAction {
+                        item: item.id.clone(),
+                        kind: action.clone(),
+                    })
+            })
+            .collect();
+
+        Self {
+            shared: Arc::new(Shared {
+                layout,
+                warning,
+                unavailable,
+                dir: dir.to_owned(),
+                epoch: Instant::now(),
+                inner: Mutex::new(Inner {
+                    calibration,
+                    undo: BTreeMap::new(),
+                    watcher: None,
+                    next_watcher_id: 0,
+                    job: None,
+                    recent: None,
+                    sim_rate_hz: DEFAULT_SIM_RATE_HZ,
+                    tick_samples: VecDeque::new(),
+                }),
+            }),
+        }
+    }
+
+    /// The layout, its warning and the actions that cannot run.
+    pub fn layout_info(&self) -> LayoutInfo {
+        LayoutInfo {
+            layout: self.shared.layout.clone(),
+            warning: self.shared.warning.clone(),
+            unavailable_actions: self.shared.unavailable.clone(),
+        }
+    }
+
+    /// The current calibration.
+    pub fn calibration(&self) -> Calibration {
+        lock(&self.shared.inner).calibration.clone()
+    }
+
+    /// Seconds since the service was created.
+    pub fn now(&self) -> f64 {
+        self.shared.epoch.elapsed().as_secs_f64()
+    }
+
+    /// Applies, normalises, stores and persists one edit; returns the whole
+    /// calibration. Editing an item drops its undo snapshot.
+    ///
+    /// Like the UI settings, the edit stays in memory even if saving fails.
+    pub fn edit(&self, edit: CalibrationEdit) -> Result<Calibration, String> {
+        let shared = &self.shared;
+
+        // Checked before anything changes, so a rejected edit has no effect.
+        shared.check_edit(&edit)?;
+
+        let mut guard = lock(&shared.inner);
+        let inner = &mut *guard;
+
+        match edit {
+            CalibrationEdit::Axis {
+                item,
+                side,
+                axis,
+                params,
+            } => {
+                inner.undo.remove(&item);
+                inner
+                    .calibration
+                    .items
+                    .entry(item)
+                    .or_default()
+                    .sides
+                    .entry(side)
+                    .or_default()
+                    .axes
+                    .insert(axis, params);
+            }
+            CalibrationEdit::Mode { item, side, mode } => {
+                inner.undo.remove(&item);
+                inner
+                    .calibration
+                    .items
+                    .entry(item)
+                    .or_default()
+                    .sides
+                    .entry(side)
+                    .or_default()
+                    .mode = mode;
+            }
+            CalibrationEdit::LrSync { item, value } => {
+                inner.undo.remove(&item);
+                inner.calibration.items.entry(item).or_default().lr_sync = value;
+            }
+            CalibrationEdit::Global { global } => inner.calibration.global = global,
+            CalibrationEdit::ResetSide { item, side } => {
+                inner.undo.remove(&item);
+
+                // `resolve` refills the removed side with defaults.
+                if let Some(entry) = inner.calibration.items.get_mut(&item) {
+                    entry.sides.remove(&side);
+                }
+            }
+            CalibrationEdit::ResetItem { item } => {
+                inner.undo.remove(&item);
+                inner.calibration.items.remove(&item);
+            }
+        }
+
+        inner.calibration = std::mem::take(&mut inner.calibration).resolve(&shared.layout);
+
+        let stored = inner.calibration.clone();
+        shared.persist(&stored)?;
+
+        Ok(stored)
+    }
+
+    /// Sets the rate of the synthetic source (not persisted).
+    pub fn set_sim_rate(&self, hz: f32) -> Result<(), String> {
+        if !hz.is_finite() {
+            return Err("the rate must be a number".to_owned());
+        }
+
+        lock(&self.shared.inner).sim_rate_hz = hz.clamp(SIM_RATE_RANGE.0, SIM_RATE_RANGE.1);
+
+        Ok(())
+    }
+
+    /// Timing figures of the engine over the last second.
+    pub fn stats(&self) -> CalibrationStats {
+        let inner = lock(&self.shared.inner);
+        let samples = &inner.tick_samples;
+
+        let max = samples.iter().map(|&(_, us)| us).max().unwrap_or(0);
+        let mean = if samples.is_empty() {
+            0.0
+        } else {
+            samples.iter().map(|&(_, us)| us as f32).sum::<f32>() / samples.len() as f32
+        };
+
+        CalibrationStats {
+            tick_mean_us: mean,
+            tick_max_us: max,
+            engine_rate_hz: inner.calibration.global.engine_rate_hz,
+            sim_rate_hz: inner.sim_rate_hz,
+        }
+    }
+
+    /// Makes `channel` receive the live snapshots of `item`, replacing any
+    /// earlier watcher.
+    pub fn watch(&self, item: &str, channel: Channel<LiveSnapshot>) -> Result<(), String> {
+        self.shared.require_item(item)?;
+
+        let mut inner = lock(&self.shared.inner);
+        let id = inner.next_watcher_id;
+
+        inner.next_watcher_id += 1;
+        inner.watcher = Some(Watcher {
+            id,
+            item: item.to_owned(),
+            channel,
+        });
+
+        Ok(())
+    }
+
+    /// Stops the snapshots; succeeds when nobody watches.
+    pub fn unwatch(&self) {
+        lock(&self.shared.inner).watcher = None;
+    }
+
+    /// Starts a job on `item` now.
+    pub fn start_job(&self, item: &str, kind: JobKind) -> Result<(), String> {
+        self.start_job_at(item, kind, self.now())
+    }
+
+    /// Starts a job on `item` at service time `t`. Tests use this to run jobs
+    /// on an injected clock.
+    pub fn start_job_at(&self, item: &str, kind: JobKind, t: f64) -> Result<(), String> {
+        let layout_item = self.shared.require_item(item)?;
+
+        // The item must offer the matching action, and the engine must run it.
+        let offered = layout_item
+            .actions
+            .iter()
+            .any(|action| job_kind_of(action) == Some(kind));
+        if !offered {
+            return Err(format!("item {item:?} does not offer {kind:?}"));
+        }
+
+        let mut inner = lock(&self.shared.inner);
+        if let Some(active) = &inner.job {
+            return Err(format!(
+                "a calibration job is already running on {:?}",
+                active.item
+            ));
+        }
+
+        let base = inner
+            .calibration
+            .items
+            .get(item)
+            .cloned()
+            .unwrap_or_default();
+        let job = Job::start(kind, layout_item, &base, &inner.calibration.global, t)
+            .map_err(|error| error.to_string())?;
+
+        inner.recent = None;
+        inner.job = Some(ActiveJob {
+            job,
+            kind,
+            item: item.to_owned(),
+            status: None,
+        });
+
+        Ok(())
+    }
+
+    /// Abandons the running job; succeeds when none runs.
+    pub fn cancel_job(&self) {
+        lock(&self.shared.inner).job = None;
+    }
+
+    /// Restores `item` to what it was before its last job.
+    pub fn undo_job(&self, item: &str) -> Result<Calibration, String> {
+        self.shared.require_item(item)?;
+
+        let mut guard = lock(&self.shared.inner);
+        let inner = &mut *guard;
+
+        let previous = inner
+            .undo
+            .remove(item)
+            .ok_or_else(|| format!("nothing to undo for item {item:?}"))?;
+
+        inner.calibration.items.insert(item.to_owned(), previous);
+        inner.calibration = std::mem::take(&mut inner.calibration).resolve(&self.shared.layout);
+
+        let stored = inner.calibration.clone();
+        self.shared.persist(&stored)?;
+
+        Ok(stored)
+    }
+
+    /// Builds the runtime that runs the engine; [`Runtime::tick`] and
+    /// [`Runtime::sample`] can be driven by hand with injected time.
+    pub fn runtime(&self, seed: u64) -> Runtime {
+        Runtime {
+            shared: Arc::clone(&self.shared),
+            engine: Engine::new(&self.shared.layout),
+            source: Box::new(SynthSource::new(&self.shared.layout, seed)),
+        }
+    }
+
+    /// Starts the background thread that runs the engine on the real clock.
+    /// Call it once.
+    pub fn spawn(&self) {
+        let runtime = self.runtime(SYNTH_SEED);
+
+        let spawned = thread::Builder::new()
+            .name("calibration-engine".to_owned())
+            .spawn(move || runtime.run());
+        if let Err(error) = spawned {
+            tracing::error!("cannot start the calibration engine: {error}");
+        }
+    }
+}
+
+impl Shared {
+    /// The layout item `id`, or an error naming it.
+    fn require_item(&self, id: &str) -> Result<&calib::Item, String> {
+        self.layout
+            .item(id)
+            .ok_or_else(|| format!("unknown calibration item {id:?}"))
+    }
+
+    /// Rejects edits that name things the layout does not have.
+    fn check_edit(&self, edit: &CalibrationEdit) -> Result<(), String> {
+        let side_of = |item: &calib::Item, side: &str| {
+            if item.sides.iter().any(|s| s.id == side) {
+                Ok(())
+            } else {
+                Err(format!("item {:?} has no side {side:?}", item.id))
+            }
+        };
+
+        match edit {
+            CalibrationEdit::Axis {
+                item, side, axis, ..
+            } => {
+                let item = self.require_item(item)?;
+
+                side_of(item, side)?;
+                item.axis(axis)
+                    .map(|_| ())
+                    .ok_or_else(|| format!("item {:?} has no axis {axis:?}", item.id))
+            }
+            CalibrationEdit::Mode { item, side, .. }
+            | CalibrationEdit::ResetSide { item, side } => side_of(self.require_item(item)?, side),
+            CalibrationEdit::LrSync { item, .. } => {
+                let item = self.require_item(item)?;
+
+                if item.lr_sync {
+                    Ok(())
+                } else {
+                    Err(format!("item {:?} has no left/right sync", item.id))
+                }
+            }
+            CalibrationEdit::ResetItem { item } => self.require_item(item).map(|_| ()),
+            CalibrationEdit::Global { .. } => Ok(()),
+        }
+    }
+
+    /// Saves `calibration` unless the service is memory-only.
+    fn persist(&self, calibration: &Calibration) -> Result<(), String> {
+        if self.dir.as_os_str().is_empty() {
+            return Ok(());
+        }
+
+        save_calibration(&self.dir, calibration)
+            .map_err(|error| format!("cannot save the calibration: {error}"))
+    }
+}
+
+/// Owns the engine and the source; steps them with explicit time.
+pub struct Runtime {
+    shared: Arc<Shared>,
+    engine: Engine,
+    source: Box<dyn RawSource>,
+}
+
+impl Runtime {
+    /// Takes one raw sample from the source at time `t` into the engine.
+    pub fn sample(&mut self, t: f64) {
+        let frame = self.source.sample(t);
+
+        self.engine.ingest(&frame, t);
+    }
+
+    /// Runs one engine tick at time `t`: evaluates the pipeline, advances the
+    /// job and builds the snapshot of the watched item. Returns the snapshot
+    /// it delivered (or tried to deliver).
+    pub fn tick(&mut self, t: f64) -> Option<LiveSnapshot> {
+        let started = Instant::now();
+        let shared = Arc::clone(&self.shared);
+
+        let (snapshot, watcher) = {
+            let mut guard = lock(&shared.inner);
+            let inner = &mut *guard;
+
+            let outputs = self.engine.tick(t, &inner.calibration);
+
+            advance_job(&shared, inner, t, &outputs);
+
+            // The result is shown for a fixed window and then dropped.
+            if inner.recent.as_ref().is_some_and(|r| t >= r.until) {
+                inner.recent = None;
+            }
+
+            let snapshot = inner
+                .watcher
+                .as_ref()
+                .map(|watcher| snapshot_of(&watcher.item, &outputs, inner));
+
+            // Rolling window of tick durations, measured before the send so a
+            // slow webview does not look like a slow engine.
+            let micros = started.elapsed().as_micros().min(u128::from(u32::MAX)) as u32;
+            inner.tick_samples.push_back((t, micros));
+            while inner
+                .tick_samples
+                .front()
+                .is_some_and(|&(ts, _)| t - ts > STATS_WINDOW_SEC)
+            {
+                inner.tick_samples.pop_front();
+            }
+
+            let watcher = inner.watcher.as_ref().map(|w| (w.id, w.channel.clone()));
+
+            (snapshot, watcher)
+        };
+
+        // Sent outside the lock so a slow channel cannot stall the commands.
+        if let (Some(snapshot), Some((id, channel))) = (&snapshot, watcher)
+            && channel.send(snapshot.clone()).is_err()
+        {
+            // The webview went away; it watches again when it is back.
+            let mut inner = lock(&shared.inner);
+
+            if inner.watcher.as_ref().is_some_and(|w| w.id == id) {
+                inner.watcher = None;
+            }
+        }
+
+        snapshot
+    }
+
+    /// Runs forever on the real clock: samples at `sim_rate_hz`, ticks at
+    /// `engineRateHz`, skipping missed deadlines instead of bursting.
+    pub fn run(mut self) {
+        let shared = Arc::clone(&self.shared);
+        let mut next_sample = 0.0_f64;
+        let mut next_tick = 0.0_f64;
+        let mut sample_period = 0.0_f64;
+        let mut tick_period = 0.0_f64;
+
+        loop {
+            let t = shared.epoch.elapsed().as_secs_f64();
+
+            let (sim_hz, engine_hz) = {
+                let inner = lock(&shared.inner);
+
+                (inner.sim_rate_hz, inner.calibration.global.engine_rate_hz)
+            };
+            let new_sample_period = 1.0 / f64::from(sim_hz);
+            let new_tick_period = 1.0 / f64::from(engine_hz);
+
+            // A changed rate pulls the next deadline in, never pushes it out,
+            // so the new interval is in effect by the next tick at the latest.
+            if new_sample_period != sample_period {
+                sample_period = new_sample_period;
+                next_sample = next_sample.min(t + sample_period);
+            }
+            if new_tick_period != tick_period {
+                tick_period = new_tick_period;
+                next_tick = next_tick.min(t + tick_period);
+            }
+
+            // Samples go first so a tick at the same instant sees them.
+            if t >= next_sample {
+                self.sample(t);
+                next_sample = skip_ahead(next_sample, sample_period, t);
+            }
+            if t >= next_tick {
+                self.tick(t);
+                next_tick = skip_ahead(next_tick, tick_period, t);
+            }
+
+            let now = shared.epoch.elapsed().as_secs_f64();
+            let wait = (next_sample.min(next_tick) - now).max(0.0);
+
+            thread::sleep(Duration::from_secs_f64(wait).min(MAX_SLEEP));
+        }
+    }
+}
+
+/// The deadline after `due`, moved past `now` when the loop fell behind.
+fn skip_ahead(due: f64, period: f64, now: f64) -> f64 {
+    let next = due + period;
+
+    if next > now { next } else { now + period }
+}
+
+/// Steps the running job with this tick's outputs and applies its result.
+fn advance_job(shared: &Shared, inner: &mut Inner, t: f64, outputs: &Outputs) {
+    let Some(active) = inner.job.as_mut() else {
+        return;
+    };
+
+    let kind = active.kind;
+    let item = active.item.clone();
+
+    let outcome = match active.job.advance(t, outputs) {
+        JobStep::Running(status) => {
+            active.status = Some(status);
+
+            return;
+        }
+        JobStep::Done(result) => {
+            // The old calibration is the undo snapshot of exactly this item.
+            if let Some(old) = inner.calibration.items.get(&item).cloned() {
+                inner.undo.insert(item.clone(), old);
+            }
+
+            inner.calibration.items.insert(item.clone(), result.calib);
+            inner.calibration = std::mem::take(&mut inner.calibration).resolve(&shared.layout);
+
+            if let Err(error) = shared.persist(&inner.calibration) {
+                tracing::warn!("{error}");
+            }
+
+            JobOutcome {
+                kind,
+                ok: true,
+                message: None,
+            }
+        }
+        JobStep::Failed { message } => JobOutcome {
+            kind,
+            ok: false,
+            message: Some(message),
+        },
+    };
+
+    inner.job = None;
+    inner.recent = Some(RecentResult {
+        item,
+        outcome,
+        until: t + RESULT_HOLD_SEC,
+    });
+}
+
+/// Builds the snapshot of `item` from this tick's outputs.
+fn snapshot_of(item: &str, outputs: &Outputs, inner: &Inner) -> LiveSnapshot {
+    let mut sides: Vec<SideSnapshot> = Vec::new();
+
+    // Outputs of an item are stored side-major in layout order.
+    for (key, output) in outputs.item(item) {
+        if sides.last().is_none_or(|side| side.side != key.side) {
+            sides.push(SideSnapshot {
+                side: key.side.clone(),
+                axes: Vec::new(),
+            });
+        }
+
+        if let Some(side) = sides.last_mut() {
+            side.axes.push(AxisSnapshot {
+                axis: key.axis.clone(),
+                output: *output,
+            });
+        }
+    }
+
+    LiveSnapshot {
+        item: item.to_owned(),
+        sides,
+        job: inner.job.as_ref().and_then(|active| active.status.clone()),
+        job_result: inner
+            .recent
+            .as_ref()
+            .filter(|recent| recent.item == item)
+            .map(|recent| recent.outcome.clone()),
+    }
+}
+
+/// The job that runs `action`, or `None` when the engine cannot run it yet.
+fn job_kind_of(action: &Action) -> Option<JobKind> {
+    match action {
+        Action::Recenter => Some(JobKind::Recenter),
+        Action::AutoCalibrate {
+            method: AutoMethod::LookAround,
+        } => Some(JobKind::LookAround),
+        Action::AutoCalibrate {
+            method: AutoMethod::Eyelid,
+        } => None,
+    }
+}
+
+/// Reads the layout override, falling back to the embedded layout with a
+/// warning when the file is unusable. A missing file is not a problem.
+fn load_layout(dir: &Path) -> (Layout, Option<String>) {
+    let path = dir.join(LAYOUT_FILE);
+
+    let text = match fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return (Layout::embedded(), None);
+        }
+        Err(error) => {
+            let warning = format!("{LAYOUT_FILE}: cannot read: {error}");
+            tracing::warn!("{warning}, using the embedded layout");
+
+            return (Layout::embedded(), Some(warning));
+        }
+    };
+
+    match Layout::parse(&text) {
+        Ok(layout) => (layout, None),
+        Err(error) => {
+            let warning = format!("{LAYOUT_FILE}: {error}");
+            tracing::warn!("{warning}, using the embedded layout");
+
+            (Layout::embedded(), Some(warning))
+        }
+    }
+}
+
+/// Loads the calibration from `dir`. A missing file gives the defaults; an
+/// unreadable or corrupt one is set aside as `calibration.json.corrupt` (so
+/// the next save cannot destroy it) and the defaults are used.
+fn load_calibration(dir: &Path) -> Calibration {
+    let path = dir.join(CALIBRATION_FILE);
+
+    let failure = match fs::read_to_string(&path) {
+        Ok(text) => match serde_json::from_str::<Calibration>(&text) {
+            Ok(calibration) => return calibration,
+            Err(error) => error.to_string(),
+        },
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Calibration::default(),
+        Err(error) => error.to_string(),
+    };
+
+    let mut corrupt = path.clone().into_os_string();
+    corrupt.push(CORRUPT_SUFFIX);
+    let corrupt = PathBuf::from(corrupt);
+
+    // An older .corrupt file is overwritten; remove first so the rename works
+    // on every platform.
+    let _ = fs::remove_file(&corrupt);
+    match fs::rename(&path, &corrupt) {
+        Ok(()) => tracing::warn!(
+            path = %path.display(),
+            error = %failure,
+            "calibration corrupt, moved aside, using defaults"
+        ),
+        Err(error) => tracing::warn!(
+            path = %path.display(),
+            error = %failure,
+            %error,
+            "calibration unusable and cannot be moved aside, using defaults"
+        ),
+    }
+
+    Calibration::default()
+}
+
+/// Writes the calibration atomically: temporary file, then rename, so a crash
+/// never leaves a half-written file.
+fn save_calibration(dir: &Path, calibration: &Calibration) -> io::Result<()> {
+    let path = dir.join(CALIBRATION_FILE);
+    let text = serde_json::to_string_pretty(calibration).map_err(io::Error::other)?;
+
+    fs::create_dir_all(dir)?;
+
+    let mut temp = path.clone().into_os_string();
+    temp.push(TEMP_SUFFIX);
+    let temp = PathBuf::from(temp);
+
+    let written = fs::write(&temp, text).and_then(|()| fs::rename(&temp, &path));
+    if written.is_err() {
+        // Do not leave the temporary file behind.
+        let _ = fs::remove_file(&temp);
+    }
+
+    written
+}

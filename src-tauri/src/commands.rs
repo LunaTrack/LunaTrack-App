@@ -5,11 +5,17 @@
 
 use std::fmt;
 
+use calib::{
+    Calibration, Domain, FilterMode, FilterTuning, JobKind, MonotoneCubic, ParamSpec, Point,
+    Preset, normalize_points, param_specs, presets, resolve_params,
+};
 use client::{DeviceView, SessionView, StatsView, parse_device_id};
 use serde::Serialize;
+use std::collections::BTreeMap;
 use tauri::State;
 use tauri::ipc::{Channel, InvokeResponseBody};
 
+use crate::calibration::{CalibrationEdit, CalibrationStats, LayoutInfo, LiveSnapshot};
 use crate::settings::UiSettings;
 use crate::state::AppState;
 
@@ -228,6 +234,135 @@ pub async fn unsubscribe_frames(state: State<'_, AppState>) -> CommandResult<()>
     state.frames.unsubscribe();
 
     Ok(())
+}
+
+/// The tunable parameters of every filter mode that has any.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FilterParamSpecs {
+    /// Parameters of the smooth filter.
+    pub smooth: Vec<ParamSpec>,
+
+    /// Parameters of the predict filter (a superset of smooth).
+    pub predict: Vec<ParamSpec>,
+}
+
+/// Most points `sample_curve` returns.
+const MAX_CURVE_SAMPLES: u32 = 1024;
+
+/// The calibration layout, why an override was ignored (if it was) and the
+/// actions the engine cannot run.
+#[tauri::command]
+pub async fn get_calibration_layout(state: State<'_, AppState>) -> CommandResult<LayoutInfo> {
+    Ok(state.calibration().layout_info())
+}
+
+/// The current calibration, complete for the layout.
+#[tauri::command]
+pub async fn get_calibration(state: State<'_, AppState>) -> CommandResult<Calibration> {
+    Ok(state.calibration().calibration())
+}
+
+/// Applies one edit and returns the whole normalized calibration.
+#[tauri::command]
+pub async fn edit_calibration(
+    state: State<'_, AppState>,
+    edit: CalibrationEdit,
+) -> CommandResult<Calibration> {
+    Ok(state.calibration().edit(edit)?)
+}
+
+/// Parameter descriptions for building the filter fine-tune UI.
+#[tauri::command]
+pub async fn filter_param_specs() -> CommandResult<FilterParamSpecs> {
+    Ok(FilterParamSpecs {
+        smooth: param_specs(FilterMode::Smooth),
+        predict: param_specs(FilterMode::Predict),
+    })
+}
+
+/// The concrete parameter values `tuning` means for `mode`, so the UI can
+/// show what a strength does.
+#[tauri::command]
+pub async fn resolve_filter_params(
+    mode: FilterMode,
+    tuning: FilterTuning,
+) -> CommandResult<BTreeMap<String, f32>> {
+    Ok(resolve_params(mode, &tuning))
+}
+
+/// Samples the monotone curve through `points` (normalized for `domain`
+/// first) at `n` evenly spaced inputs; `n` is clamped to 2..=1024.
+#[tauri::command]
+pub async fn sample_curve(points: Vec<Point>, domain: Domain, n: u32) -> CommandResult<Vec<Point>> {
+    let points = normalize_points(&points, domain);
+    let n = n.clamp(2, MAX_CURVE_SAMPLES) as usize;
+
+    Ok(MonotoneCubic::new(&points).sample(domain, n))
+}
+
+/// The preset curves offered for `domain`.
+#[tauri::command]
+pub async fn curve_presets(domain: Domain) -> CommandResult<Vec<Preset>> {
+    Ok(presets(domain))
+}
+
+/// Sends a live snapshot of `item` to `channel` on every engine tick. A second
+/// call replaces the first watcher.
+#[tauri::command]
+pub async fn watch_calibration(
+    state: State<'_, AppState>,
+    item: String,
+    channel: Channel<LiveSnapshot>,
+) -> CommandResult<()> {
+    Ok(state.calibration().watch(&item, channel)?)
+}
+
+/// Stops the live snapshots; succeeds when nobody watches.
+#[tauri::command]
+pub async fn unwatch_calibration(state: State<'_, AppState>) -> CommandResult<()> {
+    state.calibration().unwatch();
+
+    Ok(())
+}
+
+/// Starts a calibration job on `item`; only one job runs at a time.
+#[tauri::command]
+pub async fn start_calibration_job(
+    state: State<'_, AppState>,
+    item: String,
+    kind: JobKind,
+) -> CommandResult<()> {
+    Ok(state.calibration().start_job(&item, kind)?)
+}
+
+/// Abandons the running job without changing the calibration.
+#[tauri::command]
+pub async fn cancel_calibration_job(state: State<'_, AppState>) -> CommandResult<()> {
+    state.calibration().cancel_job();
+
+    Ok(())
+}
+
+/// Restores `item` to its calibration before the last job.
+#[tauri::command]
+pub async fn undo_calibration_job(
+    state: State<'_, AppState>,
+    item: String,
+) -> CommandResult<Calibration> {
+    Ok(state.calibration().undo_job(&item)?)
+}
+
+/// Sets how fast the simulated tracker produces samples (5 to 120 Hz).
+#[tauri::command]
+pub async fn set_sim_tracker_rate(state: State<'_, AppState>, hz: f32) -> CommandResult<()> {
+    Ok(state.calibration().set_sim_rate(hz)?)
+}
+
+/// Engine timing figures for the Developer view.
+#[tauri::command]
+pub async fn get_calibration_stats(state: State<'_, AppState>) -> CommandResult<CalibrationStats> {
+    Ok(state.calibration().stats())
 }
 
 /// Lower-case hex of `bytes`, two digits per byte.

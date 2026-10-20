@@ -1,0 +1,370 @@
+//! Calibration service: files, edits, jobs with injected time, snapshots.
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use calib::{AxisParams, Global, JobKind, MapMode};
+use facial_v2_pc_lib::calibration::{CalibrationEdit, CalibrationService, LiveSnapshot, Runtime};
+use tauri::ipc::{Channel, InvokeResponseBody};
+
+/// Removes the temp directory when the test ends, also on a panic.
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!(
+            "facial_v2_pc_calibration_{name}_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+
+        Self(dir)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A service that keeps everything in memory.
+fn in_memory() -> CalibrationService {
+    CalibrationService::new(Path::new(""))
+}
+
+/// An edit that moves the left gaze x center.
+fn center_edit(center: f32) -> CalibrationEdit {
+    CalibrationEdit::Axis {
+        item: "gaze".to_owned(),
+        side: "left".to_owned(),
+        axis: "x".to_owned(),
+        params: AxisParams {
+            center,
+            ..AxisParams::default()
+        },
+    }
+}
+
+/// A global edit with the shortest recenter countdown, so tests stay short.
+fn short_recenter() -> CalibrationEdit {
+    CalibrationEdit::Global {
+        global: Global {
+            recenter_delay_sec: 1.0,
+            ..Global::default()
+        },
+    }
+}
+
+/// The left gaze x center of the service's calibration.
+fn center_of(service: &CalibrationService) -> f32 {
+    service.calibration().items["gaze"].sides["left"].axes["x"].center
+}
+
+/// Drives a runtime for `seconds` of injected time at 60 Hz; returns the end time.
+fn drive(runtime: &mut Runtime, from: f64, seconds: f64) -> f64 {
+    let mut t = from;
+
+    while t < from + seconds {
+        runtime.sample(t);
+        runtime.tick(t);
+        t += 1.0 / 60.0;
+    }
+
+    t
+}
+
+#[test]
+fn edits_survive_a_restart() {
+    // Property: every edit is saved, so a new service on the same directory
+    // sees it, and no temporary file remains.
+    let dir = TempDir::new("round_trip");
+    let service = CalibrationService::new(&dir.0);
+
+    service.edit(center_edit(0.25)).expect("edits");
+
+    let again = CalibrationService::new(&dir.0);
+
+    assert_eq!(center_of(&again), 0.25);
+    assert!(!dir.0.join("calibration.json.tmp").exists());
+}
+
+#[test]
+fn corrupt_file_is_set_aside_and_defaults_are_used() {
+    // Property: an unparsable calibration never blocks startup; the bad file
+    // is kept as .corrupt (replacing an older one) for inspection.
+    let dir = TempDir::new("corrupt");
+    std::fs::write(dir.0.join("calibration.json.corrupt"), "old").expect("writes");
+    std::fs::write(dir.0.join("calibration.json"), "{ not json").expect("writes");
+
+    let service = CalibrationService::new(&dir.0);
+
+    assert_eq!(center_of(&service), 0.0);
+    assert!(!dir.0.join("calibration.json").exists());
+    assert_eq!(
+        std::fs::read_to_string(dir.0.join("calibration.json.corrupt")).expect("reads"),
+        "{ not json"
+    );
+}
+
+#[test]
+fn invalid_layout_override_falls_back_with_a_warning() {
+    // Property: a broken layout file is replaced by the embedded layout and
+    // the warning names the file and the reason.
+    let dir = TempDir::new("bad_layout");
+    std::fs::write(
+        dir.0.join("calibration_layout.json"),
+        r#"{ "version": 99, "groups": [] }"#,
+    )
+    .expect("writes");
+
+    let info = CalibrationService::new(&dir.0).layout_info();
+    let warning = info.warning.expect("warns");
+
+    assert!(warning.contains("calibration_layout.json"), "{warning}");
+    assert!(warning.contains("version"), "{warning}");
+    assert!(info.layout.item("gaze").is_some());
+}
+
+#[test]
+fn valid_layout_override_is_used() {
+    // Property: a valid override replaces the embedded layout without warning,
+    // and a missing file also gives no warning.
+    let dir = TempDir::new("good_layout");
+    assert!(
+        CalibrationService::new(&dir.0)
+            .layout_info()
+            .warning
+            .is_none()
+    );
+
+    std::fs::write(
+        dir.0.join("calibration_layout.json"),
+        r#"{ "version": 1, "groups": [ { "id": "g", "label": "G", "items": [
+            { "id": "only", "label": "Only",
+              "sides": [ { "id": "c", "label": "C" } ],
+              "axes": [ { "id": "a", "label": "A", "domain": "unit" } ] } ] } ] }"#,
+    )
+    .expect("writes");
+
+    let info = CalibrationService::new(&dir.0).layout_info();
+
+    assert!(info.warning.is_none());
+    assert!(info.layout.item("only").is_some());
+    assert!(info.layout.item("gaze").is_none());
+}
+
+#[test]
+fn unimplemented_eyelid_calibration_is_reported_unavailable() {
+    // Property: actions the engine cannot run are listed with their item, and
+    // starting a job on an item that does not offer it is rejected.
+    let service = in_memory();
+    let info = service.layout_info();
+
+    assert_eq!(info.unavailable_actions.len(), 1);
+    assert_eq!(info.unavailable_actions[0].item, "eyelid");
+    assert!(service.start_job("eyelid", JobKind::LookAround).is_err());
+}
+
+#[test]
+fn edits_are_normalised_and_unknown_names_rejected() {
+    // Property: a reversed range is repaired before storing, and an edit that
+    // names something outside the layout fails without changing anything.
+    let service = in_memory();
+
+    let calibration = service
+        .edit(CalibrationEdit::Axis {
+            item: "gaze".to_owned(),
+            side: "left".to_owned(),
+            axis: "x".to_owned(),
+            params: AxisParams {
+                range: [0.8, -0.8],
+                ..AxisParams::default()
+            },
+        })
+        .expect("edits");
+
+    assert_eq!(
+        calibration.items["gaze"].sides["left"].axes["x"].range,
+        [-0.8, 0.8]
+    );
+
+    let before = service.calibration();
+    let bad_edits = [
+        CalibrationEdit::ResetItem {
+            item: "nope".to_owned(),
+        },
+        CalibrationEdit::ResetSide {
+            item: "gaze".to_owned(),
+            side: "middle".to_owned(),
+        },
+        CalibrationEdit::Mode {
+            item: "gaze".to_owned(),
+            side: "nope".to_owned(),
+            mode: MapMode::Graph,
+        },
+        CalibrationEdit::Axis {
+            item: "gaze".to_owned(),
+            side: "left".to_owned(),
+            axis: "nope".to_owned(),
+            params: AxisParams::default(),
+        },
+    ];
+
+    for bad in bad_edits {
+        assert!(service.edit(bad).is_err());
+    }
+    assert_eq!(service.calibration(), before);
+}
+
+#[test]
+fn global_edit_clamps_the_engine_rate() {
+    // Property: the engine rate is forced into its allowed range.
+    let service = in_memory();
+    let global = Global {
+        engine_rate_hz: 10_000.0,
+        ..Global::default()
+    };
+
+    let calibration = service
+        .edit(CalibrationEdit::Global { global })
+        .expect("edits");
+
+    assert_eq!(calibration.global.engine_rate_hz, 240.0);
+}
+
+#[test]
+fn reset_item_restores_defaults() {
+    // Property: resetting an item discards its edits but leaves the others.
+    let service = in_memory();
+
+    service.edit(center_edit(0.3)).expect("edits");
+    service
+        .edit(CalibrationEdit::LrSync {
+            item: "eyelid".to_owned(),
+            value: 0.7,
+        })
+        .expect("edits");
+    service
+        .edit(CalibrationEdit::ResetItem {
+            item: "gaze".to_owned(),
+        })
+        .expect("resets");
+
+    assert_eq!(center_of(&service), 0.0);
+    assert_eq!(service.calibration().items["eyelid"].lr_sync, 0.7);
+}
+
+#[test]
+fn job_applies_a_result_and_undo_restores_it() {
+    // Property: a finished recenter changes the center and saves it, undo puts
+    // the old calibration back once, and an edit of the item drops its undo.
+    let dir = TempDir::new("job");
+    let service = CalibrationService::new(&dir.0);
+    let mut runtime = service.runtime(7);
+
+    service.edit(short_recenter()).expect("edits");
+    service
+        .start_job_at("gaze", JobKind::Recenter, 0.0)
+        .expect("starts");
+    assert!(
+        service.start_job("gaze", JobKind::Recenter).is_err(),
+        "only one job at a time"
+    );
+
+    drive(&mut runtime, 0.0, 1.5);
+
+    let moved = center_of(&service);
+    assert_ne!(moved, 0.0);
+    assert_eq!(center_of(&CalibrationService::new(&dir.0)), moved);
+
+    service.undo_job("gaze").expect("undoes");
+    assert_eq!(center_of(&service), 0.0);
+    assert!(service.undo_job("gaze").is_err(), "snapshot is single use");
+
+    service
+        .start_job_at("gaze", JobKind::Recenter, 2.0)
+        .expect("starts again");
+    drive(&mut runtime, 2.0, 1.5);
+    service.edit(center_edit(0.1)).expect("edits");
+    assert!(service.undo_job("gaze").is_err());
+}
+
+#[test]
+fn watcher_gets_snapshots_with_the_job_result() {
+    // Property: the watched item's snapshots list sides and axes in layout
+    // order, show the running job, and carry the outcome after it ends.
+    let service = in_memory();
+    let mut runtime = service.runtime(7);
+    let received = Arc::new(Mutex::new(Vec::<LiveSnapshot>::new()));
+
+    let sink = Arc::clone(&received);
+    service
+        .watch(
+            "gaze",
+            Channel::new(move |body| {
+                if let InvokeResponseBody::Json(text) = body {
+                    sink.lock()
+                        .expect("lock")
+                        .push(serde_json::from_str(&text).expect("snapshot json"));
+                }
+
+                Ok(())
+            }),
+        )
+        .expect("watches");
+    assert!(
+        service.watch("nope", Channel::new(|_| Ok(()))).is_err(),
+        "unknown item"
+    );
+
+    service.edit(short_recenter()).expect("edits");
+    service
+        .start_job_at("gaze", JobKind::Recenter, 0.0)
+        .expect("starts");
+    drive(&mut runtime, 0.0, 1.5);
+
+    let snapshots = received.lock().expect("lock");
+    let first = &snapshots[0];
+    let sides: Vec<_> = first.sides.iter().map(|s| s.side.as_str()).collect();
+    let axes: Vec<_> = first.sides[0]
+        .axes
+        .iter()
+        .map(|a| a.axis.as_str())
+        .collect();
+
+    assert_eq!(first.item, "gaze");
+    assert_eq!(sides, ["left", "right"]);
+    assert_eq!(axes, ["x", "y"]);
+    assert!(snapshots.iter().any(|s| s.job.is_some()));
+    assert!(
+        snapshots
+            .iter()
+            .any(|s| s.job_result.as_ref().is_some_and(|r| r.ok))
+    );
+}
+
+#[test]
+fn memory_only_service_never_writes_files() {
+    // Property: with no state directory edits and jobs stay in memory and the
+    // working directory gains no calibration file.
+    let service = in_memory();
+
+    service.edit(center_edit(0.2)).expect("edits");
+
+    assert_eq!(center_of(&service), 0.2);
+    assert!(!Path::new("calibration.json").exists());
+    assert!(!Path::new("calibration.json.tmp").exists());
+}
+
+#[test]
+fn sim_rate_is_clamped_and_rejects_nan() {
+    // Property: the simulated rate stays within 5..120 Hz and shows up in the stats.
+    let service = in_memory();
+
+    service.set_sim_rate(1000.0).expect("sets");
+
+    assert_eq!(service.stats().sim_rate_hz, 120.0);
+    assert!(service.set_sim_rate(f32::NAN).is_err());
+}
