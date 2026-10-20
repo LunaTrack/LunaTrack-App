@@ -97,6 +97,8 @@
 
     --header-h: 80px;
     --dock-clearance: 88px;
+    /* Space between the header and the page content */
+    --page-top: var(--s-6);
     /* Distance of all content from the window edge */
     --gutter: var(--s-8);
     --ease: cubic-bezier(0.2, 0.7, 0.2, 1);

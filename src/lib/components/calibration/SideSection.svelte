@@ -68,11 +68,11 @@
 
             <div class="row">
                 <span class="name">
-                    {layoutLabel(axis.label)}
+                    <span class="axis">{layoutLabel(axis.label)}</span>
 
                     <!-- The range follows the handles while they are dragged; in graph mode the curve replaces it -->
                     {#if !graph && params}
-                        <span class="range num">({formatRange(params.range)})</span>
+                        <span class="range num">{formatRange(params.range)}</span>
                     {/if}
                 </span>
 
@@ -91,7 +91,12 @@
                     {/if}
                 </div>
 
-                <ConfirmButton label={m.calib_reset()} confirmLabel={m.calib_reset_confirm()} onConfirm={() => resetAxis(axis)}>
+                <ConfirmButton
+                    compact
+                    label={m.calib_reset()}
+                    confirmLabel={m.calib_reset_confirm()}
+                    onConfirm={() => resetAxis(axis)}
+                >
                     {#snippet icon()}<RotateCcw size="1em" aria-hidden="true" />{/snippet}
                 </ConfirmButton>
             </div>
@@ -177,17 +182,29 @@
         gap: var(--s-4);
     }
 
+    /* The range sits at the end of the name column, so it lines up from row to row */
     .name {
         display: flex;
-        flex-wrap: wrap;
-        align-items: baseline;
-        gap: 0 var(--s-2);
+        align-items: center;
+        justify-content: space-between;
+        gap: var(--s-2);
         padding-bottom: 0.1rem;
         color: var(--ink-dim);
         font-size: var(--fs-sm);
     }
 
+    .axis {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+
+    /* A quiet chip, so the numbers read as a value and not as part of the name */
     .range {
+        flex: none;
+        padding: 0.05rem var(--s-2);
+        border-radius: var(--r-pill);
+        background: var(--void);
         color: var(--ink-dim);
         font-size: var(--fs-xs);
     }

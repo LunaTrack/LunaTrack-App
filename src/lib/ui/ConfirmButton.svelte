@@ -1,13 +1,16 @@
 <script lang="ts">
+    import Check from '@lucide/svelte/icons/check'
     import type { Snippet } from 'svelte'
 
     interface Props {
-        /** Text of the resting button. */
+        /** Text of the resting button; with `compact` it is the tooltip and the accessible name. */
         label: string
         /** Text while the button waits for a second click. */
         confirmLabel: string
-        /** Leading icon, shown in both states. */
+        /** Leading icon of the resting button. */
         icon?: Snippet
+        /** Icon only: a square button whose icon turns into a check while it waits. */
+        compact?: boolean
         disabled?: boolean
         /** Called on the second click, within `timeoutMs` of the first. */
         onConfirm: () => void
@@ -15,7 +18,7 @@
         timeoutMs?: number
     }
 
-    let { label, confirmLabel, icon, disabled = false, onConfirm, timeoutMs = 3000 }: Props = $props()
+    let { label, confirmLabel, icon, compact = false, disabled = false, onConfirm, timeoutMs = 3000 }: Props = $props()
 
     let armed = $state(false)
 
@@ -47,16 +50,31 @@
     }
 </script>
 
-<!-- Both labels share one grid cell, so the button keeps the width of the longer one and the labels crossfade -->
-<button type="button" class="confirm" class:armed {disabled} onclick={click} onblur={() => (armed = false)} {onkeydown}>
-    <span class="label" class:shown={!armed} aria-hidden={armed}>
+<!-- Both states share one grid cell, so the button keeps the size of the larger one and the states crossfade -->
+<button
+    type="button"
+    class="confirm"
+    class:armed
+    class:compact
+    {disabled}
+    title={compact ? (armed ? confirmLabel : label) : undefined}
+    aria-label={compact ? (armed ? confirmLabel : label) : undefined}
+    onclick={click}
+    onblur={() => (armed = false)}
+    {onkeydown}
+>
+    <span class="state" class:shown={!armed} aria-hidden={compact || armed}>
         {@render icon?.()}
-        {label}
+        {#if !compact}{label}{/if}
     </span>
 
-    <span class="label" class:shown={armed} aria-hidden={!armed}>
-        {@render icon?.()}
-        {confirmLabel}
+    <span class="state" class:shown={armed} aria-hidden={compact || !armed}>
+        {#if compact}
+            <Check size="1em" aria-hidden="true" />
+        {:else}
+            {@render icon?.()}
+            {confirmLabel}
+        {/if}
     </span>
 </button>
 
@@ -80,10 +98,23 @@
             color: var(--ink);
         }
 
-        /* Warn tone: the next click does something that cannot be taken back */
-        &.armed {
+        /* Warn tone: the next click does something that cannot be taken back. Hover only deepens it. */
+        &.armed,
+        &.armed:hover:not(:disabled) {
             background: color-mix(in oklab, var(--warn) 16%, transparent);
             color: var(--warn);
+        }
+
+        &.armed:hover:not(:disabled) {
+            background: color-mix(in oklab, var(--warn) 26%, transparent);
+        }
+
+        /* A square that never changes size, so the row around it stays put */
+        &.compact {
+            place-items: center;
+            width: 2rem;
+            height: 2rem;
+            padding: 0;
         }
 
         &:disabled {
@@ -92,14 +123,20 @@
         }
     }
 
-    .label {
+    .state {
         display: inline-flex;
         grid-area: 1 / 1;
         align-items: center;
         justify-content: center;
         gap: var(--s-2);
         opacity: 0;
-        transition: opacity 150ms var(--ease);
+        transition:
+            opacity 150ms var(--ease),
+            scale 150ms var(--ease);
+
+        &:not(.shown) {
+            scale: 0.8;
+        }
 
         &.shown {
             opacity: 1;

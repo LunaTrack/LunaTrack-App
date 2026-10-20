@@ -373,7 +373,7 @@
 
         &.raw {
             /* Barely visible: it only has to show where calibration changed the value */
-            background: color-mix(in oklab, var(--raw) 45%, transparent);
+            background: color-mix(in oklab, var(--ink) 50%, transparent);
         }
 
         &.calib {

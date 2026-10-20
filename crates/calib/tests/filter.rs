@@ -11,6 +11,7 @@ fn strength(value: f32) -> FilterTuning {
 fn custom(pairs: &[(&str, f32)]) -> FilterTuning {
     FilterTuning::Custom {
         params: pairs.iter().map(|&(k, v)| (k.to_owned(), v)).collect(),
+        strength: None,
     }
 }
 
@@ -272,6 +273,7 @@ fn settings_normalize_and_serialize() {
         mode: FilterMode::Predict,
         tuning: FilterTuning::Custom {
             params: BTreeMap::from([("beta".to_owned(), 50.0), ("x".to_owned(), f32::NAN)]),
+            strength: None,
         },
     }
     .normalized();
@@ -285,4 +287,31 @@ fn settings_normalize_and_serialize() {
 
     let spec = serde_json::to_value(&param_specs(FilterMode::Smooth)[0]).expect("serialize");
     assert!(spec.get("labelKey").is_some() && spec.get("default").is_some());
+}
+
+#[test]
+fn custom_tuning_keeps_a_valid_source_strength() {
+    // Property: normalising a custom tuning keeps the strength it came from,
+    // clamped to 0..1, and drops one that is not a number.
+    let normalize = |strength| {
+        FilterSettings {
+            mode: FilterMode::Smooth,
+            tuning: FilterTuning::Custom {
+                params: BTreeMap::new(),
+                strength,
+            },
+        }
+        .normalized()
+        .tuning
+    };
+
+    let kept = |tuning| match tuning {
+        FilterTuning::Custom { strength, .. } => strength,
+        FilterTuning::Strength { .. } => panic!("stays custom"),
+    };
+
+    assert_eq!(kept(normalize(Some(0.7))), Some(0.7));
+    assert_eq!(kept(normalize(Some(3.0))), Some(1.0));
+    assert_eq!(kept(normalize(Some(f32::NAN))), None);
+    assert_eq!(kept(normalize(None)), None);
 }

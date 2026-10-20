@@ -29,7 +29,7 @@
 
     let { id, value, allowInherit, inherited, onChange, onPreview }: Props = $props()
 
-    /** Strength used when "Simple mode" replaces a custom tuning. */
+    /** Strength shown for a custom tuning that does not remember one (older files). */
     const DEFAULT_STRENGTH = 0.5
 
     /** Quiet time before the parameters of a strength are asked for. */
@@ -49,7 +49,11 @@
     const shown = $derived(value.mode === 'inherit' ? (inherited ?? value) : value)
     const mode = $derived(shown.mode)
     const custom = $derived(shown.tuning.kind === 'custom')
-    const strength = $derived(shown.tuning.kind === 'strength' ? Math.round(shown.tuning.value * 100) : 0)
+    // A custom tuning remembers the strength it started from, so the disabled slider still shows it.
+    const strengthValue = $derived(
+        shown.tuning.kind === 'strength' ? shown.tuning.value : (shown.tuning.strength ?? DEFAULT_STRENGTH)
+    )
+    const strength = $derived(Math.round(strengthValue * 100))
     const specs = $derived<ParamSpec[]>(mode === 'smooth' || mode === 'predict' ? (calibration.specs?.[mode] ?? []) : [])
 
     const modeOptions = $derived([
@@ -108,11 +112,14 @@
     }
 
     function useStrength() {
-        onChange({ mode: value.mode, tuning: { kind: 'strength', value: DEFAULT_STRENGTH } })
+        onChange({ mode: value.mode, tuning: { kind: 'strength', value: strengthValue } })
     }
 
     function setParam(spec: ParamSpec, next: number) {
-        onChange({ mode: value.mode, tuning: { kind: 'custom', params: { ...resolved, [spec.id]: next } } })
+        onChange({
+            mode: value.mode,
+            tuning: { kind: 'custom', params: { ...resolved, [spec.id]: next }, strength: strengthValue }
+        })
     }
 
     /** Digits after the decimal point that a step needs. */
@@ -146,7 +153,7 @@
                     />
                 </div>
 
-                <span class="percent num">{custom ? '' : `${dragged ?? strength}%`}</span>
+                <span class="percent num" class:off={custom || value.mode === 'inherit'}>{dragged ?? strength}%</span>
             </div>
 
             {#if custom}
@@ -226,6 +233,11 @@
     .percent {
         color: var(--ink-dim);
         text-align: right;
+
+        /* Matches the disabled slider beside it */
+        &.off {
+            opacity: 0.5;
+        }
     }
 
     .custom {

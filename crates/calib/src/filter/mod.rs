@@ -60,6 +60,11 @@ pub enum FilterTuning {
     Custom {
         /// Parameter values; missing ones take their default.
         params: BTreeMap<String, f32>,
+
+        /// The strength the user tuned from, kept so the slider can still
+        /// show it and "Simple mode" can return to it.
+        #[serde(default)]
+        strength: Option<f32>,
     },
 }
 
@@ -95,7 +100,7 @@ impl FilterSettings {
                     0.5
                 },
             },
-            FilterTuning::Custom { params } => {
+            FilterTuning::Custom { params, strength } => {
                 // Predict's specs are a superset of Smooth's.
                 let specs = param_specs(FilterMode::Predict);
                 let params = params
@@ -111,7 +116,12 @@ impl FilterSettings {
                     })
                     .collect();
 
-                FilterTuning::Custom { params }
+                // A broken remembered strength is dropped, not repaired: it is only a hint.
+                let strength = strength
+                    .filter(|v| v.is_finite())
+                    .map(|v| v.clamp(0.0, 1.0));
+
+                FilterTuning::Custom { params, strength }
             }
         };
 
@@ -227,7 +237,7 @@ pub fn resolve_params(mode: FilterMode, tuning: &FilterTuning) -> BTreeMap<Strin
             params.retain(|id, _| specs.iter().any(|spec| &spec.id == id));
             params
         }
-        FilterTuning::Custom { params } => specs
+        FilterTuning::Custom { params, .. } => specs
             .iter()
             .map(|spec| {
                 let v = params

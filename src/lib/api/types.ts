@@ -206,7 +206,10 @@ export interface Layout {
 export type FilterMode = 'inherit' | 'none' | 'smooth' | 'predict'
 
 /** How filter parameters are chosen, internally tagged by `kind`. */
-export type FilterTuning = { kind: 'strength'; value: number } | { kind: 'custom'; params: Record<string, number> }
+export type FilterTuning =
+    | { kind: 'strength'; value: number }
+    /** `strength` is the strength the parameters were tuned from, if any. */
+    | { kind: 'custom'; params: Record<string, number>; strength?: number | null }
 
 /** Filter choice and tuning of one axis (or the global default). */
 export interface FilterSettings {

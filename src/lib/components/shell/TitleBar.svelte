@@ -120,7 +120,7 @@
         justify-content: space-between;
         align-items: flex-end;
         align-self: stretch;
-        padding-bottom: 3px;
+        padding-bottom: 7px;
     }
 
     /* Caption buttons keep the usual Windows size in the top corner, whatever the header height */

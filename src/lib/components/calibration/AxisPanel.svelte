@@ -88,7 +88,7 @@
     {#snippet heading()}{name}{/snippet}
 
     {#snippet aside()}
-        <ConfirmButton label={m.calib_reset()} confirmLabel={m.calib_reset_confirm()} onConfirm={reset}>
+        <ConfirmButton compact label={m.calib_reset()} confirmLabel={m.calib_reset_confirm()} onConfirm={reset}>
             {#snippet icon()}<RotateCcw size="1em" aria-hidden="true" />{/snippet}
         </ConfirmButton>
     {/snippet}

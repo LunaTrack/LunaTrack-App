@@ -58,7 +58,7 @@
         display: grid;
         grid-template-columns: minmax(18rem, 23.5rem) minmax(0, 1fr);
         gap: var(--s-6);
-        height: calc(100vh - var(--header-h) - var(--dock-clearance));
+        height: calc(100vh - var(--header-h) - var(--page-top) - var(--dock-clearance));
     }
 
     aside {
