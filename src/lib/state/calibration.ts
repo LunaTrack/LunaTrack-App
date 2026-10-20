@@ -128,14 +128,35 @@ export function effectiveFilter(params: AxisParams, global: Global): FilterSetti
 }
 
 /**
+ * Text of a number with a real minus sign (U+2212), so negatives line up with the plus-less positives.
+ *
+ * @param value The number.
+ * @param decimals Digits after the decimal point.
+ */
+export function formatSigned(value: number, decimals = 2): string {
+    return value.toFixed(decimals).replace('-', '−')
+}
+
+/**
+ * A configured range as text, for example "−0.62 – 0.58" with an en dash.
+ *
+ * @param range Lower and upper value.
+ */
+export function formatRange([lo, hi]: [number, number]): string {
+    return `${formatSigned(lo)} – ${formatSigned(hi)}`
+}
+
+/**
  * Apply an edit locally, without the normalization of the backend, so the UI can react before the answer arrives.
- * Resets need the defaults of the layout and are left to the backend: the input is returned unchanged.
+ * Resets of a whole side or item need the defaults of the layout and are left to the backend: the input is returned
+ * unchanged. `resetAxis` is applied when the layout is given (it knows the domain); `resetCenter` needs nothing.
  *
  * @param calibration The calibration to start from; not modified.
  * @param edit The edit to apply.
+ * @param layout The layout, for the resets that need a domain.
  * @returns A new calibration, or the same object when the edit cannot be previewed.
  */
-export function applyEdit(calibration: Calibration, edit: CalibrationEdit): Calibration {
+export function applyEdit(calibration: Calibration, edit: CalibrationEdit, layout: Layout | null = null): Calibration {
     switch (edit.kind) {
         case 'global':
             return { ...calibration, global: edit.global }
@@ -164,6 +185,37 @@ export function applyEdit(calibration: Calibration, edit: CalibrationEdit): Cali
 
             const axes = { ...side.axes, [edit.axis]: edit.params }
             const sides = { ...item.sides, [edit.side]: { ...side, axes } }
+
+            return { ...calibration, items: { ...calibration.items, [edit.item]: { ...item, sides } } }
+        }
+
+        case 'resetAxis': {
+            const domain = findItem(layout, edit.item)?.axes.find(a => a.id === edit.axis)?.domain
+            if (!domain) return calibration
+
+            return applyEdit(
+                calibration,
+                { kind: 'axis', item: edit.item, side: edit.side, axis: edit.axis, params: defaultAxisParams(domain) },
+                layout
+            )
+        }
+
+        case 'resetCenter': {
+            const item = calibration.items[edit.item]
+            if (!item) return calibration
+
+            // A center only matters on centerable axes; the others already hold 0, so zeroing every axis is the same.
+            const sides = Object.fromEntries(
+                Object.entries(item.sides).map(([id, side]) => [
+                    id,
+                    {
+                        ...side,
+                        axes: Object.fromEntries(
+                            Object.entries(side.axes).map(([axis, params]) => [axis, { ...params, center: 0 }])
+                        )
+                    }
+                ])
+            )
 
             return { ...calibration, items: { ...calibration.items, [edit.item]: { ...item, sides } } }
         }

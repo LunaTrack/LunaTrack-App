@@ -9,6 +9,8 @@ import {
     defaultCalibration,
     effectiveFilter,
     findItem,
+    formatRange,
+    formatSigned,
     unavailableSet
 } from './calibration'
 
@@ -99,5 +101,51 @@ describe('effectiveFilter', () => {
 
         expect(effectiveFilter(inherit, global)).toBe(global.filterDefaults)
         expect(effectiveFilter(own, global).mode).toBe('predict')
+    })
+})
+
+describe('applyEdit resets', () => {
+    const base = defaultCalibration(layout)
+    const moved = applyEdit(base, {
+        kind: 'axis',
+        item: 'gaze',
+        side: 'left',
+        axis: 'x',
+        params: { ...defaultAxisParams('signed'), center: 0.3, range: [-0.5, 0.5] }
+    })
+
+    it('resetCenter zeroes the center of every axis of every side and keeps the rest', () => {
+        // Recentering is undone for the whole item at once, without touching range or other items.
+        const both = applyEdit(moved, {
+            kind: 'axis',
+            item: 'gaze',
+            side: 'right',
+            axis: 'y',
+            params: { ...defaultAxisParams('signed'), center: -0.2 }
+        })
+        const next = applyEdit(both, { kind: 'resetCenter', item: 'gaze' })
+
+        expect(axisParamsOf(next, 'gaze', 'left', 'x')?.center).toBe(0)
+        expect(axisParamsOf(next, 'gaze', 'right', 'y')?.center).toBe(0)
+        expect(axisParamsOf(next, 'gaze', 'left', 'x')?.range).toEqual([-0.5, 0.5])
+        expect(next.items.eyelid).toBe(both.items.eyelid)
+    })
+
+    it('resetAxis restores the domain defaults only with the layout', () => {
+        // The domain lives in the layout, so without it the backend answer decides.
+        const edit = { kind: 'resetAxis', item: 'gaze', side: 'left', axis: 'x' } as const
+        const next = applyEdit(moved, edit, layout)
+
+        expect(axisParamsOf(next, 'gaze', 'left', 'x')).toEqual(defaultAxisParams('signed'))
+        expect(applyEdit(moved, edit)).toBe(moved)
+    })
+})
+
+describe('formatRange', () => {
+    it('uses a real minus sign and an en dash', () => {
+        // The typographic characters keep the numbers aligned and readable next to a label.
+        expect(formatSigned(-0.624)).toBe('−0.62')
+        expect(formatSigned(0.5, 1)).toBe('0.5')
+        expect(formatRange([-0.62, 0.58])).toBe('−0.62 – 0.58')
     })
 })

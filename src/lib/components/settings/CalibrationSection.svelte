@@ -33,7 +33,7 @@
                     min={15}
                     max={240}
                     step={5}
-                    suffix={` ${m.unit_fps()}`}
+                    suffix={m.unit_fps()}
                     aria-label={m.settings_engine_rate()}
                     decreaseLabel={m.calib_step_decrease()}
                     increaseLabel={m.calib_step_increase()}
@@ -62,7 +62,7 @@
                     min={1}
                     max={15}
                     step={1}
-                    suffix={` ${m.unit_seconds()}`}
+                    suffix={m.unit_seconds()}
                     aria-label={m.settings_recenter_delay()}
                     decreaseLabel={m.calib_step_decrease()}
                     increaseLabel={m.calib_step_increase()}
@@ -78,7 +78,7 @@
                     min={10}
                     max={120}
                     step={5}
-                    suffix={` ${m.unit_seconds()}`}
+                    suffix={m.unit_seconds()}
                     aria-label={m.settings_auto_calibrate_duration()}
                     decreaseLabel={m.calib_step_decrease()}
                     increaseLabel={m.calib_step_increase()}

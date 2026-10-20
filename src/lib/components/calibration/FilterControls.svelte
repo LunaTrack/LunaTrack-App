@@ -4,6 +4,7 @@
 </script>
 
 <script lang="ts">
+    import SlidersHorizontal from '@lucide/svelte/icons/sliders-horizontal'
     import { resolveFilterParams } from '$lib/api/commands'
     import type { FilterMode, FilterSettings, ParamSpec } from '$lib/api/types'
     import { layoutLabel } from '$lib/calibration/labels'
@@ -22,11 +23,13 @@
         inherited?: FilterSettings
         /** Called with the whole new settings after each committed change. */
         onChange: (next: FilterSettings) => void
+        /** Called with the whole new settings on every step of a drag, before it is committed. */
+        onPreview?: (next: FilterSettings) => void
     }
 
-    let { id, value, allowInherit, inherited, onChange }: Props = $props()
+    let { id, value, allowInherit, inherited, onChange, onPreview }: Props = $props()
 
-    /** Strength used when "Use strength" replaces a custom tuning. */
+    /** Strength used when "Simple mode" replaces a custom tuning. */
     const DEFAULT_STRENGTH = 0.5
 
     /** Quiet time before the parameters of a strength are asked for. */
@@ -94,6 +97,11 @@
         onChange({ mode: next as FilterMode, tuning: value.tuning })
     }
 
+    function dragStrength(percent: number) {
+        dragged = percent
+        onPreview?.({ mode: value.mode, tuning: { kind: 'strength', value: percent / 100 } })
+    }
+
     function commitStrength(percent: number) {
         dragged = null
         onChange({ mode: value.mode, tuning: { kind: 'strength', value: percent / 100 } })
@@ -120,34 +128,40 @@
     <Segmented bind:value={() => value.mode, setMode} aria-label={m.calib_filtering()} options={modeOptions} />
 
     {#if mode !== 'none'}
-        {#if custom}
-            <div class="custom">
-                <p>{m.calib_filter_custom()}</p>
-
-                {#if value.mode !== 'inherit'}
-                    <Button size="sm" variant="quiet" onclick={useStrength}>{m.calib_filter_use_strength()}</Button>
-                {/if}
-            </div>
-        {:else}
+        <!-- A custom tuning keeps the slider in place, disabled, so switching back does not move the layout -->
+        <div class="tuning">
             <div class="strength">
                 <span class="name">{m.calib_filter_strength()}</span>
 
                 <div class="slider">
                     <Slider
-                        bind:value={() => dragged ?? strength, v => (dragged = Array.isArray(v) ? v[0] : v)}
+                        bind:value={() => dragged ?? strength, v => dragStrength(Array.isArray(v) ? v[0] : v)}
                         min={0}
                         max={100}
                         step={1}
-                        disabled={value.mode === 'inherit'}
+                        disabled={custom || value.mode === 'inherit'}
                         format={v => `${v}%`}
                         onValueCommit={v => commitStrength(Array.isArray(v) ? v[0] : v)}
                         aria-label={m.calib_filter_strength()}
                     />
                 </div>
 
-                <span class="percent num">{dragged ?? strength}%</span>
+                <span class="percent num">{custom ? '' : `${dragged ?? strength}%`}</span>
             </div>
-        {/if}
+
+            {#if custom}
+                <div class="custom">
+                    <p>{m.calib_filter_custom()}</p>
+
+                    {#if value.mode !== 'inherit'}
+                        <Button size="sm" variant="secondary" onclick={useStrength}>
+                            {#snippet icon()}<SlidersHorizontal size="1em" aria-hidden="true" />{/snippet}
+                            {m.calib_filter_simple_mode()}
+                        </Button>
+                    {/if}
+                </div>
+            {/if}
+        </div>
     {/if}
 
     {#if value.mode === 'inherit'}
@@ -166,7 +180,8 @@
                         max={spec.max}
                         step={spec.step}
                         decimals={decimalsOf(spec.step)}
-                        suffix={spec.unit ? ` ${spec.unit}` : ''}
+                        suffix={spec.unit}
+                        width="100%"
                         aria-label={layoutLabel(spec.labelKey)}
                         decreaseLabel={m.calib_step_decrease()}
                         increaseLabel={m.calib_step_increase()}
@@ -185,12 +200,21 @@
         gap: var(--s-3);
     }
 
+    /* The strength slider and, when tuning is custom, the way back to it sit in one row */
+    .tuning {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--s-2) var(--s-6);
+        width: 100%;
+    }
+
     .strength {
         display: grid;
         grid-template-columns: auto minmax(8rem, 1fr) 3.5ch;
         align-items: center;
         gap: var(--s-3);
-        width: 100%;
+        flex: 1 1 18rem;
         max-width: 28rem;
         font-size: var(--fs-sm);
     }
@@ -208,6 +232,7 @@
         display: flex;
         align-items: center;
         gap: var(--s-3);
+
         color: var(--ink-dim);
         font-size: var(--fs-sm);
     }
@@ -221,9 +246,10 @@
         }
     }
 
+    /* Label and stepper columns: every stepper has the same width, so the buttons line up in a column */
     .params {
         display: grid;
-        grid-template-columns: 1fr auto;
+        grid-template-columns: max-content 11rem;
         align-items: center;
         gap: var(--s-2) var(--s-6);
         font-size: var(--fs-sm);

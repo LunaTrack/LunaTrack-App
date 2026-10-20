@@ -1,6 +1,7 @@
 export { default as Badge } from './Badge.svelte'
 export { default as Button } from './Button.svelte'
 export { default as Collapsible } from './Collapsible.svelte'
+export { default as ConfirmButton } from './ConfirmButton.svelte'
 export { default as Dialog } from './Dialog.svelte'
 export { default as Field } from './Field.svelte'
 export { default as Menu } from './Menu.svelte'

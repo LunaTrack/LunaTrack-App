@@ -28,6 +28,13 @@ import type {
     Preset
 } from '../api/types'
 import { applyEdit, axisParamsOf, effectiveFilter, findItem, unavailableSet } from './calibration'
+import { PreviewQueue, targetKey } from './preview'
+
+/** A preview waiting for the next animation frame. */
+interface PendingPreview {
+    edit: CalibrationEdit
+    onError?: (message: string) => void
+}
 
 /** Calibration data and live values, mirrored from the backend. Load it lazily with {@link CalibrationStore.load}. */
 class CalibrationStore {
@@ -74,6 +81,9 @@ class CalibrationStore {
     #watchSeq = 0
     #watching = 0
     #resultSeen = false
+    #previews = new PreviewQueue<PendingPreview>()
+    #previewFrame = 0
+    #previewRun: Promise<void> | null = null
 
     /**
      * Load layout, calibration and filter specs in parallel. Safe to call from several places:
@@ -138,11 +148,17 @@ class CalibrationStore {
      * @returns An error message if the backend refused; the last confirmed calibration is restored.
      */
     async edit(edit: CalibrationEdit): Promise<string | null> {
-        if (this.calibration) this.calibration = applyEdit(this.calibration, edit)
+        if (this.calibration) this.calibration = applyEdit(this.calibration, edit, this.layout)
+
+        // The final value replaces any preview of the same target that was not sent yet.
+        this.#previews.cancel(targetKey(edit))
 
         this.#inFlight += 1
 
         try {
+            // A preview already on its way must land first, or it could overwrite this edit on the backend.
+            await this.#previewRun
+
             const answer = await editCalibration(edit)
 
             this.#confirmed = answer
@@ -157,6 +173,50 @@ class CalibrationStore {
         } finally {
             this.#inFlight -= 1
         }
+    }
+
+    /**
+     * Show an edit at once and send it without saving, at most once per animation frame, for the frames of a drag.
+     * Only the newest preview of a target is sent; the answers are not shown, because the final {@link CalibrationStore.edit}
+     * of the drag answers with the normalized calibration. Call `edit` when the drag ends.
+     *
+     * @param edit The change.
+     * @param onError Called with the message when the backend refused; the last confirmed calibration is restored.
+     */
+    preview(edit: CalibrationEdit, onError?: (message: string) => void): void {
+        if (this.calibration) this.calibration = applyEdit(this.calibration, edit, this.layout)
+
+        this.#previews.push(targetKey(edit), { edit, onError })
+
+        if (this.#previewFrame) return
+
+        this.#previewFrame = requestAnimationFrame(() => this.#flushPreviews())
+    }
+
+    /** Send what is waiting; one batch at a time keeps the backend seeing the previews in order. */
+    #flushPreviews(): void {
+        this.#previewFrame = 0
+        if (this.#previewRun || this.#previews.size === 0) return
+
+        const batch = this.#previews.drain()
+
+        this.#previewRun = (async () => {
+            for (const { edit, onError } of batch) {
+                try {
+                    await editCalibration(edit, false)
+                } catch (error) {
+                    this.calibration = this.#confirmed
+                    onError?.(toError(error).message)
+                }
+            }
+        })().finally(() => {
+            this.#previewRun = null
+
+            // Something arrived while the batch was in flight.
+            if (this.#previews.size > 0 && !this.#previewFrame) {
+                this.#previewFrame = requestAnimationFrame(() => this.#flushPreviews())
+            }
+        })
     }
 
     /**

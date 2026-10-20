@@ -109,8 +109,11 @@ export const getCalibrationLayout = () => call<LayoutInfo>('get_calibration_layo
 /** The current calibration, complete for the layout. */
 export const getCalibration = () => call<Calibration>('get_calibration')
 
-/** Apply one edit; resolves with the whole normalized calibration. */
-export const editCalibration = (edit: CalibrationEdit) => call<Calibration>('edit_calibration', { edit })
+/**
+ * Apply one edit; resolves with the whole normalized calibration.
+ * `persist = false` changes the running calibration without writing the file, for the frames of a drag.
+ */
+export const editCalibration = (edit: CalibrationEdit, persist = true) => call<Calibration>('edit_calibration', { edit, persist })
 
 /** Descriptions of the tunable filter parameters. */
 export const filterParamSpecs = () => call<FilterParamSpecs>('filter_param_specs')

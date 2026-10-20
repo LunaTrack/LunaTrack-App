@@ -7,7 +7,7 @@
     import { watchItem } from '$lib/components/calibration/watch.svelte'
     import { m } from '$lib/paraglide/messages'
     import { calibration } from '$lib/state/calibration.svelte'
-    import { Button, Segmented } from '$lib/ui'
+    import { Badge, Button, Segmented } from '$lib/ui'
     import type { PageProps } from './$types'
 
     let { data }: PageProps = $props()
@@ -48,6 +48,8 @@
         </Button>
 
         <h1>{title}</h1>
+
+        <Badge tone="info">{m.calib_badge_simulated()}</Badge>
     </div>
 
     {#if watch.error}

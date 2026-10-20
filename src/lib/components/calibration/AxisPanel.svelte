@@ -1,9 +1,10 @@
 <script lang="ts">
-    import type { Axis, AxisParams, FilterSettings, Point } from '$lib/api/types'
+    import RotateCcw from '@lucide/svelte/icons/rotate-ccw'
+    import type { Axis, AxisParams, CalibrationEdit, FilterSettings, Point } from '$lib/api/types'
     import { layoutLabel } from '$lib/calibration/labels'
     import { m } from '$lib/paraglide/messages'
     import { calibration } from '$lib/state/calibration.svelte'
-    import { Collapsible, Panel } from '$lib/ui'
+    import { Collapsible, ConfirmButton, Panel } from '$lib/ui'
     import CurveEditor from './CurveEditor.svelte'
     import FilterControls from './FilterControls.svelte'
     import { liveAxis } from './live'
@@ -15,7 +16,7 @@
         axis: Axis
         /** The calibration of this axis. */
         params: AxisParams
-        /** The side maps with a graph: the ease range gives way to the curve editor. */
+        /** The side maps with a graph: the sensitivity range gives way to the curve editor. */
         graph: boolean
         /** Called when the user changes something, so the page can drop a stale undo offer. */
         onEdit?: () => void
@@ -24,17 +25,32 @@
     let { item, side, axis, params, graph, onEdit }: Props = $props()
 
     // Every section starts open; the panel is where the user came to tune things.
-    let open = $state({ filter: true, ease: true, clamp: true })
+    let open = $state({ filter: true, sensitivity: true, clamp: true })
     let error = $state<string | null>(null)
 
     const name = $derived(layoutLabel(axis.label))
     const live = $derived(liveAxis(calibration.live, item, side, axis.id))
     const liveBar = $derived(live ? { filtered: live.filtered, final: live.final } : null)
 
-    /** Send the whole axis with one field replaced. */
+    /** The edit that sends the whole axis with one field replaced. */
+    function patchEdit(patch: Partial<AxisParams>): CalibrationEdit {
+        return { kind: 'axis', item, side, axis: axis.id, params: { ...params, ...patch } }
+    }
+
+    // Each step of a drag is shown and previewed; the last one is saved
+    function preview(patch: Partial<AxisParams>) {
+        onEdit?.()
+        calibration.preview(patchEdit(patch), message => (error = message))
+    }
+
     async function change(patch: Partial<AxisParams>) {
         onEdit?.()
-        error = await calibration.edit({ kind: 'axis', item, side, axis: axis.id, params: { ...params, ...patch } })
+        error = await calibration.edit(patchEdit(patch))
+    }
+
+    async function reset() {
+        onEdit?.()
+        error = await calibration.edit({ kind: 'resetAxis', item, side, axis: axis.id })
     }
 </script>
 
@@ -48,6 +64,7 @@
             allowInherit
             inherited={calibration.calibration?.global.filterDefaults}
             onChange={(filter: FilterSettings) => change({ filter })}
+            onPreview={(filter: FilterSettings) => preview({ filter })}
         />
     </Collapsible>
 {/snippet}
@@ -61,6 +78,7 @@
             range={params.clamp}
             live={liveBar}
             label={m.calib_clamp_label({ axis: name })}
+            onInput={clamp => preview({ clamp })}
             onCommit={clamp => change({ clamp })}
         />
     </Collapsible>
@@ -69,19 +87,26 @@
 <Panel>
     {#snippet heading()}{name}{/snippet}
 
+    {#snippet aside()}
+        <ConfirmButton label={m.calib_reset()} confirmLabel={m.calib_reset_confirm()} onConfirm={reset}>
+            {#snippet icon()}<RotateCcw size="1em" aria-hidden="true" />{/snippet}
+        </ConfirmButton>
+    {/snippet}
+
     <div class="body" class:graph>
         <div class="controls">
             {@render filtering()}
 
             {#if !graph}
-                <Collapsible bind:open={open.ease}>
-                    {#snippet title()}{m.calib_ease_range()}{/snippet}
+                <Collapsible bind:open={open.sensitivity}>
+                    {#snippet title()}{m.calib_sensitivity()}{/snippet}
 
                     <RangeBar
                         domain={axis.domain}
                         range={params.range}
                         live={liveBar}
                         label={m.calib_range_label({ axis: name })}
+                        onInput={range => preview({ range })}
                         onCommit={range => change({ range })}
                     />
                 </Collapsible>
@@ -98,6 +123,7 @@
                     domain={axis.domain}
                     points={params.curve}
                     live={live ? { x: live.centered, y: live.value } : null}
+                    onInput={(curve: Point[]) => preview({ curve })}
                     onCommit={(curve: Point[]) => change({ curve })}
                 />
             </div>

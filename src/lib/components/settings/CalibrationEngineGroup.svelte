@@ -53,7 +53,7 @@
                 min={5}
                 max={120}
                 step={5}
-                suffix={` ${m.unit_hz()}`}
+                suffix={m.unit_hz()}
                 disabled={simRate === null}
                 aria-label={m.dev_sim_rate()}
                 decreaseLabel={m.calib_step_decrease()}

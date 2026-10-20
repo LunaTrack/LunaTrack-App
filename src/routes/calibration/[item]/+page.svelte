@@ -1,5 +1,7 @@
 <script lang="ts">
     import ArrowLeft from '@lucide/svelte/icons/arrow-left'
+    import RotateCcw from '@lucide/svelte/icons/rotate-ccw'
+    import Settings2 from '@lucide/svelte/icons/settings-2'
     import { goto } from '$app/navigation'
     import type { Action, JobKind } from '$lib/api/types'
     import { layoutLabel } from '$lib/calibration/labels'
@@ -10,7 +12,7 @@
     import { m } from '$lib/paraglide/messages'
     import { calibration } from '$lib/state/calibration.svelte'
     import { actionKey } from '$lib/state/calibration'
-    import { Button, Slider } from '$lib/ui'
+    import { Badge, Button, Slider } from '$lib/ui'
     import type { PageProps } from './$types'
 
     let { data }: PageProps = $props()
@@ -60,6 +62,18 @@
         lastJob = null
     }
 
+    // Each step of the drag is shown and previewed; the last one is saved
+    function dragSync(percent: number) {
+        syncDragged = percent
+        clearResult()
+        calibration.preview({ kind: 'lrSync', item: data.item, value: percent / 100 }, message => (error = message))
+    }
+
+    async function resetCenter() {
+        clearResult()
+        error = await calibration.edit({ kind: 'resetCenter', item: data.item })
+    }
+
     async function commitSync(percent: number) {
         syncDragged = null
         clearResult()
@@ -92,11 +106,16 @@
 
         <h1>{title}</h1>
 
+        <Badge tone="info">{m.calib_badge_simulated()}</Badge>
+
         <!-- A single-side item has no side header to hold the button -->
         {#if item.sides.length === 1 && item.advanced}
-            <Button size="sm" variant="quiet" onclick={() => goto(`/calibration/${item.id}/${item.sides[0].id}/advanced`)}>
-                {m.calib_advanced()}
-            </Button>
+            <div class="advanced">
+                <Button variant="secondary" onclick={() => goto(`/calibration/${item.id}/${item.sides[0].id}/advanced`)}>
+                    {#snippet icon()}<Settings2 size="1em" aria-hidden="true" />{/snippet}
+                    {m.calib_advanced()}
+                </Button>
+            </div>
         {/if}
     </div>
 
@@ -113,7 +132,7 @@
 
                         <div class="slider">
                             <Slider
-                                bind:value={() => syncDragged ?? sync, v => (syncDragged = Array.isArray(v) ? v[0] : v)}
+                                bind:value={() => syncDragged ?? sync, v => dragSync(Array.isArray(v) ? v[0] : v)}
                                 min={0}
                                 max={100}
                                 format={v => `${v}%`}
@@ -131,6 +150,11 @@
                         {#each item.actions as action (actionKey(action))}
                             {#if action.kind === 'recenter'}
                                 <RecenterButton item={item.id} disabled={!available(action)} />
+
+                                <Button variant="secondary" disabled={!available(action) || busy} onclick={resetCenter}>
+                                    {#snippet icon()}<RotateCcw size="1em" aria-hidden="true" />{/snippet}
+                                    {m.calib_reset_center()}
+                                </Button>
                             {:else}
                                 <Button
                                     disabled={!available(action) || busy || action.method !== 'lookAround'}
@@ -190,9 +214,12 @@
         gap: var(--s-3);
 
         & h1 {
-            flex: 1;
             font-size: var(--fs-2xl);
         }
+    }
+
+    .advanced {
+        margin-left: auto;
     }
 
     .top {

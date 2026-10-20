@@ -1,12 +1,16 @@
 <script lang="ts">
     import ChevronRight from '@lucide/svelte/icons/chevron-right'
+    import RotateCcw from '@lucide/svelte/icons/rotate-ccw'
+    import Settings2 from '@lucide/svelte/icons/settings-2'
     import { Collapsible } from 'bits-ui'
     import { goto } from '$app/navigation'
     import type { Axis, Item, Side } from '$lib/api/types'
     import { layoutLabel } from '$lib/calibration/labels'
+    import type { CalibrationEdit } from '$lib/api/types'
     import { m } from '$lib/paraglide/messages'
     import { calibration } from '$lib/state/calibration.svelte'
-    import { Badge, Button } from '$lib/ui'
+    import { formatRange } from '$lib/state/calibration'
+    import { Badge, Button, ConfirmButton } from '$lib/ui'
     import { liveAxis } from './live'
     import RangeBar from './RangeBar.svelte'
 
@@ -26,18 +30,33 @@
 
     const graph = $derived(calibration.itemCalib(item.id)?.sides[side.id]?.mode === 'graph')
 
-    async function setRange(axis: Axis, range: [number, number]) {
+    /** The edit that sets the range of one axis, or undefined while the calibration is not there. */
+    function rangeEdit(axis: Axis, range: [number, number]): CalibrationEdit | undefined {
         const params = calibration.axisParams(item.id, side.id, axis.id)
-        if (!params) return
+
+        return params && { kind: 'axis', item: item.id, side: side.id, axis: axis.id, params: { ...params, range } }
+    }
+
+    // Each step of a drag is shown and previewed; the last one is saved
+    function previewRange(axis: Axis, range: [number, number]) {
+        const edit = rangeEdit(axis, range)
+        if (!edit) return
 
         onEdit?.()
-        error = await calibration.edit({
-            kind: 'axis',
-            item: item.id,
-            side: side.id,
-            axis: axis.id,
-            params: { ...params, range }
-        })
+        calibration.preview(edit, message => (error = message))
+    }
+
+    async function setRange(axis: Axis, range: [number, number]) {
+        const edit = rangeEdit(axis, range)
+        if (!edit) return
+
+        onEdit?.()
+        error = await calibration.edit(edit)
+    }
+
+    async function resetAxis(axis: Axis) {
+        onEdit?.()
+        error = await calibration.edit({ kind: 'resetAxis', item: item.id, side: side.id, axis: axis.id })
     }
 </script>
 
@@ -48,7 +67,14 @@
             {@const live = liveAxis(calibration.live, item.id, side.id, axis.id)}
 
             <div class="row">
-                <span class="name">{layoutLabel(axis.label)}</span>
+                <span class="name">
+                    {layoutLabel(axis.label)}
+
+                    <!-- The range follows the handles while they are dragged; in graph mode the curve replaces it -->
+                    {#if !graph && params}
+                        <span class="range num">({formatRange(params.range)})</span>
+                    {/if}
+                </span>
 
                 <div class="bar">
                     <RangeBar
@@ -56,6 +82,7 @@
                         range={graph ? undefined : params?.range}
                         live={live ? { filtered: live.filtered, final: live.final } : null}
                         label={m.calib_range_label({ axis: layoutLabel(axis.label) })}
+                        onInput={range => previewRange(axis, range)}
                         onCommit={range => setRange(axis, range)}
                     />
 
@@ -63,6 +90,10 @@
                         <Badge tone="moon">{m.calib_badge_graph()}</Badge>
                     {/if}
                 </div>
+
+                <ConfirmButton label={m.calib_reset()} confirmLabel={m.calib_reset_confirm()} onConfirm={() => resetAxis(axis)}>
+                    {#snippet icon()}<RotateCcw size="1em" aria-hidden="true" />{/snippet}
+                </ConfirmButton>
             </div>
         {/each}
 
@@ -81,7 +112,8 @@
             </Collapsible.Trigger>
 
             {#if item.advanced}
-                <Button size="sm" variant="quiet" onclick={() => goto(`/calibration/${item.id}/${side.id}/advanced`)}>
+                <Button size="sm" variant="secondary" onclick={() => goto(`/calibration/${item.id}/${side.id}/advanced`)}>
+                    {#snippet icon()}<Settings2 size="1em" aria-hidden="true" />{/snippet}
                     {m.calib_advanced()}
                 </Button>
             {/if}
@@ -140,15 +172,24 @@
 
     .row {
         display: grid;
-        grid-template-columns: 9rem minmax(0, 1fr);
+        grid-template-columns: 13rem minmax(0, 1fr) auto;
         align-items: end;
         gap: var(--s-4);
     }
 
     .name {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: baseline;
+        gap: 0 var(--s-2);
         padding-bottom: 0.1rem;
         color: var(--ink-dim);
         font-size: var(--fs-sm);
+    }
+
+    .range {
+        color: var(--ink-dim);
+        font-size: var(--fs-xs);
     }
 
     .bar {

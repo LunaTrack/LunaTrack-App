@@ -168,7 +168,8 @@ Every component creates its own `Action`, so one panel's busy state does not blo
 [`calibration.svelte.ts`](../src/lib/state/calibration.svelte.ts) mirrors the backend calibration service (see [`calibration.md`](calibration.md)). It loads lazily: the calibration routes and the Settings pages call `load()`, and several callers share one load.
 
 - **Data.** `layout`, `warning`, `unavailable` (the actions the engine cannot run), `calibration` and `specs` (filter parameters). Rust does every calculation; the store only holds results.
-- **Edits.** `edit(edit)` applies the change locally with `applyEdit` so the UI reacts at once, sends it, and replaces the state with the normalized answer. When edits overlap (a dragged slider), only the answer of the newest one is shown. A rejected edit restores the last confirmed calibration. Resets are left to the backend, since they need the layout defaults.
+- **Edits.** `edit(edit)` applies the change locally with `applyEdit` so the UI reacts at once, sends it, and replaces the state with the normalized answer. When edits overlap (a dragged slider), only the answer of the newest one is shown. A rejected edit restores the last confirmed calibration. `applyEdit` also previews `resetCenter` and, given the layout, `resetAxis`; whole-side and whole-item resets are left to the backend.
+- **Previews.** `preview(edit)` is for the frames of a drag (L/R sync, range and clamp handles, filter strength, curve points). It applies the edit locally at once and sends `edit_calibration` with `persist: false` at most once per animation frame, so nothing is written to disk. `PreviewQueue` (`preview.ts`) keeps only the newest edit per target (`targetKey`), and one batch is in flight at a time so the backend sees them in order. The answers of previews are not shown, since the final `edit` of the drag answers with the normalized calibration; a refused preview restores the confirmed calibration and reports through its `onError`. `edit` cancels a waiting preview of the same target and waits for a preview already on its way, so a late preview can never overwrite it.
 - **Live values.** `watch(item)` subscribes to the snapshot channel; a replaced watch ignores late snapshots of the old one. The newest snapshot is kept in a plain field (`latest()`, for canvas loops) and published to `live` at most once per animation frame. `job` and `jobResult` derive from `live`.
 - **Jobs.** `startJob`, `cancelJob` and `undoJob`. A successful `jobResult` makes the store fetch the calibration once.
 - **Presets.** `loadPresets(domain)` caches the curve presets per domain.
@@ -197,8 +198,8 @@ Components read the stores directly. The M6 panels (`StartupBanner`, `DevicesPan
 - **Devices** (`routes/devices`, `components/devices/`). `DeviceCard` per device (status badge, address, short id, relative last seen) and `DeviceDetails` for the selected one. The selection is page state, resolved by `resolveSelection` in `devices.ts`: the user's pick while it exists, else the connected device, else the first. Connect, Disconnect, auto-connect and Forget run through `Action`, with errors inline. A device that needs pairing offers **Pair...** as its primary action and no Connect; a paired one offers **Re-pair...**. `PairDialog` asks for the key in a password field with a reveal toggle and shows the backend's error under the field. The key is cleared as soon as the attempt starts (section 9). An `active` device this client is not connected to is held by another PC, and the panel says so. The search button calls `probe`.
 - **Tracking** (`routes/tracking`, `components/tracking/`). `CameraCard` per stream (title, `CameraView`, four figures from `client.stats.streams`) and `CapturePanel` (status, epoch, Start, Stop and Restart from `captureAvailability`). The capture panel wraps below the cameras under 1180 px of page width (container query). `CameraView` keeps the rAF and `ImageData` path of section 7 and shows a placeholder when no frame has arrived for a second. Frame rate and Pause are disabled placeholders until the device supports them.
 - **Calibration** (`routes/calibration`, `components/calibration/`, `components/settings/Calibration*.svelte`). The layout of [`calibration.md`](calibration.md) drives everything.
-  - `+layout.svelte` loads the store, shows the layout warning, a "Simulated" badge and a retry on a load error. `+page.svelte` lists the groups of the layout as `ItemTile`s.
-  - `[item]/+page.svelte` is the item page: the L/R sync slider, the actions (`RecenterButton`, Auto Calibrate), undo of the last job, and a `SideSection` per side with a `RangeBar` per axis (handles edit the simple-mode range) and, for gaze items, a `GazeView` per side.
+  - `+layout.svelte` loads the store, shows the layout warning and a retry on a load error; the content column has no header row of its own. `+page.svelte` lists the groups of the layout as `ItemTile`s (icon, sides and axes, status chips) and puts the "Simulated" badge at the end of the first group heading. The preview column is 18 to 23.5 rem wide.
+  - `[item]/+page.svelte` is the item page: the L/R sync slider, the actions (`RecenterButton`, Reset center, Auto Calibrate), undo of the last job, and a `SideSection` per side with a `RangeBar` per axis (handles edit the simple-mode sensitivity range, shown as text next to the axis name and updated while dragging) and a `ConfirmButton` that resets the axis, and, for gaze items, a `GazeView` per side.
   - `[item]/[side]/advanced/+page.svelte` is the advanced page of one side: a Simple/Graph switch and one `AxisPanel` per axis with `FilterControls`, the range or the `CurveEditor`, and the clamp.
   - `FilterControls` builds the filter mode, strength and "Fine tune" from the parameter specs. It is shared with Settings.
   - `CurveEditor` draws curves sampled by Rust (`sample_curve`); `curve-edit.ts` holds the pure point editing (insert, move, remove, nudge, minimum gap). `LookAroundOverlay` is mounted in the root layout and makes the rest of the app inert while the job runs.
@@ -247,12 +248,16 @@ The M9 additions, all pure:
 
 | File | Properties checked |
 | --- | --- |
-| `src/lib/state/calibration.test.ts` | The defaults, `applyEdit`, `findItem`, `effectiveFilter` and the action keys behave as the Rust side does. |
+| `src/lib/state/calibration.test.ts` | The defaults, `applyEdit` (including the resets), the range text, `findItem`, `effectiveFilter` and the action keys behave as the Rust side does. |
 | `src/lib/calibration/labels.test.ts` | A known key gives its message and anything else is shown as written. |
 | `src/lib/components/calibration/curve-edit.test.ts` | Curve points are inserted, moved, removed and nudged while keeping order, the minimum gap and the two ends. |
+| `src/lib/state/preview.test.ts` | Previews of one target collapse to the newest, other targets are kept, and a cancelled target is forgotten. |
+| `src/lib/components/calibration/range-edit.test.ts` | Range bar handles snap to the step grid, never cross, and the nearest one is picked; typed text parses. |
+| `src/lib/components/calibration/icons.test.ts` | Layout icon names resolve, and unknown ones fall back. |
+| `src/lib/calibration/list.test.ts` | Names are joined with the conjunction of the locale. |
 | `src/lib/components/calibration/live.test.ts` | The live values of an axis are found only for the watched item. |
 
-`pnpm test` runs 129 test cases in 17 files (M9, `feature/calibration`).
+`pnpm test` runs 142 test cases in 21 files (M9, `feature/calibration`).
 
 ### 8.2 Commands
 

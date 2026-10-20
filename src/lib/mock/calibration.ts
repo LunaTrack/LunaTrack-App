@@ -223,7 +223,10 @@ export function createCalibrationHandlers(): Record<string, (args: Args) => unkn
         edit_calibration: args => {
             const edit = args.edit as CalibrationEdit
 
-            // Resets need the defaults, which applyEdit leaves to the backend.
+            // The mock keeps everything in memory, so `persist` (default true) changes nothing here; a preview
+            // and a committed edit are applied alike, and only the real backend skips writing the file.
+
+            // Whole-side and whole-item resets need the defaults, which applyEdit leaves to the backend.
             if (edit.kind === 'resetItem' || edit.kind === 'resetSide') {
                 const defaults = defaultCalibration(LAYOUT).items[edit.item]
                 const current = calibration.items[edit.item]
@@ -236,7 +239,8 @@ export function createCalibrationHandlers(): Record<string, (args: Args) => unkn
 
                 calibration = { ...calibration, items: { ...calibration.items, [edit.item]: item } }
             } else {
-                calibration = applyEdit(calibration, edit)
+                // resetAxis and resetCenter are covered by applyEdit, given the layout
+                calibration = applyEdit(calibration, edit, LAYOUT)
             }
 
             return calibration

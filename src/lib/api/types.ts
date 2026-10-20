@@ -175,6 +175,8 @@ export interface Axis {
 export interface Item {
     /** Unique in the whole layout; routes use it. */
     id: string
+    /** Lucide icon name for the tile, such as `eye`; unknown or missing names get a fallback icon. */
+    icon?: string
     label: string
     sides: Side[]
     axes: Axis[]
@@ -300,6 +302,8 @@ export type CalibrationEdit =
     | { kind: 'global'; global: Global }
     | { kind: 'resetSide'; item: string; side: string }
     | { kind: 'resetItem'; item: string }
+    | { kind: 'resetAxis'; item: string; side: string; axis: string }
+    | { kind: 'resetCenter'; item: string }
 
 /** An action the engine cannot run; `kind` holds the layout's action. */
 export interface UnavailableAction {

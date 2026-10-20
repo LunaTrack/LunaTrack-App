@@ -3,7 +3,7 @@
     import Page from '$lib/components/shell/Page.svelte'
     import { m } from '$lib/paraglide/messages'
     import { calibration } from '$lib/state/calibration.svelte'
-    import { Badge, Button, Panel } from '$lib/ui'
+    import { Button, Panel } from '$lib/ui'
 
     let { children }: { children: Snippet } = $props()
 
@@ -31,10 +31,6 @@
         </aside>
 
         <div class="content">
-            <header>
-                <Badge tone="info">{m.calib_badge_simulated()}</Badge>
-            </header>
-
             {#if calibration.warning}
                 <p class="warning">{m.calib_using_builtin({ warning: calibration.warning })}</p>
             {/if}
@@ -56,10 +52,11 @@
 </Page>
 
 <style>
-    /* Fills what is left under the header and above the dock; only the content column scrolls */
+    /* Fills what is left under the header and above the dock; only the content column scrolls.
+       The preview column is about 1.3 times wider than a plain side panel, since it will show the face. */
     .layout {
         display: grid;
-        grid-template-columns: minmax(14rem, 18rem) minmax(0, 1fr);
+        grid-template-columns: minmax(18rem, 23.5rem) minmax(0, 1fr);
         gap: var(--s-6);
         height: calc(100vh - var(--header-h) - var(--dock-clearance));
     }
@@ -75,11 +72,6 @@
         min-height: 0;
         overflow-y: auto;
         padding-right: var(--s-2);
-    }
-
-    header {
-        display: flex;
-        justify-content: flex-end;
     }
 
     .warning {

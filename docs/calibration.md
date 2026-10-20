@@ -33,7 +33,7 @@ The two map modes:
 
 Every stage is sent to the UI in the live snapshot as `filtered`, `centered`, `value` and `final`.
 
-- **Range bar.** The grey layer is the `filtered` value, the thinner white layer on top is the `final` value. Signed bars fill from the centre line, unit bars from the left. The gold wedges are the editable range handles.
+- **Range bar.** The bar has two separate lanes: a barely visible grey lane on top for the `filtered` value and a white lane below, twice as high, for the `final` value. Signed bars fill from the centre line, unit bars from the left. The gold wedges are the editable range handles. The range is called "sensitivity" in the UI (the internal field is `range`): the centered span that maps to the whole output.
 - **Gaze view.** The grey dot is the `centered` position (x and y), the white dot is the `final` position. The gap between them is what the map, clamp and sync did.
 
 ## 2. Filters
@@ -125,6 +125,7 @@ Field names are camelCase. Unknown fields are ignored when the file is read.
 | Field | Type | Default | Rule |
 | --- | --- | --- | --- |
 | `id` | string | none | Not empty; unique in the whole layout, because routes address an item by id alone. |
+| `icon` | string | none | Optional name of a Lucide icon for the item tile. The UI knows `eye`, `eye-closed`, `move-horizontal`, `move-vertical`, `move-diagonal`, `smile` and `scan-face`; a missing or unknown name shows a neutral icon. The default layout uses `eye` (gaze), `eye-closed` (eyelid), `move-horizontal` (jaw sideways), `move-diagonal` (jaw forward) and `smile` (jaw opening). |
 | `label` | string | none | i18n key or plain text. |
 | `sides` | array of Side | `[]` | At least one. |
 | `axes` | array of Axis | `[]` | At least one. Every side carries all of them. |
@@ -326,7 +327,7 @@ All are registered in [`src-tauri/src/lib.rs`](../src-tauri/src/lib.rs) and wrap
 | --- | --- | --- |
 | `get_calibration_layout` | none | `LayoutInfo`: `layout`, `warning` (or null), `unavailableActions`. |
 | `get_calibration` | none | The whole `Calibration`, complete for the layout. |
-| `edit_calibration` | `edit: CalibrationEdit` | The whole normalised `Calibration`. The edit stays in memory even if saving fails. |
+| `edit_calibration` | `edit: CalibrationEdit`, `persist` (optional, default `true`) | The whole normalised `Calibration`. The edit stays in memory even if saving fails. With `persist: false` the change is applied but the file is not written; the UI sends the frames of a drag this way and saves the last one normally. |
 | `filter_param_specs` | none | `{ smooth, predict }`: lists of `ParamSpec`. |
 | `resolve_filter_params` | `mode`, `tuning` | Map of parameter id to value. |
 | `sample_curve` | `points`, `domain`, `n` | `n` evenly spaced points of the monotone curve (points normalised first; `n` clamped to 2..1024). |
@@ -349,6 +350,8 @@ All are registered in [`src-tauri/src/lib.rs`](../src-tauri/src/lib.rs) and wrap
 | `global` | `global` | Replaces the engine-wide settings. |
 | `resetSide` | `item`, `side` | Back to defaults for one side. |
 | `resetItem` | `item` | Back to defaults for the whole item. |
+| `resetAxis` | `item`, `side`, `axis` | Back to defaults for one axis of one side. |
+| `resetCenter` | `item` | Sets the center to 0 on every centerable axis of every side of the item. |
 
 Edits that name an unknown item, side or axis are rejected before anything changes.
 

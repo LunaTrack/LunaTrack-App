@@ -18,11 +18,13 @@
         points: Point[]
         /** The live input (centered) and output (mapped value), marked on the graph. */
         live?: { x: number; y: number } | null
+        /** Called with the whole new point list on every step of a drag or nudge, before it is final. */
+        onInput?: (points: Point[]) => void
         /** Called with the whole new point list once an edit is done. */
         onCommit: (points: Point[]) => void
     }
 
-    let { domain, points, live = null, onCommit }: Props = $props()
+    let { domain, points, live = null, onInput, onCommit }: Props = $props()
 
     /** Arrow key step in domain units; Shift multiplies it. */
     const NUDGE = 0.01
@@ -143,6 +145,7 @@
         if (dragging !== index) return
 
         working = movePoint(shown, index, toData(event), domain)
+        onInput?.(working)
     }
 
     function onPointUp(index: number) {
@@ -179,6 +182,7 @@
 
         event.preventDefault()
         working = nudgePoint(shown, index, move[0], move[1], domain)
+        onInput?.(working)
         commitNudges()
     }
 
