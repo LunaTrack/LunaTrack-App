@@ -82,7 +82,7 @@ fn edits_survive_a_restart() {
     let dir = TempDir::new("round_trip");
     let service = CalibrationService::new(&dir.0);
 
-    service.edit(center_edit(0.25)).expect("edits");
+    service.edit(center_edit(0.25), true).expect("edits");
 
     let again = CalibrationService::new(&dir.0);
 
@@ -174,15 +174,18 @@ fn edits_are_normalised_and_unknown_names_rejected() {
     let service = in_memory();
 
     let calibration = service
-        .edit(CalibrationEdit::Axis {
-            item: "gaze".to_owned(),
-            side: "left".to_owned(),
-            axis: "x".to_owned(),
-            params: AxisParams {
-                range: [0.8, -0.8],
-                ..AxisParams::default()
+        .edit(
+            CalibrationEdit::Axis {
+                item: "gaze".to_owned(),
+                side: "left".to_owned(),
+                axis: "x".to_owned(),
+                params: AxisParams {
+                    range: [0.8, -0.8],
+                    ..AxisParams::default()
+                },
             },
-        })
+            true,
+        )
         .expect("edits");
 
     assert_eq!(
@@ -213,7 +216,7 @@ fn edits_are_normalised_and_unknown_names_rejected() {
     ];
 
     for bad in bad_edits {
-        assert!(service.edit(bad).is_err());
+        assert!(service.edit(bad, true).is_err());
     }
     assert_eq!(service.calibration(), before);
 }
@@ -228,7 +231,7 @@ fn global_edit_clamps_the_engine_rate() {
     };
 
     let calibration = service
-        .edit(CalibrationEdit::Global { global })
+        .edit(CalibrationEdit::Global { global }, true)
         .expect("edits");
 
     assert_eq!(calibration.global.engine_rate_hz, 240.0);
@@ -239,17 +242,23 @@ fn reset_item_restores_defaults() {
     // Property: resetting an item discards its edits but leaves the others.
     let service = in_memory();
 
-    service.edit(center_edit(0.3)).expect("edits");
+    service.edit(center_edit(0.3), true).expect("edits");
     service
-        .edit(CalibrationEdit::LrSync {
-            item: "eyelid".to_owned(),
-            value: 0.7,
-        })
+        .edit(
+            CalibrationEdit::LrSync {
+                item: "eyelid".to_owned(),
+                value: 0.7,
+            },
+            true,
+        )
         .expect("edits");
     service
-        .edit(CalibrationEdit::ResetItem {
-            item: "gaze".to_owned(),
-        })
+        .edit(
+            CalibrationEdit::ResetItem {
+                item: "gaze".to_owned(),
+            },
+            true,
+        )
         .expect("resets");
 
     assert_eq!(center_of(&service), 0.0);
@@ -264,7 +273,7 @@ fn job_applies_a_result_and_undo_restores_it() {
     let service = CalibrationService::new(&dir.0);
     let mut runtime = service.runtime(7);
 
-    service.edit(short_recenter()).expect("edits");
+    service.edit(short_recenter(), true).expect("edits");
     service
         .start_job_at("gaze", JobKind::Recenter, 0.0)
         .expect("starts");
@@ -287,7 +296,7 @@ fn job_applies_a_result_and_undo_restores_it() {
         .start_job_at("gaze", JobKind::Recenter, 2.0)
         .expect("starts again");
     drive(&mut runtime, 2.0, 1.5);
-    service.edit(center_edit(0.1)).expect("edits");
+    service.edit(center_edit(0.1), true).expect("edits");
     assert!(service.undo_job("gaze").is_err());
 }
 
@@ -319,7 +328,7 @@ fn watcher_gets_snapshots_with_the_job_result() {
         "unknown item"
     );
 
-    service.edit(short_recenter()).expect("edits");
+    service.edit(short_recenter(), true).expect("edits");
     service
         .start_job_at("gaze", JobKind::Recenter, 0.0)
         .expect("starts");
@@ -351,7 +360,7 @@ fn memory_only_service_never_writes_files() {
     // working directory gains no calibration file.
     let service = in_memory();
 
-    service.edit(center_edit(0.2)).expect("edits");
+    service.edit(center_edit(0.2), true).expect("edits");
 
     assert_eq!(center_of(&service), 0.2);
     assert!(!Path::new("calibration.json").exists());
@@ -367,4 +376,104 @@ fn sim_rate_is_clamped_and_rejects_nan() {
 
     assert_eq!(service.stats().sim_rate_hz, 120.0);
     assert!(service.set_sim_rate(f32::NAN).is_err());
+}
+
+#[test]
+fn unpersisted_edits_apply_but_are_not_saved() {
+    // Property: an edit sent with persist=false changes the live calibration
+    // but not the file; the next persisted edit writes everything.
+    let dir = TempDir::new("unpersisted");
+
+    let service = CalibrationService::new(&dir.0);
+    service.edit(center_edit(0.2), false).expect("edits");
+    assert_eq!(center_of(&service), 0.2);
+    assert_eq!(center_of(&CalibrationService::new(&dir.0)), 0.0);
+
+    service.edit(center_edit(0.3), true).expect("edits");
+    assert_eq!(center_of(&CalibrationService::new(&dir.0)), 0.3);
+}
+
+#[test]
+fn reset_axis_touches_only_that_axis() {
+    // Property: resetting one axis restores its defaults and leaves the
+    // other axes of the item alone.
+    let service = in_memory();
+    service.edit(center_edit(0.25), true).expect("edits");
+    service
+        .edit(
+            CalibrationEdit::Axis {
+                item: "gaze".to_owned(),
+                side: "left".to_owned(),
+                axis: "y".to_owned(),
+                params: AxisParams {
+                    center: 0.1,
+                    ..AxisParams::default()
+                },
+            },
+            true,
+        )
+        .expect("edits");
+
+    service
+        .edit(
+            CalibrationEdit::ResetAxis {
+                item: "gaze".to_owned(),
+                side: "left".to_owned(),
+                axis: "x".to_owned(),
+            },
+            true,
+        )
+        .expect("resets");
+
+    let left = &service.calibration().items["gaze"].sides["left"];
+    assert_eq!(left.axes["x"].center, 0.0);
+    assert_eq!(left.axes["y"].center, 0.1);
+
+    // Unknown axes are rejected like any other edit.
+    let bad = CalibrationEdit::ResetAxis {
+        item: "gaze".to_owned(),
+        side: "left".to_owned(),
+        axis: "w".to_owned(),
+    };
+    assert!(service.edit(bad, true).is_err());
+}
+
+#[test]
+fn reset_center_zeroes_every_center_of_the_item() {
+    // Property: resetting the center sets it to 0 on every side and axis of
+    // the item and keeps the other parameters.
+    let service = in_memory();
+    let mut params = AxisParams {
+        center: 0.3,
+        ..AxisParams::default()
+    };
+    params.range = [-0.5, 0.5];
+    for side in ["left", "right"] {
+        service
+            .edit(
+                CalibrationEdit::Axis {
+                    item: "gaze".to_owned(),
+                    side: side.to_owned(),
+                    axis: "y".to_owned(),
+                    params: params.clone(),
+                },
+                true,
+            )
+            .expect("edits");
+    }
+
+    service
+        .edit(
+            CalibrationEdit::ResetCenter {
+                item: "gaze".to_owned(),
+            },
+            true,
+        )
+        .expect("resets");
+
+    let item = &service.calibration().items["gaze"];
+    for side in ["left", "right"] {
+        assert_eq!(item.sides[side].axes["y"].center, 0.0);
+        assert_eq!(item.sides[side].axes["y"].range, [-0.5, 0.5]);
+    }
 }

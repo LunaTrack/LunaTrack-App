@@ -145,6 +145,11 @@ pub struct Item {
     /// Shown only in the advanced view.
     #[serde(default)]
     pub advanced: bool,
+
+    /// Icon name for the item tile; the UI maps known names and falls back
+    /// to a generic icon, so any string is accepted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
 }
 
 impl Item {

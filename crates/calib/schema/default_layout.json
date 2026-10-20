@@ -7,6 +7,7 @@
       "items": [
         {
           "id": "gaze",
+          "icon": "eye",
           "label": "calib_item_gaze",
           "sides": [
             { "id": "left", "label": "calib_side_left" },
@@ -26,6 +27,7 @@
         },
         {
           "id": "eyelid",
+          "icon": "eye-closed",
           "label": "calib_item_eyelid",
           "sides": [
             { "id": "left", "label": "calib_side_left" },
@@ -48,6 +50,7 @@
       "items": [
         {
           "id": "jaw_x",
+          "icon": "move-horizontal",
           "label": "calib_item_jaw_x",
           "sides": [{ "id": "center", "label": "calib_side_center" }],
           "axes": [{ "id": "x", "label": "calib_axis_x", "domain": "signed" }],
@@ -55,6 +58,7 @@
         },
         {
           "id": "jaw_z",
+          "icon": "move-diagonal",
           "label": "calib_item_jaw_z",
           "sides": [{ "id": "center", "label": "calib_side_center" }],
           "axes": [{ "id": "z", "label": "calib_axis_z", "domain": "signed" }],
@@ -62,6 +66,7 @@
         },
         {
           "id": "jaw_open",
+          "icon": "smile",
           "label": "calib_item_jaw_open",
           "sides": [{ "id": "center", "label": "calib_side_center" }],
           "axes": [{ "id": "openness", "label": "calib_axis_openness", "domain": "unit" }],

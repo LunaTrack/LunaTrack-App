@@ -156,6 +156,24 @@ pub enum CalibrationEdit {
         /// Item id.
         item: String,
     },
+
+    /// Resets one axis of one side to the defaults.
+    #[serde(rename_all = "camelCase")]
+    ResetAxis {
+        /// Item id.
+        item: String,
+        /// Side id.
+        side: String,
+        /// Axis id.
+        axis: String,
+    },
+
+    /// Sets the center of every centerable axis of an item back to 0.
+    #[serde(rename_all = "camelCase")]
+    ResetCenter {
+        /// Item id.
+        item: String,
+    },
 }
 
 /// Timing figures for the Developer view.
@@ -367,7 +385,11 @@ impl CalibrationService {
     /// calibration. Editing an item drops its undo snapshot.
     ///
     /// Like the UI settings, the edit stays in memory even if saving fails.
-    pub fn edit(&self, edit: CalibrationEdit) -> Result<Calibration, String> {
+    ///
+    /// With `persist` false the change applies at once but is not written to
+    /// disk; sliders send those while dragging and a persisted edit on release,
+    /// so the file is written once per gesture instead of at frame rate.
+    pub fn edit(&self, edit: CalibrationEdit, persist: bool) -> Result<Calibration, String> {
         let shared = &self.shared;
 
         // Checked before anything changes, so a rejected edit has no effect.
@@ -424,12 +446,54 @@ impl CalibrationService {
                 inner.undo.remove(&item);
                 inner.calibration.items.remove(&item);
             }
+            CalibrationEdit::ResetAxis { item, side, axis } => {
+                inner.undo.remove(&item);
+
+                // `resolve` refills the removed axis with defaults.
+                if let Some(entry) = inner
+                    .calibration
+                    .items
+                    .get_mut(&item)
+                    .and_then(|entry| entry.sides.get_mut(&side))
+                {
+                    entry.axes.remove(&axis);
+                }
+            }
+            CalibrationEdit::ResetCenter { item } => {
+                inner.undo.remove(&item);
+
+                // Only centerable axes have a center; the others keep theirs (always 0).
+                let centerable: Vec<&str> = shared
+                    .layout
+                    .item(&item)
+                    .map(|entry| {
+                        entry
+                            .axes
+                            .iter()
+                            .filter(|axis| axis.centerable)
+                            .map(|axis| axis.id.as_str())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+
+                if let Some(entry) = inner.calibration.items.get_mut(&item) {
+                    for side in entry.sides.values_mut() {
+                        for (id, params) in side.axes.iter_mut() {
+                            if centerable.contains(&id.as_str()) {
+                                params.center = 0.0;
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         inner.calibration = std::mem::take(&mut inner.calibration).resolve(&shared.layout);
 
         let stored = inner.calibration.clone();
-        shared.persist(&stored)?;
+        if persist {
+            shared.persist(&stored)?;
+        }
 
         Ok(stored)
     }
@@ -625,7 +689,17 @@ impl Shared {
                     Err(format!("item {:?} has no left/right sync", item.id))
                 }
             }
-            CalibrationEdit::ResetItem { item } => self.require_item(item).map(|_| ()),
+            CalibrationEdit::ResetAxis { item, side, axis } => {
+                let item = self.require_item(item)?;
+
+                side_of(item, side)?;
+                item.axis(axis)
+                    .map(|_| ())
+                    .ok_or_else(|| format!("item {:?} has no axis {axis:?}", item.id))
+            }
+            CalibrationEdit::ResetItem { item } | CalibrationEdit::ResetCenter { item } => {
+                self.require_item(item).map(|_| ())
+            }
             CalibrationEdit::Global { .. } => Ok(()),
         }
     }

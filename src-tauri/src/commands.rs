@@ -264,12 +264,15 @@ pub async fn get_calibration(state: State<'_, AppState>) -> CommandResult<Calibr
 }
 
 /// Applies one edit and returns the whole normalized calibration.
+///
+/// `persist` defaults to true; a slider sends false while it is dragged.
 #[tauri::command]
 pub async fn edit_calibration(
     state: State<'_, AppState>,
     edit: CalibrationEdit,
+    persist: Option<bool>,
 ) -> CommandResult<Calibration> {
-    Ok(state.calibration().edit(edit)?)
+    Ok(state.calibration().edit(edit, persist.unwrap_or(true))?)
 }
 
 /// Parameter descriptions for building the filter fine-tune UI.
