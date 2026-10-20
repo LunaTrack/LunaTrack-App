@@ -213,12 +213,36 @@ Status: done on `feature/ui-shell`, checked by hand in the Tauri window against 
 - Devices (cards, details, pair, re-pair, forget, takeover notes), Tracking (three cameras, capture panel), Settings (appearance, connection, developer with fault presets), Calibration placeholder.
 - Paraglide i18n (English; Korean deferred), UI settings persisted by the backend, dev-only mock backend for browser review.
 
-**M9: Calibration (outline, planned in detail after M8)**
+**M9: Calibration**
 
-- Rust `calib` crate: raw, filter (inherit, smooth, predict), center, ease range or monotone cubic curve, clamp. Rust is the single source of truth; the graph editor draws curves sampled by Rust.
-- A JSON schema (groups, items, sides, axes, flags, i18n keys) drives one generic item view.
-- A simulated raw-value source pushes raw and calibrated values over a Channel for the live bars and the gaze canvases.
-- Graph editor on `d3-scale` and pointer events over SVG. The 3D/camera preview stays a placeholder.
+Status: in progress on `feature/calibration`.
+
+- **Pipeline per axis:** raw (input rate) → filter (engine rate, default 60 fps) → minus center → map → clamp → L/R sync blend.
+  - Mapping has two modes. Simple maps an ease range, and keeps signed axes piecewise so 0 stays 0. Graph fit uses a monotone cubic curve (Fritsch–Carlson).
+  - Rust does every calculation. The graph editor draws curves sampled by Rust.
+- **Filters:**
+  - Modes: Inherit, None, Smooth (One Euro) and Predict (One Euro plus a lead).
+  - A strength macro sits over the real parameters, which can be edited under an inline "Fine tune".
+  - The filters are modular: a trait plus parameter specs, so the Fine tune UI is generated from them.
+- **New crate `crates/calib` (pure):**
+  - a layout JSON (groups, items, sides, axes, actions, i18n keys), embedded and overridable by `calibration_layout.json` in the state dir
+  - parameters in `calibration.json`, with unknown entries kept
+  - the engine, jobs and a synthetic source
+- **Gaze actions:**
+  - Recenter uses a button countdown (default 5 s).
+  - Auto Calibrate shows a full-window "Look around" overlay (default 20 s). It sets the center and a p2..p98 range, and can be undone.
+  - Eyelid shows a disabled Auto Calibrate button.
+- **Live values:**
+  - The values of the watched item are pushed over a Channel to the range bars (grey filtered, white final, gold handles) and the gaze canvases (grey centered, white final).
+  - A synthetic tracker produces input at 30 Hz, adjustable in Developer, where the engine tick time is also shown.
+- **Settings:** a Calibration section holds the engine rate, the filter defaults and the gaze action durations.
+- **Deferred:**
+  - eyelid auto-calibration (guided close/open plus passive blink capture, with sound cues)
+  - more filters (Kalman, moving average)
+  - multithreading the engine, until it is measured
+  - real ML tracker input
+  - an OpenVR guide app
+  - the preview and its popup, output to other programs, and profiles
 
 ## Verification commands
 
