@@ -1,4 +1,4 @@
-# Svelte frontend: code review notes (M6, updated for M8)
+# Svelte frontend: code review notes (M6, updated for M8 and M9)
 
 A reviewer's guide to the Svelte 5 frontend in [`src/`](../src): the API layer, the state stores, the components and the one route. It is checked against the source and the unit tests. The Tauri side it calls is described in [`app-backend.md`](app-backend.md), whose section 10 is the IPC contract this frontend implements. Sections 10.3 and 10.4 there are the reference for events and frames.
 
@@ -16,7 +16,7 @@ The app is a SvelteKit SPA with `ssr = false` and `adapter-static` (see [`src/ro
 
 | Path | Role |
 | --- | --- |
-| [`src/routes/`](../src/routes) | One folder per page: `devices`, `tracking`, `calibration` (placeholder) and `settings/[section]`. `+layout.svelte` owns startup (`state/startup.svelte.ts`) and the shell. |
+| [`src/routes/`](../src/routes) | One folder per page: `devices`, `tracking`, `calibration` (item list, `[item]` and `[item]/[side]/advanced`) and `settings/[section]`. `+layout.svelte` owns startup (`state/startup.svelte.ts`) and the shell, and mounts the look-around overlay. |
 | [`src/routes/+layout.ts`](../src/routes/+layout.ts) | `ssr = false`: SPA mode, no server rendering. |
 | [`src/app.html`](../src/app.html) | The SvelteKit HTML shell. |
 | [`src/lib/api/types.ts`](../src/lib/api/types.ts) | TypeScript mirrors of the Rust serde types, plus `NO_FAULTS`. |
@@ -31,9 +31,13 @@ The app is a SvelteKit SPA with `ssr = false` and `adapter-static` (see [`src/ro
 | [`src/lib/state/rate.ts`](../src/lib/state/rate.ts) | `RateMeter`: events per second over successive windows. |
 | [`src/lib/state/action.svelte.ts`](../src/lib/state/action.svelte.ts) | `Action`: pending and error state for one user action. |
 | [`src/lib/render.ts`](../src/lib/render.ts) | `grayToRgba`: expands grayscale pixels into a reused RGBA buffer. |
-| [`src/lib/components/`](../src/lib/components) | Components by area: `shell/`, `devices/`, `tracking/`, `settings/` (section 6). |
-| [`src/lib/ui/`](../src/lib/ui) | Shared primitives: Badge, Button, Collapsible, Dialog, Field, Panel, Segmented, Slider, Switch, TextInput. |
+| [`src/lib/components/`](../src/lib/components) | Components by area: `shell/`, `devices/`, `tracking/`, `calibration/`, `settings/` (section 6). |
+| [`src/lib/ui/`](../src/lib/ui) | Shared primitives: Badge, Button, Collapsible, Dialog, Field, Menu, NumberStepper, Panel, Segmented, Slider, Switch, TextInput. |
 | [`src/lib/state/sim.svelte.ts`](../src/lib/state/sim.svelte.ts) | `sim`: the embedded simulator's key, address and faults, kept across pages. |
+| [`src/lib/state/calibration.svelte.ts`](../src/lib/state/calibration.svelte.ts) | `calibration`: layout, calibration, filter specs, the live snapshot, the running job, edits and watching (section 4.9). |
+| [`src/lib/state/calibration.ts`](../src/lib/state/calibration.ts) | Pure helpers: defaults that mirror the Rust ones, `applyEdit`, `findItem`, `effectiveFilter`, `actionKey`. |
+| [`src/lib/calibration/labels.ts`](../src/lib/calibration/labels.ts) | `layoutLabel`: a layout label is an i18n key or plain text. |
+| [`src/lib/mock/calibration.ts`](../src/lib/mock/calibration.ts) | The browser mock of the calibration commands (section 8.3). |
 | [`src/lib/debounce.ts`](../src/lib/debounce.ts) | `debounce` with `flush` and `cancel`, for sliders that save or send while dragged. |
 
 The `.test.ts` files sit beside the code they test (section 8). The `*.svelte.ts` files are the reactive stores (Svelte 5 runes); the other `.ts` files are plain TypeScript with no Svelte dependency.
@@ -159,6 +163,18 @@ The fps value is therefore the **UI receive rate**: frames that reached this pag
 
 Every component creates its own `Action`, so one panel's busy state does not block another.
 
+### 4.9 The calibration store
+
+[`calibration.svelte.ts`](../src/lib/state/calibration.svelte.ts) mirrors the backend calibration service (see [`calibration.md`](calibration.md)). It loads lazily: the calibration routes and the Settings pages call `load()`, and several callers share one load.
+
+- **Data.** `layout`, `warning`, `unavailable` (the actions the engine cannot run), `calibration` and `specs` (filter parameters). Rust does every calculation; the store only holds results.
+- **Edits.** `edit(edit)` applies the change locally with `applyEdit` so the UI reacts at once, sends it, and replaces the state with the normalized answer. When edits overlap (a dragged slider), only the answer of the newest one is shown. A rejected edit restores the last confirmed calibration. Resets are left to the backend, since they need the layout defaults.
+- **Live values.** `watch(item)` subscribes to the snapshot channel; a replaced watch ignores late snapshots of the old one. The newest snapshot is kept in a plain field (`latest()`, for canvas loops) and published to `live` at most once per animation frame. `job` and `jobResult` derive from `live`.
+- **Jobs.** `startJob`, `cancelJob` and `undoJob`. A successful `jobResult` makes the store fetch the calibration once.
+- **Presets.** `loadPresets(domain)` caches the curve presets per domain.
+
+The `watchItem` helper in `components/calibration/watch.svelte.ts` watches an item for the life of a page and unwatches on teardown.
+
 ## 5. Startup sequence
 
 > **Superseded since M6.** The sequence now lives in [`startup.svelte.ts`](../src/lib/state/startup.svelte.ts), is started by `+layout.svelte`, and shows a splash screen. The steps and their order below still hold; the Refresh button no longer exists, and `app.startupError` ends the start before any page renders.
@@ -180,6 +196,13 @@ Components read the stores directly. The M6 panels (`StartupBanner`, `DevicesPan
 
 - **Devices** (`routes/devices`, `components/devices/`). `DeviceCard` per device (status badge, address, short id, relative last seen) and `DeviceDetails` for the selected one. The selection is page state, resolved by `resolveSelection` in `devices.ts`: the user's pick while it exists, else the connected device, else the first. Connect, Disconnect, auto-connect and Forget run through `Action`, with errors inline. A device that needs pairing offers **Pair...** as its primary action and no Connect; a paired one offers **Re-pair...**. `PairDialog` asks for the key in a password field with a reveal toggle and shows the backend's error under the field. The key is cleared as soon as the attempt starts (section 9). An `active` device this client is not connected to is held by another PC, and the panel says so. The search button calls `probe`.
 - **Tracking** (`routes/tracking`, `components/tracking/`). `CameraCard` per stream (title, `CameraView`, four figures from `client.stats.streams`) and `CapturePanel` (status, epoch, Start, Stop and Restart from `captureAvailability`). The capture panel wraps below the cameras under 1180 px of page width (container query). `CameraView` keeps the rAF and `ImageData` path of section 7 and shows a placeholder when no frame has arrived for a second. Frame rate and Pause are disabled placeholders until the device supports them.
+- **Calibration** (`routes/calibration`, `components/calibration/`, `components/settings/Calibration*.svelte`). The layout of [`calibration.md`](calibration.md) drives everything.
+  - `+layout.svelte` loads the store, shows the layout warning, a "Simulated" badge and a retry on a load error. `+page.svelte` lists the groups of the layout as `ItemTile`s.
+  - `[item]/+page.svelte` is the item page: the L/R sync slider, the actions (`RecenterButton`, Auto Calibrate), undo of the last job, and a `SideSection` per side with a `RangeBar` per axis (handles edit the simple-mode range) and, for gaze items, a `GazeView` per side.
+  - `[item]/[side]/advanced/+page.svelte` is the advanced page of one side: a Simple/Graph switch and one `AxisPanel` per axis with `FilterControls`, the range or the `CurveEditor`, and the clamp.
+  - `FilterControls` builds the filter mode, strength and "Fine tune" from the parameter specs. It is shared with Settings.
+  - `CurveEditor` draws curves sampled by Rust (`sample_curve`); `curve-edit.ts` holds the pure point editing (insert, move, remove, nudge, minimum gap). `LookAroundOverlay` is mounted in the root layout and makes the rest of the app inert while the job runs.
+  - Settings > Calibration (`CalibrationSection`) holds the engine rate, the filter defaults and the gaze action durations. Settings > Developer shows the synthetic tracker rate and the engine tick time (`CalibrationEngineGroup`).
 - **Settings** (`routes/settings/[section]`, `components/settings/`). `sections.ts` lists the slugs; the route's `+page.ts` redirects an unknown one to Appearance. Appearance applies the text size at once through `settings.preview` and saves it debounced. Connection shows the bound addresses and a search button. Filtering is a note. Developer holds the simulator, faults (presets in `faults.ts`, plus fine-tune sliders, sent debounced), the statistics table, the raw device status and the 500-line log. The simulator and fault controls only render when `buildInfo.embeddedSim` is set.
 
 ## 7. Rendering path
@@ -198,7 +221,7 @@ The `ImageData` is created once per canvas mount, in the `$effect`, and reused f
 
 ### 8.1 Unit tests
 
-Thirteen test files cover the pure modules. Vitest picks them up from `src/**/*.test.ts` (`include` in [`vite.config.js`](../vite.config.js)). None of them needs a Tauri runtime: the frames test mocks `@tauri-apps/api/core`.
+Seventeen test files cover the pure modules. Vitest picks them up from `src/**/*.test.ts` (`include` in [`vite.config.js`](../vite.config.js)). None of them needs a Tauri runtime: the frames test mocks `@tauri-apps/api/core`.
 
 | File | Properties checked |
 | --- | --- |
@@ -220,7 +243,16 @@ The M8 additions, all pure:
 | `src/lib/components/settings/{sections,faults}.test.ts` | Only listed section slugs are accepted and the default is one of them; every fault preset is complete and within 0..1. |
 | `src/lib/debounce.test.ts` | A burst runs once with the latest arguments; flush runs a pending call once; cancel drops it. |
 
-`pnpm test` runs 102 test cases (M8, `feature/ui-shell`).
+The M9 additions, all pure:
+
+| File | Properties checked |
+| --- | --- |
+| `src/lib/state/calibration.test.ts` | The defaults, `applyEdit`, `findItem`, `effectiveFilter` and the action keys behave as the Rust side does. |
+| `src/lib/calibration/labels.test.ts` | A known key gives its message and anything else is shown as written. |
+| `src/lib/components/calibration/curve-edit.test.ts` | Curve points are inserted, moved, removed and nudged while keeping order, the minimum gap and the two ends. |
+| `src/lib/components/calibration/live.test.ts` | The live values of an axis are found only for the watched item. |
+
+`pnpm test` runs 129 test cases in 17 files (M9, `feature/calibration`).
 
 ### 8.2 Commands
 
@@ -229,7 +261,7 @@ Run these from the repository root. The scripts are in [`package.json`](../packa
 | Command | What it runs | Notes |
 | --- | --- | --- |
 | `pnpm check` | `svelte-kit sync`, then `svelte-check` with `tsconfig.json` | Type and Svelte checks. `check:watch` keeps it running. |
-| `pnpm test` | `vitest run` | The five files in section 8.1. |
+| `pnpm test` | `vitest run` | The test files in section 8.1. |
 | `pnpm build` | `vite build` | Static build into the adapter output. Tauri runs it before a release build. |
 | `pnpm format:check` | `prettier --check "src/**/*.{ts,svelte}"` | Formatting only. `pnpm format` writes the fixes. |
 
@@ -242,7 +274,7 @@ The UI calls Tauri commands, so it must run inside the Tauri window. A plain bro
 - **Real backend:** `pnpm tauri dev`. The simulator controls in Settings > Developer are hidden, because `embeddedSim` is false in this build.
 - **With the embedded simulator:** `pnpm tauri:dev:sim`, which runs `tauri dev --features embedded-sim`. The controls appear, and the three `sim` commands are registered.
 
-- **Browser mock (dev only):** run `pnpm dev` and open http://localhost:1420/ in a browser. Outside Tauri the layout installs a fake backend from `src/lib/mock/` (three devices, live synthetic frames and stats; it is not part of production builds).
+- **Browser mock (dev only):** run `pnpm dev` and open http://localhost:1420/ in a browser. Outside Tauri the layout installs a fake backend from `src/lib/mock/` (three devices, live synthetic frames and stats, and a calibration backend that reads the default layout from `crates/calib/schema`; it is not part of production builds).
 - **Mock scenarios:** add `?mock=empty` (no devices), `?mock=fail` (the client did not start) or `?mock=slow` (every command delayed, to see the splash screen).
 
 A typical simulator session, from [`app-backend.md` section 10.6](app-backend.md#106-embedded-simulator-embedded-sim-feature):

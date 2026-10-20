@@ -65,6 +65,7 @@ The interactive primitives wrap **bits-ui** (headless, accessible) and style it 
 | `Switch` | checked track is `--moon` |
 | `Slider` | single or range; `--void` track, `--moon` fill |
 | `NumberStepper` | − value + with a typed field; commits on a press, Enter or blur |
+| `Menu` | a button that opens a short list of options (bits-ui dropdown); used for the curve presets |
 | `Segmented` | single-choice toggle group; options can be disabled |
 | `Dialog` | `--lift`, blurred overlay, title, body and action snippets |
 | `Collapsible` | rotating chevron |
@@ -73,7 +74,20 @@ The interactive primitives wrap **bits-ui** (headless, accessible) and style it 
 
 Icons come from `@lucide/svelte`.
 
-## 7. Copy and i18n
+## 7. Calibration components (`src/lib/components/calibration/`)
+
+The calibration pages spend the boldness the concept promised (section 1) on one component, and keep everything around it plain. How the values are computed is in [`calibration.md`](calibration.md).
+
+- **RangeBar (the signature component).** A pill-shaped void track (`--void`) with two fill layers and two handles.
+  - The grey fill (`--raw`) is the value after the filter. A thinner white fill (`--calib`), centred in the grey one, is the final calibrated value. Where the white sticks out of the grey, or falls short, is what calibration changed.
+  - Signed bars fill from a faint centre line, unit bars from the left.
+  - The handles are gold (`--star`) wedges that stand on the track and point down, like star points. They set the simple-mode range. Without handles the bar is a read-only meter.
+  - The live layers move every frame, so they only use transforms and never transition. Focus on a clipped wedge is shown by tone, not an outline.
+- **GazeView.** A square canvas on `--void` with a faint crosshair and unit circle. The grey dot is the centered gaze, the white dot is the final gaze. It reads the newest snapshot on its own animation frame, not through reactive state.
+- **CurveEditor.** The graph-mode editor: the curve is drawn from points Rust sampled, points are dragged or moved with arrow keys (Shift for bigger steps), and the live input and output are marked on it. Presets sit in a `Menu`.
+- **LookAroundOverlay.** The one full-window moment of the app. While a look-around job runs, the window is covered by a calm overlay with the countdown and a Cancel button, and the rest of the app is inert. It ends by itself when the job ends. Nothing else in the UI takes over the window.
+
+## 8. Copy and i18n
 
 - Every visible string is a Paraglide message (`messages/en.json`, imported as `m.key()`). Keys are sorted. Korean (`messages/ko.json`) is deferred, and a test keeps its keys a subset of English.
 - The locale comes from the UI settings through a custom strategy (`src/lib/i18n.ts`). Messages are not reactive, so the layout re-renders under `{#key locale}`.
@@ -82,6 +96,6 @@ Icons come from `@lucide/svelte`.
   - Buttons name their result: "Forget device", "Pair".
   - Errors say what happened and what to do next.
 
-## 8. Reviewing the UI without a device
+## 9. Reviewing the UI without a device
 
 `pnpm dev`, then open `http://localhost:1420/` in a browser. Outside Tauri, a dev-only mock backend (`src/lib/mock/`) serves three devices, a running session and synthetic camera frames. The query strings `?mock=empty`, `?mock=fail` and `?mock=slow` show the empty, failed and slow startup states. Production builds do not include the mock.

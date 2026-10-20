@@ -215,7 +215,7 @@ Status: done on `feature/ui-shell`, checked by hand in the Tauri window against 
 
 **M9: Calibration**
 
-Status: in progress on `feature/calibration`.
+Status: implemented on `feature/calibration`; awaiting the user's review in the Tauri window. The full description is in docs/calibration.md.
 
 - **Pipeline per axis:** raw (input rate) → filter (engine rate, default 60 fps) → minus center → map → clamp → L/R sync blend.
   - Mapping has two modes. Simple maps an ease range, and keeps signed axes piecewise so 0 stays 0. Graph fit uses a monotone cubic curve (Fritsch–Carlson).

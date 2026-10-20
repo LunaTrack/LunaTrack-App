@@ -1,0 +1,365 @@
+# Calibration (M9)
+
+This document describes how LunaTrack turns raw tracker values into calibrated ones: the pipeline, the filters, the layout file, the saved calibration, the runtime and the commands. It is checked against [`crates/calib/`](../crates/calib), [`src-tauri/src/calibration.rs`](../src-tauri/src/calibration.rs) and the calibration commands in [`src-tauri/src/commands.rs`](../src-tauri/src/commands.rs). The pages and components are in [`frontend.md`](frontend.md) and [`design.md`](design.md).
+
+## 1. Purpose and pipeline
+
+A tracker reports raw numbers, and every face is different. Calibration makes the numbers fit the person: where "straight ahead" is, how far an eye really moves, how hard to smooth the noise. Rust does every calculation. The UI only edits parameters and draws what Rust sends.
+
+Each axis of each side (for example gaze `x` of the left eye) runs through the same stages:
+
+```text
+raw ──► filter ──► minus center ──► map ──► clamp ──► L/R sync ──► final
+ │         │                                                          │
+ input     engine rate                                        drives the avatar
+ rate      (default 60 Hz)
+```
+
+| Stage | What it does |
+| --- | --- |
+| Raw | The newest sample from the source. It arrives at the input rate, which is independent of the engine rate. |
+| Filter | Smooths the raw value (section 2). It is evaluated at the engine rate, so the output is smooth even when input is slower. |
+| Minus center | Subtracts `center`. Only axes with `centerable: true` have a center; others pass through. |
+| Map | Turns the centered value into the output domain, by the side's mode (below). |
+| Clamp | Limits the result to `clamp`, `[lo, hi]`, in both modes. |
+| L/R sync | For items with `lrSync`, blends each side toward the mean of both sides by the item's sync amount (0 to 1). `final = value + (mean - value) * sync`. |
+
+The two map modes:
+
+- **Simple.** A linear map defined by `range = [lo, hi]`. For a unit axis the range maps to `[0, 1]`. For a signed axis it is two linear pieces: `centered / hi` above 0 and `centered / -lo` below 0. So 0 always stays 0, whatever the range is.
+- **Graph.** A monotone cubic curve (Fritsch-Carlson) through user-placed points. The curve never overshoots between points, and it is flat beyond the first and last point. The engine caches the built curve and rebuilds it only when the points change.
+
+### What the bars and dots show
+
+Every stage is sent to the UI in the live snapshot as `filtered`, `centered`, `value` and `final`.
+
+- **Range bar.** The grey layer is the `filtered` value, the thinner white layer on top is the `final` value. Signed bars fill from the centre line, unit bars from the left. The gold wedges are the editable range handles.
+- **Gaze view.** The grey dot is the `centered` position (x and y), the white dot is the `final` position. The gap between them is what the map, clamp and sync did.
+
+## 2. Filters
+
+A filter implements the `AxisFilter` trait in [`crates/calib/src/filter/mod.rs`](../crates/calib/src/filter/mod.rs):
+
+- `ingest(x, t)` records a raw sample that arrived at time `t`.
+- `output(t)` returns the filtered value at time `t`.
+- `reset()` forgets all state.
+
+Input and evaluation are separate on purpose. The tracker may deliver 30 samples per second while the engine ticks 60 times per second.
+
+### 2.1 Modes
+
+| Mode | Effect |
+| --- | --- |
+| `inherit` | Uses the global default filter. Valid on axes only, never on the default itself. |
+| `none` | Holds the last raw sample (`Hold`). |
+| `smooth` | One Euro filter: strong smoothing at rest, less lag while moving fast. |
+| `predict` | One Euro plus a lead: the output is pushed ahead along the current velocity to hide the lag. The lead is capped by `maxStep`. |
+
+When an axis inherits and the global default changes, the engine rebuilds the filter and replays the newest raw sample into it, so the output does not jump to 0.
+
+### 2.2 Filling the ticks between inputs
+
+A classic One Euro filter moves only when a sample arrives, which makes a staircase when evaluated faster than the input. Here `ingest` only stores the newest sample and measures the speed between consecutive samples. `output` then moves the state toward the held sample by the real time since the previous evaluation. The speed is faded to zero between 0.1 s and 0.3 s after the last input, so the lead of `predict` does not keep running ahead of a source that stopped.
+
+### 2.3 Tuning
+
+A filter is tuned in one of two ways (`FilterTuning`):
+
+- **Strength.** One slider, `value` from 0 (light) to 1 (heavy), that maps along a fixed curve to every parameter. For example the minimum cutoff goes log-spaced from 10 Hz down to 0.3 Hz, and the lead from 0 to 50 ms.
+- **Custom.** A map of parameter id to value. Missing ids take their default, which is the value at strength 0.5. Values are clamped to the spec's range.
+
+The parameters come from `param_specs(mode)`. Each `ParamSpec` has `id`, `labelKey` (an i18n key), `unit`, `min`, `max`, `step` and `default`.
+
+| Parameter | Modes | Range | Default | Meaning |
+| --- | --- | --- | --- | --- |
+| `minCutoff` | smooth, predict | 0.05 to 20 Hz | 1.73 Hz | Smoothing at rest; lower is smoother. |
+| `beta` | smooth, predict | 0 to 2 | 0.225 | How much speed raises the cutoff. |
+| `dCutoff` | smooth, predict | 0.1 to 10 Hz | 1 Hz | Smoothing of the measured speed. |
+| `leadMs` | predict | 0 to 100 ms | 25 ms | Look-ahead time. |
+| `maxStep` | predict | 0 to 1 | 0.15 | Largest lead offset, in domain units. |
+
+The "Fine tune" part of the UI (`FilterControls.svelte`) is generated from these specs. The `filter_param_specs` command returns the specs of `smooth` and `predict`, and the component draws one stepper or slider per spec. `resolve_filter_params` tells it what concrete values a strength means, so the user sees what the slider does. A filter without parameters (`none`) shows no Fine tune.
+
+### 2.4 How to add a filter
+
+Adding a filter, for example a Kalman filter, takes these steps.
+
+1. Write the filter in a new file, such as `crates/calib/src/filter/kalman.rs`, implementing `AxisFilter` (`ingest`, `output`, `reset`). Keep it pure: no clock, no I/O. Time comes in as `t`.
+2. In [`filter/mod.rs`](../crates/calib/src/filter/mod.rs), add `mod kalman;` and `pub use kalman::Kalman;`.
+3. Add a variant to `FilterMode` (it serializes as camelCase, for example `kalman`).
+4. In `strength_params`, add the new parameters and how a strength maps to them. Add a `spec(...)` arm for the new mode in `param_specs`. The spec's `labelKey` must exist in the messages.
+5. Add an arm in `build` that makes the filter from `resolve_params(mode, tuning)`.
+6. In `FilterSettings::normalized`, the custom values are clamped by looking up `param_specs(FilterMode::Predict)`, which is a superset of Smooth. If the new mode has parameters that Predict does not, search the specs of the new mode too.
+7. Expose the specs: add a field to `FilterParamSpecs` in [`src-tauri/src/commands.rs`](../src-tauri/src/commands.rs) and fill it in `filter_param_specs`.
+8. Frontend: add the mode to `FilterMode` and the field to `FilterParamSpecs` in [`src/lib/api/types.ts`](../src/lib/api/types.ts). Add a segment in the mode options and include the mode where `specs` is picked in `FilterControls.svelte`. Add the label message (`calib_filter_kalman`) and the `filter_param_*` messages to `messages/en.json`.
+9. Mirror the specs in the browser mock, [`src/lib/mock/calibration.ts`](../src/lib/mock/calibration.ts).
+10. Add tests in `crates/calib/tests/filter.rs` and `crates/calib/tests/params.rs`, then run the checks in `plan.md`.
+
+The engine, the saved file and the settings pages need no change: they handle a filter only through `FilterSettings`.
+
+## 3. Layout JSON
+
+The layout says which groups, items, sides and axes exist and which tools the UI offers. The default is embedded in the binary from [`crates/calib/schema/default_layout.json`](../crates/calib/schema/default_layout.json). The browser mock imports the same file, so the two cannot drift apart.
+
+### 3.1 Fields
+
+Field names are camelCase. Unknown fields are ignored when the file is read.
+
+**Layout**
+
+| Field | Type | Default | Rule |
+| --- | --- | --- | --- |
+| `version` | number | none | Must be `1`. |
+| `groups` | array of Group | `[]` | In display order. |
+
+**Group**
+
+| Field | Type | Default | Rule |
+| --- | --- | --- | --- |
+| `id` | string | none | Not empty; unique among groups. |
+| `label` | string | none | An i18n key or plain text (section 3.2). |
+| `items` | array of Item | `[]` | In display order. |
+
+**Item**
+
+| Field | Type | Default | Rule |
+| --- | --- | --- | --- |
+| `id` | string | none | Not empty; unique in the whole layout, because routes address an item by id alone. |
+| `label` | string | none | i18n key or plain text. |
+| `sides` | array of Side | `[]` | At least one. |
+| `axes` | array of Axis | `[]` | At least one. Every side carries all of them. |
+| `lrSync` | bool | `false` | Needs exactly 2 sides. |
+| `gazeView` | bool | `false` | Needs signed axes with ids `x` and `y`. |
+| `actions` | array of Action | `[]` | No duplicates. `recenter` and `autoCalibrate` with `lookAround` need at least one centerable axis. |
+| `advanced` | bool | `false` | The item has an advanced page (map mode, filter, curve, clamp) for each side. |
+
+**Side**
+
+| Field | Type | Default | Rule |
+| --- | --- | --- | --- |
+| `id` | string | none | Not empty; unique among the item's sides. |
+| `label` | string | none | i18n key or plain text. |
+
+**Axis**
+
+| Field | Type | Default | Rule |
+| --- | --- | --- | --- |
+| `id` | string | none | Not empty; unique among the item's axes. |
+| `label` | string | none | i18n key or plain text. |
+| `domain` | `"unit"` or `"signed"` | none | `unit` is `[0, 1]`, `signed` is `[-1, 1]`. Input and output share it. |
+| `centerable` | bool | `false` | The axis has a center offset (gaze yes, eyelid no). |
+
+**Action**
+
+| Value | Meaning |
+| --- | --- |
+| `{ "kind": "recenter" }` | Sets the center to where the user looks after a countdown. |
+| `{ "kind": "autoCalibrate", "method": "lookAround" }` | Measures center and range while the user looks around. |
+| `{ "kind": "autoCalibrate", "method": "eyelid" }` | Reserved. The layout accepts it, but the engine cannot run it yet, so the UI shows the button disabled. |
+
+A broken layout reports the culprit with a path such as `groups[0].items[2].axes: at least one axis is required`.
+
+### 3.2 Labels
+
+A `label` is either an i18n message key (such as `calib_item_gaze`) or plain text. The UI looks the label up in the messages and shows the text as written when there is no such key (`layoutLabel` in [`src/lib/calibration/labels.ts`](../src/lib/calibration/labels.ts)). So a user-edited layout can name things freely without touching the messages.
+
+### 3.3 Override file and fallback
+
+The file `calibration_layout.json` in the app config directory (the state directory, next to `calibration.json`) replaces the embedded layout.
+
+- Missing file: the embedded layout is used, silently.
+- Unreadable file, invalid JSON or a rule broken: the embedded layout is used and a warning is returned with the layout (`LayoutInfo.warning`). The Calibration page shows it in a banner, and the warning is also logged. The bad file is left untouched.
+- Actions the engine cannot run are listed in `LayoutInfo.unavailableActions`, and the UI disables those buttons.
+
+The layout is read once at startup. Restart the app after editing the file.
+
+### 3.4 How to add an item
+
+Say you want a cheek puff item with a left and a right side. Add it to a group in `calibration_layout.json`. Copy the whole embedded layout first, because the override replaces it.
+
+```json
+{
+  "id": "cheek",
+  "label": "Cheeks",
+  "sides": [
+    { "id": "left", "label": "Left" },
+    { "id": "right", "label": "Right" }
+  ],
+  "axes": [{ "id": "puff", "label": "Puff", "domain": "unit" }],
+  "lrSync": true,
+  "advanced": true
+}
+```
+
+Because the labels are plain text here, no message is needed. To ship the item in the default layout instead, put it in `default_layout.json`, use keys such as `calib_item_cheek`, and add them to `messages/en.json`.
+
+A new item needs nothing else:
+
+- The saved calibration is filled in with defaults for it on the next load (section 4).
+- The synthetic source produces data for every axis of the layout (section 5.5).
+- The tile, the item page and the advanced pages are built from the layout.
+- Saved entries of an item that was removed from the layout are kept, so editing the layout never destroys saved data.
+
+Run `cargo test -p calib` after changing the embedded file: a test checks that it is valid.
+
+## 4. `calibration.json`
+
+The user's calibration lives in `calibration.json` in the state directory. It is written as pretty JSON, atomically: a temporary file is written first and then renamed, so a crash cannot leave half a file.
+
+### 4.1 Shape
+
+```text
+{
+  "version": 1,
+  "global": { engineRateHz, filterDefaults, recenterDelaySec, autoCalibrateSec },
+  "items": {
+    "<item id>": {
+      "lrSync": 0.0,
+      "sides": {
+        "<side id>": {
+          "mode": "simple" | "graph",
+          "axes": {
+            "<axis id>": { filter, center, range: [lo, hi], curve: [{x, y}, ...], clamp: [lo, hi] }
+          }
+        }
+      }
+    }
+  }
+}
+```
+
+Every struct accepts missing fields and fills them with defaults, so an old or hand-written file still loads. The default axis is the identity: `center` 0, `range` and `clamp` the whole domain, a straight two-point `curve`, and the filter `inherit`.
+
+### 4.2 Global settings
+
+| Setting | Range | Default |
+| --- | --- | --- |
+| `engineRateHz` | 15 to 240 | 60 |
+| `filterDefaults` | a filter that is not `inherit` | smooth, strength 0.5 |
+| `recenterDelaySec` | 1 to 15 | 5 |
+| `autoCalibrateSec` | 10 to 120 | 20 |
+
+### 4.3 Normalisation
+
+Every load and every edit normalises the whole calibration, and the normalised result is what is stored and returned.
+
+- A value that is not a finite number is replaced by its default. Out-of-range values are clamped.
+- A swapped pair (`range`, `clamp`) is put in order.
+- Signed `range`: the low end is clamped to `[-2, -0.01]` and the high end to `[0.01, 2]`. Zero always stays inside, so the piecewise map keeps 0 at 0. Centered values can exceed 1, hence the 2.
+- Unit `range`: the ends are at least 0.01 apart, inside `[-1, 1]` and `[.., 1]`.
+- `center` is clamped to the domain. `clamp` is clamped to the domain.
+- Curve points: non-finite points are dropped, the rest are clamped to the domain, sorted by x and thinned so neighbours are at least 0.01 apart. Fewer than two points give the straight line. Running it twice changes nothing.
+- Strength is clamped to 0..1. Custom filter values are clamped to their specs.
+- `lrSync` is clamped to 0..1.
+- Missing items, sides and axes of the layout are added with defaults, and everything the layout knows is normalised for its domain.
+- Entries the layout does not mention are kept. They are only repaired (non-finite values, ordering), never dropped.
+
+### 4.4 Corrupt files
+
+A missing file gives the defaults. A file that cannot be read or parsed is renamed to `calibration.json.corrupt` (an older `.corrupt` file is overwritten) and the defaults take over, so the next save cannot destroy the evidence. If the rename fails too, the defaults are still used and a warning is logged.
+
+With no state directory (the client failed to start) everything stays in memory and nothing is written. A failed save keeps the edit in memory and the command reports the error, like the UI settings.
+
+## 5. Runtime
+
+### 5.1 The engine thread
+
+`CalibrationService::spawn` starts one thread that owns the `Runtime`: the `Engine`, the source and the job stepping. It never blocks exit and lives for the whole process. The thread runs on two deadlines:
+
+- the next source sample, at the source rate (30 Hz by default, set by `set_sim_tracker_rate`, 5 to 120 Hz, not saved);
+- the next engine tick, at `engineRateHz` (60 Hz by default, set in Settings).
+
+If a tick runs late, the missed ticks are skipped instead of run in a burst. The longest sleep is 50 ms, so a rate change takes effect quickly even at a slow rate. Time `t` is in seconds since the service was created. The engine and every filter take `t` as an argument, so tests drive them with an injected clock.
+
+The service itself is plain shared state behind a mutex. Commands and tests use it with no async runtime.
+
+### 5.2 Live snapshots
+
+The UI watches one item at a time with `watch_calibration`. On every engine tick the runtime sends a `LiveSnapshot` over a Tauri `Channel`:
+
+- `item`: the watched item;
+- `sides`: for each side, its axes with `filtered`, `centered`, `value` and `final`;
+- `job`: the running job (of any item, so the UI can disable its buttons);
+- `jobResult`: the job that just ended, only in snapshots of the job's own item.
+
+Only the watched item is sent. A new `watch_calibration` replaces the old watcher, and a failed send to an old channel cannot clear a newer watcher. The page store keeps the newest snapshot and publishes it once per animation frame, so the canvas loops read the latest one without causing renders.
+
+### 5.3 Jobs
+
+One job runs at a time. A job is started on an item for a kind, and the item must offer the matching action in the layout. Jobs read the `filtered` values of the item's centerable axes on every tick.
+
+| Kind | Duration | Result |
+| --- | --- | --- |
+| `recenter` | `recenterDelaySec`. The phase is `countdown`, then `recording` for the last 0.25 s. | `center` becomes the mean of the filtered value over the last 0.25 s. Fails with "no samples received" if there were none. |
+| `lookAround` | `autoCalibrateSec`, always `recording`. | `center` is the median. `range` is the 2nd and 98th percentile minus the center. Fails with "not enough samples" below 10 samples, or "not enough movement on side/axis" when the spread is under 0.05. |
+
+When a job succeeds:
+
+- The item's old calibration is kept as its undo snapshot.
+- The new calibration is normalised and saved.
+- The outcome (`ok`, `message`) stays in the snapshots of that item for 1 s, so a UI cannot miss it.
+- The frontend fetches the calibration once per successful result.
+
+A failed job changes nothing. `cancel_calibration_job` drops the running job without changing anything. `undo_calibration_job` restores the item to its calibration before the last job. Any edit of the item (axis, mode, sync, reset) drops its undo snapshot.
+
+The look-around job is the one full-window moment of the UI: `LookAroundOverlay` covers the window while it runs, with a countdown and Cancel (Escape also cancels).
+
+### 5.4 Stats
+
+`get_calibration_stats` returns the mean and longest tick duration over the last second, in microseconds, and the configured engine and source rates. The duration is measured before the snapshot is sent, so a slow webview does not look like a slow engine. Settings > Developer shows these figures. They are the basis for deciding whether the engine needs more threads (section 7).
+
+### 5.5 The synthetic source
+
+Until the real tracker exists, `SynthSource` (in `crates/calib/src/source.rs`) produces the raw data. It is deterministic: the same seed gives the same motion, and the app uses a fixed seed.
+
+- Centerable signed axes act like a gaze: fixations and quick saccades, with a constant bias and a range that is too small, so recentering and look-around visibly help.
+- Other signed axes wander slowly.
+- Unit axes of two-sided items blink, with shared blinks and a small fixed difference per side.
+
+It works for any layout, and the UI marks the page with a "Simulated" badge. Real ML input will replace it later behind the same `RawSource` trait: it only has to produce a `RawFrame` for a time `t`.
+
+## 6. Commands
+
+All are registered in [`src-tauri/src/lib.rs`](../src-tauri/src/lib.rs) and wrapped in [`src/lib/api/commands.ts`](../src/lib/api/commands.ts). A rejection is a plain string.
+
+| Command | Arguments | Returns |
+| --- | --- | --- |
+| `get_calibration_layout` | none | `LayoutInfo`: `layout`, `warning` (or null), `unavailableActions`. |
+| `get_calibration` | none | The whole `Calibration`, complete for the layout. |
+| `edit_calibration` | `edit: CalibrationEdit` | The whole normalised `Calibration`. The edit stays in memory even if saving fails. |
+| `filter_param_specs` | none | `{ smooth, predict }`: lists of `ParamSpec`. |
+| `resolve_filter_params` | `mode`, `tuning` | Map of parameter id to value. |
+| `sample_curve` | `points`, `domain`, `n` | `n` evenly spaced points of the monotone curve (points normalised first; `n` clamped to 2..1024). |
+| `curve_presets` | `domain` | The presets (linear, easeIn, easeOut, easeInOut). |
+| `watch_calibration` | `item`, `channel` | Nothing. Snapshots arrive on the channel. Replaces any earlier watcher. |
+| `unwatch_calibration` | none | Nothing. Succeeds when nobody watches. |
+| `start_calibration_job` | `item`, `kind` | Nothing. Fails if another job runs, the item does not offer it, or the engine cannot run it. |
+| `cancel_calibration_job` | none | Nothing. |
+| `undo_calibration_job` | `item` | The restored `Calibration`. |
+| `set_sim_tracker_rate` | `hz` | Nothing. Clamped to 5..120. |
+| `get_calibration_stats` | none | `CalibrationStats`. |
+
+`CalibrationEdit` is tagged by `kind`:
+
+| `kind` | Fields | Effect |
+| --- | --- | --- |
+| `axis` | `item`, `side`, `axis`, `params` | Replaces the parameters of one axis. |
+| `mode` | `item`, `side`, `mode` | Switches simple or graph for one side. |
+| `lrSync` | `item`, `value` | Sets the blend. The item must have `lrSync`. |
+| `global` | `global` | Replaces the engine-wide settings. |
+| `resetSide` | `item`, `side` | Back to defaults for one side. |
+| `resetItem` | `item` | Back to defaults for the whole item. |
+
+Edits that name an unknown item, side or axis are rejected before anything changes.
+
+## 7. Deferred
+
+- Eyelid auto-calibration: a guided close and open, plus passive blink capture, with sound cues. The layout already allows the `eyelid` method and the UI shows a disabled button.
+- More filters: Kalman, moving average (section 2.4 describes the steps).
+- Multithreading the engine, only after the figures in section 5.4 show a need.
+- Real tracker input from the ML model, replacing the synthetic source.
+- An OpenVR guide app.
+- The preview and its popup window.
+- Output to other programs (OSC, VRCFT).
+- Profiles.
+- A JSON Schema for the layout file, so editors can check it.
