@@ -12,6 +12,7 @@
     import { Badge, Button, ConfirmButton } from '$lib/ui'
     import { liveAxis } from './live'
     import RangeBar from './RangeBar.svelte'
+    import CopyPaste from './CopyPaste.svelte'
     import RangeChip from './RangeChip.svelte'
 
     interface Props {
@@ -100,6 +101,16 @@
                 </div>
 
                 <span class="reset">
+                    {#if !graph && params}
+                        <CopyPaste
+                            kind="range"
+                            domain={axis.domain}
+                            label={m.calib_sensitivity()}
+                            value={params.range}
+                            onPaste={range => setRange(axis, range)}
+                        />
+                    {/if}
+
                     <ConfirmButton
                         compact
                         label={m.calib_reset()}

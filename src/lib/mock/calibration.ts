@@ -145,7 +145,14 @@ function runAxis(raw: number, domain: Domain, params: AxisParams, centerable: bo
     const value =
         domain === 'unit' ? (centered - lo) / (hi - lo) : centered >= 0 ? centered / Math.abs(hi) : centered / Math.abs(lo)
 
-    return { axis: id, filtered: raw, centered, value: clamp(value, domainRange(domain)), final: clamp(value, params.clamp) }
+    return {
+        axis: id,
+        filtered: raw,
+        centered,
+        value: clamp(value, domainRange(domain)),
+        clamped: clamp(value, params.clamp),
+        final: clamp(value, params.clamp)
+    }
 }
 
 /**

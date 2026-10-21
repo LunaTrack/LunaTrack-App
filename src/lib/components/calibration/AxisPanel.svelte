@@ -6,6 +6,7 @@
     import { defaultAxisParams } from '$lib/state/calibration'
     import { calibration } from '$lib/state/calibration.svelte'
     import { Collapsible, ConfirmButton, Panel } from '$lib/ui'
+    import CopyPaste from './CopyPaste.svelte'
     import CurveEditor from './CurveEditor.svelte'
     import FilterControls from './FilterControls.svelte'
     import { liveAxis } from './live'
@@ -86,6 +87,14 @@
                     onCommit={clamp => change({ clamp })}
                 />
 
+                <CopyPaste
+                    kind="range"
+                    domain={axis.domain}
+                    label={m.calib_clamp()}
+                    value={params.clamp}
+                    onPaste={clamp => change({ clamp })}
+                />
+
                 <ConfirmButton
                     compact
                     label={m.calib_reset_clamp()}
@@ -134,6 +143,14 @@
                                 onCommit={range => change({ range })}
                             />
 
+                            <CopyPaste
+                                kind="range"
+                                domain={axis.domain}
+                                label={m.calib_sensitivity()}
+                                value={params.range}
+                                onPaste={range => change({ range })}
+                            />
+
                             <ConfirmButton
                                 compact
                                 label={m.calib_reset_sensitivity()}
@@ -167,7 +184,7 @@
                 <CurveEditor
                     domain={axis.domain}
                     points={params.curve}
-                    live={live ? { x: live.centered, y: live.value } : null}
+                    live={live ? { x: live.centered, y: live.clamped } : null}
                     onInput={(curve: Point[]) => preview({ curve })}
                     onCommit={(curve: Point[]) => change({ curve })}
                     clamp={params.clamp}

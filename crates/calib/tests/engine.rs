@@ -287,3 +287,29 @@ fn clamp_applies_after_the_blend() {
     assert!((r.final_value - 0.5).abs() < 1e-6);
     assert_eq!(l.final_value, 0.3);
 }
+
+#[test]
+fn clamped_is_the_side_alone() {
+    // Property: `clamped` is this side's mapped value inside its own clamp,
+    // untouched by the L/R blend, while `final` is blended and clamped.
+    let mut engine = Engine::new(&Layout::embedded());
+    let mut calibration = unfiltered();
+
+    {
+        let item = calibration.items.get_mut("gaze").expect("item");
+        item.lr_sync = 1.0;
+        item.sides
+            .get_mut("left")
+            .and_then(|s| s.axes.get_mut("x"))
+            .expect("axis")
+            .clamp = [-1.0, 0.3];
+    }
+
+    engine.ingest(&gaze_frame(0.6, -0.2), 0.0);
+    let out = engine.tick(0.0, &calibration);
+    let left = out.get(&key("gaze", "left", "x")).expect("l");
+
+    assert_eq!(left.value, 0.6);
+    assert_eq!(left.clamped, 0.3);
+    assert!((left.final_value - 0.2).abs() < 1e-6);
+}

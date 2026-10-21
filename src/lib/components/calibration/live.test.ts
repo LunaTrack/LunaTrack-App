@@ -4,7 +4,7 @@ import { liveAxis } from './live'
 
 const snapshot: LiveSnapshot = {
     item: 'gaze',
-    sides: [{ side: 'left', axes: [{ axis: 'x', filtered: 0.1, centered: 0.2, value: 0.3, final: 0.4 }] }],
+    sides: [{ side: 'left', axes: [{ axis: 'x', filtered: 0.1, centered: 0.2, value: 0.3, clamped: 0.35, final: 0.4 }] }],
     job: null,
     jobResult: null
 }

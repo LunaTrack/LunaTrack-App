@@ -31,7 +31,7 @@ The two map modes:
 
 ### What the bars and dots show
 
-Every stage is sent to the UI in the live snapshot as `filtered`, `centered`, `value` (after the map) and `final` (after the blend and the clamp).
+Every stage is sent to the UI in the live snapshot as `filtered`, `centered`, `value` (after the map), `clamped` (`value` inside this side's clamp, without the blend; the graph editor marks it on the curve) and `final` (after the blend and the clamp).
 
 - **Range bar.** The bar has two separate lanes: a barely visible grey lane on top for the `filtered` value and a white lane below, twice as high, for the `final` value. Signed bars fill from the centre line, unit bars from the left. The gold sign-shaped handles, pointing down at their value, are the editable range handles. The range is called "sensitivity" in the UI (the internal field is `range`): the centered span that maps to the whole output. Outside the clamp bounds the white lane is hatched with faint diagonal stripes, the part of the bar the final value cannot reach.
 - **Gaze view.** The grey dot is the `centered` position (x and y), the white dot is the `final` position. The gap between them is what the map, clamp and sync did.

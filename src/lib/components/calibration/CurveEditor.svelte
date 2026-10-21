@@ -9,6 +9,7 @@
     import { calibration } from '$lib/state/calibration.svelte'
     import { domainRange } from '$lib/state/calibration'
     import { Button, Menu, Switch } from '$lib/ui'
+    import CopyPaste from './CopyPaste.svelte'
     import {
         insertAtWidestGap,
         insertPoint,
@@ -29,7 +30,7 @@
         domain: Domain
         /** The committed curve points, ordered by x. */
         points: Point[]
-        /** The live input (centered) and output (mapped value), marked on the graph. */
+        /** The live input (centered) and this side's output (mapped and clamped, not blended), marked on the graph. */
         live?: { x: number; y: number } | null
         /** Called with the whole new point list on every step of a drag or nudge, before it is final. */
         onInput?: (points: Point[]) => void
@@ -267,6 +268,15 @@
         <Button size="sm" variant="quiet" onclick={addAtWidestGap}>{m.calib_graph_add_point()}</Button>
         <Button size="sm" variant="quiet" onclick={reset}>{m.calib_graph_reset()}</Button>
 
+        <!-- A pasted curve follows this editor's symmetry, like a preset does -->
+        <CopyPaste
+            kind="curve"
+            {domain}
+            label={m.calib_graph_heading()}
+            value={shown}
+            onPaste={pasted => onCommit(mirrored ? symmetrize(pasted) : pasted)}
+        />
+
         {#if domain === 'signed' && onSymmetricChange}
             <label class="symmetric">
                 <Switch checked={symmetric} onCheckedChange={setSymmetric} />
@@ -285,12 +295,14 @@
 
         <line class="diagonal" x1={xs(lo)} y1={ys(lo)} x2={xs(hi)} y2={ys(hi)} />
 
-        <!-- The clamped output sits under the curve, so it only shows where the clamp cuts in -->
+        <!-- The real output (clamped) is solid; the curve as drawn by its points is dashed under it,
+             so the dashes only show where the clamp cuts the curve off -->
         {#if clampedLine}
-            <polyline class="curve clamped" points={clampedLine} />
+            <polyline class="curve unclamped" points={line} />
+            <polyline class="curve" points={clampedLine} />
+        {:else}
+            <polyline class="curve" points={line} />
         {/if}
-
-        <polyline class="curve" points={line} />
 
         {#if live}
             <line class="marker" x1={xs(live.x)} y1={ys(lo)} x2={xs(live.x)} y2={ys(hi)} />
@@ -370,7 +382,7 @@
     }
 
     /* Same colour as the curve; the dash tells the two apart */
-    .clamped {
+    .unclamped {
         stroke-dasharray: 5 4;
         stroke-opacity: 0.8;
     }

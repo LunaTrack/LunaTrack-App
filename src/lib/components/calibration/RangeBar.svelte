@@ -391,11 +391,13 @@
         inset-block: 0;
         left: calc(var(--from) * 100%);
         right: calc((1 - var(--to)) * 100%);
-        background: repeating-linear-gradient(
-            135deg,
-            color-mix(in oklab, var(--ink) 22%, transparent) 0 1.5px,
-            transparent 1.5px 5px
-        );
+        /* A gradient re-rasterises every stripe and rounds each one differently, so the widths wobble.
+           One small SVG tile, repeated, is drawn once and every stripe is the same; it is a mask so the
+           colour can still come from a token. The tile's three segments line up across tile borders. */
+        background: color-mix(in oklab, var(--ink) 30%, transparent);
+        mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='6' height='6'%3E%3Cpath d='M0 6L6 0M-1 1L1 -1M5 7L7 5' stroke='black' stroke-width='1.4'/%3E%3C/svg%3E");
+        mask-size: 6px 6px;
+        mask-repeat: repeat;
     }
 
     /* Each lane is clipped to a pill from its start to its end, so both ends stay round at any length */

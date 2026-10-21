@@ -90,6 +90,10 @@ pub struct AxisOutput {
     /// After the map (sensitivity range or curve), before the blend and the clamp.
     pub value: f32,
 
+    /// `value` after this side's clamp, without the blend: what this side
+    /// alone outputs, which the graph editor marks on its curve.
+    pub clamped: f32,
+
     /// After the left/right blend and then the clamp; this is what drives the
     /// avatar. The clamp comes last so nothing, the blend included, can push
     /// the output out of its bounds.
@@ -243,6 +247,7 @@ impl Slot {
             filtered,
             centered,
             value: mapped,
+            clamped: params.clamp_output(mapped),
             final_value: params.clamp_output(mapped),
         }
     }
