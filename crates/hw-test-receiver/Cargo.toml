@@ -1,0 +1,14 @@
+[package]
+name = "hw-test-receiver"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Board bring-up stage 7 receiver: checks and decodes the camera records the C5 hw-test firmware forwards, and saves frames as PNG"
+
+[dependencies]
+clap = { version = "4.6", features = ["derive"] }
+codec = { path = "../codec" }
+ctrlc = "3.5"
+png = "0.18"
+protocol = { path = "../protocol" }
+socket2 = "0.6"
