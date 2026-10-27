@@ -14,9 +14,10 @@ use codec::{
     FRAME_PIXELS, Frame, PipelineConfig, PipelineEvent, ReceivePipeline, RestartReason, reconstruct,
 };
 use protocol::{
-    Auth, C2S, ConnKey, DeviceId, HandshakeMode, HandshakeRequest, HandshakeResponse, Header,
-    Nonce, RequestKind, S2C, SessionId, SessionKey, SessionRequest, decode_s2c, derive_conn_key,
-    derive_session_key, encode_c2s, verify_message,
+    Auth, C2S, ConfigEntry, ConfigOp, Configure, ConnKey, ControlType, DataKey, DeviceId,
+    HandshakeMode, HandshakeRequest, HandshakeResponse, Header, Nonce, ReasonCode, RequestKind,
+    S2C, SessionId, SessionKey, SessionRequest, decode_s2c, decrypt_record, derive_conn_key,
+    derive_data_key, derive_session_key, encode_c2s, verify_message,
 };
 use sim::{SimConfig, SimHandle, Simulator, synthetic_frame};
 
@@ -218,6 +219,9 @@ pub struct Pc {
     pub sim: SocketAddr,
     pub conn: Option<PcConn>,
     pub session: Option<(SessionId, SessionKey)>,
+
+    /// Whether the next handshake asks for encrypted data (`ENCRYPT_DATA`).
+    pub ask_encryption: bool,
     pending: Option<(HandshakeRequest, Credential)>,
 }
 
@@ -229,6 +233,7 @@ impl Pc {
             sim,
             conn: None,
             session: None,
+            ask_encryption: false,
             pending: None,
         }
     }
@@ -252,6 +257,7 @@ impl Pc {
             session_id,
             data_port: self.data.local_addr().expect("local addr").port(),
             pc_name: "test-pc".to_owned(),
+            encrypt_data: self.ask_encryption,
         };
         let credential = match mode {
             Mode::Key(key) => Credential::Key(key.to_owned()),
@@ -393,18 +399,67 @@ impl Pc {
         Some((decoded.header, decoded.message, bytes))
     }
 
-    /// Receives replies until one answers `txid`.
+    /// Receives replies until one answers `txid`. `LOG` and `EVENT` messages
+    /// have their own txid counter, so they are skipped here.
     pub fn await_reply(&self, txid: u32, timeout: Duration) -> Option<S2C> {
         let deadline = Instant::now() + timeout;
 
         while let Some(left) = deadline.checked_duration_since(Instant::now()) {
             let (header, message, _) = self.recv_reply(left)?;
-            if header.txid == txid {
+            let unsolicited = matches!(message, S2C::Log(_) | S2C::Event { .. });
+
+            if header.txid == txid && !unsolicited {
                 return Some(message);
             }
         }
 
         None
+    }
+
+    /// Receives messages until a `LOG` or `EVENT` arrives (replies are
+    /// skipped) and returns its header and body.
+    pub fn next_unsolicited(&self, timeout: Duration) -> Option<(Header, S2C)> {
+        let deadline = Instant::now() + timeout;
+
+        while let Some(left) = deadline.checked_duration_since(Instant::now()) {
+            let (header, message, _) = self.recv_reply(left)?;
+
+            if matches!(message, S2C::Log(_) | S2C::Event { .. }) {
+                return Some((header, message));
+            }
+        }
+
+        None
+    }
+
+    /// Collects every `LOG` and `EVENT` that arrives within `window`.
+    pub fn collect_unsolicited(&self, window: Duration) -> Vec<(Header, S2C)> {
+        let deadline = Instant::now() + window;
+        let mut out = Vec::new();
+
+        while let Some(left) = deadline.checked_duration_since(Instant::now()) {
+            let Some(item) = self.next_unsolicited(left) else {
+                break;
+            };
+            out.push(item);
+        }
+
+        out
+    }
+
+    /// The `data_key` of the current connection.
+    pub fn data_key(&self) -> DataKey {
+        derive_data_key(&self.conn.as_ref().expect("connected").key)
+    }
+
+    /// Sends a configure request of the capture domain and returns the reply.
+    pub fn configure_capture(&mut self, op: ConfigOp, entries: Vec<ConfigEntry>) -> S2C {
+        self.call(RequestKind::ConfigureCapture(Configure { op, entries }))
+    }
+
+    /// Sends a configure request of the device domain and returns the reply.
+    pub fn configure_device(&mut self, op: ConfigOp, entries: Vec<ConfigEntry>) -> S2C {
+        self.call(RequestKind::ConfigureDevice(Configure { op, entries }))
     }
 
     /// Sends a request and waits for its reply.
@@ -422,10 +477,89 @@ impl Pc {
     }
 }
 
+/// The result bytes of an `ACK` for `request`; panics on anything else.
+pub fn ack_result(reply: S2C, request: ControlType) -> Vec<u8> {
+    match reply {
+        S2C::Ack {
+            request_type,
+            result,
+            ..
+        } if request_type == request => result,
+        other => panic!("expected ACK for {request:?}, got {other:?}"),
+    }
+}
+
+/// The decoded result of a successful configure request.
+pub fn configure_result(reply: S2C, request: ControlType) -> Configure {
+    Configure::decode(&ack_result(reply, request)).expect("a configure result")
+}
+
+/// Reason and `detail` of a `NACK`; panics on anything else.
+pub fn nack_of(reply: S2C) -> (ReasonCode, u8) {
+    match reply {
+        S2C::Nack { reason, detail, .. } => (reason, detail),
+        other => panic!("expected NACK, got {other:?}"),
+    }
+}
+
+/// Numeric values of a configure result, in order (string entries skipped).
+pub fn numeric_values(config: &Configure) -> Vec<i32> {
+    config
+        .entries
+        .iter()
+        .filter_map(|entry| match entry {
+            ConfigEntry::Numeric { value, .. } => Some(*value),
+            ConfigEntry::Text { .. } => None,
+        })
+        .collect()
+}
+
+/// The value of the numeric entry `(param, target)` of a configure result.
+pub fn value_of(config: &Configure, param: u8, target: u8) -> i32 {
+    config
+        .entries
+        .iter()
+        .find_map(|entry| match entry {
+            ConfigEntry::Numeric {
+                param: p,
+                target: t,
+                value,
+            } if *p == param && *t == target => Some(*value),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no entry {param:#04x}/{target:#04x} in {config:?}"))
+}
+
+/// A second PC that takes the connection over (it learns a nonce by probing,
+/// because a connected simulator does not broadcast).
+pub fn take_over(rig: &Rig) -> Pc {
+    let mut pc = Pc::new(rig.addr);
+    let discovery = pc.probe();
+    assert!(pc.pair(sim::DEFAULT_TEST_KEY, &discovery).response.accepted);
+
+    pc
+}
+
+/// Waits for the next `DISCOVERY` broadcast and pairs a new PC (after a
+/// restart or an idle timeout has ended the connection).
+pub fn reconnect(rig: &Rig) -> Pc {
+    let mut pc = Pc::new(rig.addr);
+    let discovery = rig.fresh_discovery();
+    assert!(pc.pair(sim::DEFAULT_TEST_KEY, &discovery).response.accepted);
+
+    pc
+}
+
 /// Starts a rig, pairs a PC and returns both.
 pub fn connected(tweak: impl FnOnce(&mut SimConfig)) -> (Rig, Pc) {
+    connected_asking(tweak, false)
+}
+
+/// Like [`connected`], with the PC asking for encrypted data when `encrypt`.
+pub fn connected_asking(tweak: impl FnOnce(&mut SimConfig), encrypt: bool) -> (Rig, Pc) {
     let rig = Rig::start(tweak);
     let mut pc = Pc::new(rig.addr);
+    pc.ask_encryption = encrypt;
 
     let discovery = rig.fresh_discovery();
     let key = sim::DEFAULT_TEST_KEY;
@@ -449,6 +583,9 @@ pub struct DataRx {
     pub chunk_losses: u64,
     pub bad_datagrams: u64,
     pub restarts: Vec<RestartReason>,
+
+    /// Key to decrypt records of an encrypted connection with.
+    pub key: Option<DataKey>,
     origin: Instant,
 }
 
@@ -462,6 +599,7 @@ impl DataRx {
             chunk_losses: 0,
             bad_datagrams: 0,
             restarts: Vec::new(),
+            key: None,
             origin: Instant::now(),
         }
     }
@@ -486,13 +624,22 @@ impl DataRx {
         while Instant::now() < deadline && !done(self) {
             let now = self.now_ms();
 
-            if let Some((datagram, _)) = recv_datagram(socket, Duration::from_millis(5))
-                && self
-                    .pipeline
-                    .push_datagram(&datagram, self.now_ms(), &mut events)
-                    .is_err()
-            {
-                self.bad_datagrams += 1;
+            if let Some((mut datagram, _)) = recv_datagram(socket, Duration::from_millis(5)) {
+                // An encrypted connection delivers ciphertext; a record that
+                // does not decrypt cleanly counts as bad.
+                let decrypted = self
+                    .key
+                    .as_ref()
+                    .is_none_or(|key| decrypt_record(&mut datagram, key).is_ok());
+
+                if !decrypted
+                    || self
+                        .pipeline
+                        .push_datagram(&datagram, self.now_ms(), &mut events)
+                        .is_err()
+                {
+                    self.bad_datagrams += 1;
+                }
             }
 
             let restart = self.pipeline.poll(self.now_ms().max(now), &mut events);

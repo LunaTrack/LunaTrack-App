@@ -11,8 +11,10 @@ re-vendor.
 | `v2/golden_vectors.json` | `protocol/v2/golden_vectors.json` |
 | `v2/CONTROL_UDP.md` | `protocol/v2/CONTROL_UDP.md` |
 | `v2/control_golden_vectors.json` | `protocol/v2/control_golden_vectors.json` |
+| `v2/CONFIG_PARAMS.md` | `protocol/v2/CONFIG_PARAMS.md` |
 
-Source commit: `3dfbef5` (HDL `main`).
+Source commit: `1e47887` (HDL `feature/production-firmware`), the control v2
+amendment of 2026-10-25 with its later clarifications.
 
 Relative links inside the copied documents that point outside `protocol/v2/`
 refer to the HDL repository.

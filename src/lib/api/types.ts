@@ -47,6 +47,8 @@ export interface SessionView {
     state: SessionState
     deviceId: string | null
     deviceName: string | null
+    /** The data records of the current connection are encrypted; false while offline. */
+    encrypted: boolean
 }
 
 /** Per-camera receive and decode statistics. */

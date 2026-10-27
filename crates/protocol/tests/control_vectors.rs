@@ -1,13 +1,24 @@
+use protocol::data::{PAYLOAD_BYTES, RECORD_BYTES};
 use protocol::{
-    Auth, C2S, CaptureState, ConnKey, ControlError, ControlType, DeviceId, HandshakeMode,
-    HandshakeRequest, HandshakeResponse, Nonce, ReasonCode, RequestKind, S2C, SessionId,
-    SessionKey, SessionRequest, decode_c2s, decode_s2c, derive_conn_key, derive_session_key,
-    encode_c2s, encode_s2c, validate_device_key, verify_handshake, verify_message,
+    Auth, C2S, CaptureState, ConfigEntry, ConfigOp, Configure, ConnKey, ControlError, ControlType,
+    DataRecord, DeviceAction, DeviceId, DeviceInfo, Event, HandshakeMode, HandshakeRequest,
+    HandshakeResponse, LogLevel, LogLine, LogSource, Nonce, ReasonCode, RequestKind, S2C,
+    SessionEntry, SessionId, SessionKey, SessionList, SessionRequest, StatusResult, TARGET_GLOBAL,
+    UpdateBegin, UpdateError, UpdateState, UpdateStatus, UpdateTicket, capture_param, decode_c2s,
+    decode_s2c, decrypt_record, derive_conn_key, derive_data_key, derive_session_key, device_param,
+    encode_c2s, encode_record, encode_s2c, encrypt_record, validate_device_key, verify_handshake,
+    verify_message,
 };
+use sha2::{Digest, Sha256};
 
 const VECTORS: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../spec/v2/control_golden_vectors.json"
+));
+
+const RECORD_VECTORS: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../spec/v2/golden_vectors.json"
 ));
 
 // Fixed inputs shared with `spec/v2/control_golden_vectors.json`.
@@ -77,6 +88,7 @@ fn session(conn_id: u32, kind: RequestKind) -> Msg {
     Msg::C2s(C2S::Session(SessionRequest { conn_id, kind }))
 }
 
+/// A handshake request; the session-mode vector also asks for encryption.
 fn handshake_request(mode: HandshakeMode, c5: u8, pc: u8, session_id: SessionId) -> Msg {
     Msg::C2s(C2S::Handshake(HandshakeRequest {
         mode,
@@ -86,17 +98,32 @@ fn handshake_request(mode: HandshakeMode, c5: u8, pc: u8, session_id: SessionId)
         session_id,
         data_port: DATA_PORT,
         pc_name: "test-pc".into(),
+        encrypt_data: mode == HandshakeMode::Session,
     }))
 }
 
-fn accept(conn_id: u32) -> Msg {
+fn accept(conn_id: u32, data_flags: u8) -> Msg {
     Msg::S2c(S2C::Handshake(HandshakeResponse {
         accepted: true,
         reason: ReasonCode::Ok,
         session_id: SESSION,
         conn_id,
+        data_flags,
         reason_text: String::new(),
     }))
+}
+
+/// Camera 2 set to manual exposure of 8 ms with gain 2x, in request form; the
+/// reply form carries the exposure rounded to whole rows.
+fn camera_2_exposure(exposure_us: i32) -> Configure {
+    Configure {
+        op: ConfigOp::Set,
+        entries: vec![
+            ConfigEntry::numeric(capture_param::AEC_ENABLE, 2, 0),
+            ConfigEntry::numeric(capture_param::EXPOSURE_US, 2, exposure_us),
+            ConfigEntry::numeric(capture_param::GAIN, 2, 32),
+        ],
+    }
 }
 
 fn discovery(c5: u8) -> Msg {
@@ -135,7 +162,13 @@ fn cases() -> Vec<Case> {
             handshake_request(HandshakeMode::Key, 0x00, 0x10, SessionId([0; 8])),
             Cred::DeviceKey,
         ),
-        case("handshake_key_accept", 1, 1, accept(CONN_ID_1), Cred::Conn1),
+        case(
+            "handshake_key_accept",
+            1,
+            1,
+            accept(CONN_ID_1, 0),
+            Cred::Conn1,
+        ),
         case(
             "handshake_reject_bad_proof",
             1,
@@ -145,6 +178,7 @@ fn cases() -> Vec<Case> {
                 reason: ReasonCode::BadProof,
                 session_id: SessionId([0; 8]),
                 conn_id: 0,
+                data_flags: 0,
                 reason_text: "bad proof".into(),
             })),
             Cred::Zero,
@@ -196,18 +230,20 @@ fn cases() -> Vec<Case> {
             "configure_1",
             1,
             4,
-            session(CONN_ID_1, RequestKind::Configure(Vec::new())),
+            session(
+                CONN_ID_1,
+                RequestKind::ConfigureCapture(camera_2_exposure(8000)),
+            ),
             Cred::Conn1,
         ),
         case(
-            "nack_configure_1",
+            "ack_configure_1",
             1,
             4,
-            Msg::S2c(S2C::Nack {
+            Msg::S2c(S2C::Ack {
                 conn_id: CONN_ID_1,
                 request_type: ControlType::ConfigureCapture,
-                reason: ReasonCode::Unsupported,
-                reason_text: "not implemented".into(),
+                result: camera_2_exposure(7963).encode().unwrap(),
             }),
             Cred::Conn1,
         ),
@@ -229,6 +265,63 @@ fn cases() -> Vec<Case> {
             }),
             Cred::Conn1,
         ),
+        case(
+            "configure_device_1",
+            1,
+            6,
+            session(
+                CONN_ID_1,
+                RequestKind::ConfigureDevice(Configure {
+                    op: ConfigOp::Set,
+                    entries: vec![ConfigEntry::numeric(
+                        device_param::DATA_ENCRYPTION,
+                        TARGET_GLOBAL,
+                        0,
+                    )],
+                }),
+            ),
+            Cred::Conn1,
+        ),
+        case(
+            "nack_configure_device_1",
+            1,
+            6,
+            Msg::S2c(S2C::Nack {
+                conn_id: CONN_ID_1,
+                request_type: ControlType::ConfigureDevice,
+                reason: ReasonCode::Denied,
+                detail: 0,
+                reason_text: "confirmation required".into(),
+            }),
+            Cred::Conn1,
+        ),
+        case(
+            "log_1",
+            1,
+            1,
+            Msg::S2c(S2C::Log(LogLine {
+                conn_id: CONN_ID_1,
+                source: LogSource::Ag32,
+                level: LogLevel::Info,
+                dropped: 0,
+                uptime_ms: 123_456,
+                text: "camera 2 configured".into(),
+            })),
+            Cred::Conn1,
+        ),
+        case(
+            "event_1",
+            1,
+            2,
+            Msg::S2c(S2C::Event {
+                conn_id: CONN_ID_1,
+                event: Event::Ag32Rebooted {
+                    boot_id: 0xdead_beef,
+                    reset_cause: 1,
+                },
+            }),
+            Cred::Conn1,
+        ),
         case("discovery_2", 1, 9, discovery(0x20), Cred::None),
         case(
             "handshake_session_request",
@@ -241,7 +334,7 @@ fn cases() -> Vec<Case> {
             "handshake_session_accept",
             1,
             1,
-            accept(CONN_ID_2),
+            accept(CONN_ID_2, 1),
             Cred::Conn2,
         ),
         case(
@@ -327,6 +420,11 @@ fn derived_keys_match() {
     assert_eq!(
         hex::encode(k.conn2.as_bytes()),
         json["derived"]["conn_key_2_hex"].as_str().unwrap()
+    );
+
+    assert_eq!(
+        hex::encode(derive_data_key(&k.conn2).as_bytes()),
+        json["derived"]["data_key_2_hex"].as_str().unwrap()
     );
 }
 
@@ -459,16 +557,21 @@ fn header_flags_and_types() {
     assert_eq!(d.header.flags, 0x03);
     assert_eq!(d.trailer, Some([0; 16]));
 
-    // Session mode is signalled by the MODE flag.
+    // Session mode is signalled by the MODE flag, encryption by ENCRYPT_DATA.
     let d = decode_c2s(&golden("handshake_session_request")).unwrap();
-    assert_eq!(d.header.flags, 0x04);
+    assert_eq!(d.header.flags, 0x0C);
 
     // A NACK carries RESPONSE and NACK.
-    let d = decode_s2c(&golden("nack_configure_1")).unwrap();
+    let d = decode_s2c(&golden("nack_configure_device_1")).unwrap();
     assert_eq!(
         (d.header.control_type, d.header.flags),
         (ControlType::Nack, 0x03)
     );
+
+    // LOG and EVENT are unsolicited: no flags.
+    for name in ["log_1", "event_1"] {
+        assert_eq!(decode_s2c(&golden(name)).unwrap().header.flags, 0, "{name}");
+    }
 }
 
 // Checks that trailers verify only under the exact key and label that produced them.
@@ -573,8 +676,8 @@ fn decode_rejects_malformed_framing() {
     assert_eq!(decode_c2s(&bad), Err(ControlError::ZeroAttempt));
 
     let mut bad = ping.clone();
-    bad[10..12].copy_from_slice(&97u16.to_le_bytes());
-    assert_eq!(decode_c2s(&bad), Err(ControlError::BodyTooLong(97)));
+    bad[10..12].copy_from_slice(&257u16.to_le_bytes());
+    assert_eq!(decode_c2s(&bad), Err(ControlError::BodyTooLong(257)));
 
     // PROBE must not carry a trailer; a trailer on DISCOVERY is also a length error.
     let mut probe = golden("probe_any");
@@ -589,7 +692,13 @@ fn decode_rejects_malformed_framing() {
 #[test]
 fn decode_rejects_wrong_direction() {
     // Client messages must not decode as server messages.
-    for name in ["ping_1", "start_1", "probe_any", "handshake_key_request"] {
+    for name in [
+        "ping_1",
+        "start_1",
+        "probe_any",
+        "handshake_key_request",
+        "configure_device_1",
+    ] {
         assert!(
             decode_s2c(&golden(name)).is_err(),
             "{name} decoded as a server message"
@@ -601,7 +710,9 @@ fn decode_rejects_wrong_direction() {
         "discovery_1",
         "pong_1",
         "ack_stop_1",
-        "nack_configure_1",
+        "nack_configure_device_1",
+        "log_1",
+        "event_1",
         "epoch_started_1",
         "handshake_key_accept",
     ] {
@@ -652,8 +763,26 @@ fn decode_rejects_bad_bodies() {
     resp[12] = 0;
     assert!(matches!(decode_s2c(&resp), Err(ControlError::BadBody(_))));
 
+    // Data flags beyond bit 0 in an accepted handshake.
+    let mut resp = golden("handshake_session_accept");
+    resp[12 + 14] = 0x02;
+    assert!(matches!(decode_s2c(&resp), Err(ControlError::BadBody(_))));
+
+    // A configure body with fewer entries than its count.
+    let mut configure = golden("configure_1");
+    configure[12 + 5] = 4;
+    assert!(matches!(
+        decode_c2s(&configure),
+        Err(ControlError::BadBody(_))
+    ));
+
+    // Unknown log level.
+    let mut log = golden("log_1");
+    log[12 + 5] = 4;
+    assert!(matches!(decode_s2c(&log), Err(ControlError::BadBody(_))));
+
     // Unknown reason code and capture state.
-    let mut nack = golden("nack_configure_1");
+    let mut nack = golden("nack_configure_device_1");
     nack[12 + 5] = 99;
     assert!(matches!(decode_s2c(&nack), Err(ControlError::BadBody(_))));
     let mut pong = golden("pong_1");
@@ -749,6 +878,7 @@ fn encode_rejects_mismatched_auth_and_limits() {
         reason: ReasonCode::Ok,
         session_id: SESSION,
         conn_id: 1,
+        data_flags: 0,
         reason_text: String::new(),
     });
     let rejected = S2C::Handshake(HandshakeResponse {
@@ -756,6 +886,7 @@ fn encode_rejects_mismatched_auth_and_limits() {
         reason: ReasonCode::BadProof,
         session_id: SessionId([0; 8]),
         conn_id: 0,
+        data_flags: 0,
         reason_text: String::new(),
     });
     let pong = S2C::Pong {
@@ -808,6 +939,7 @@ fn encode_rejects_mismatched_auth_and_limits() {
         conn_id: 1,
         request_type: ControlType::StartCapture,
         reason: ReasonCode::Busy,
+        detail: 0xFF,
         reason_text: "a".repeat(49),
     };
     assert!(matches!(
@@ -829,20 +961,22 @@ fn encode_rejects_mismatched_auth_and_limits() {
         })
     ));
 
-    // Oversized body: 4 + 93 = 97 bytes.
-    let big = C2S::Session(SessionRequest {
-        conn_id: 1,
-        kind: RequestKind::Configure(vec![0; 93]),
-    });
+    // Oversized body: conn_id 4 + op and count 2 + 42 entries of 6 = 258 bytes;
+    // one entry fewer is 252 and fits the 256-byte limit.
+    let configure = |entries: usize| {
+        C2S::Session(SessionRequest {
+            conn_id: 1,
+            kind: RequestKind::ConfigureCapture(Configure {
+                op: ConfigOp::Get,
+                entries: vec![ConfigEntry::numeric(1, TARGET_GLOBAL, 0); entries],
+            }),
+        })
+    };
     assert_eq!(
-        encode_c2s(&big, 1, 1, Auth::Conn(&k.conn1)),
-        Err(ControlError::BodyTooLong(97))
+        encode_c2s(&configure(42), 1, 1, Auth::Conn(&k.conn1)),
+        Err(ControlError::BodyTooLong(258))
     );
-    let max = C2S::Session(SessionRequest {
-        conn_id: 1,
-        kind: RequestKind::Configure(vec![0; 92]),
-    });
-    assert!(encode_c2s(&max, 1, 1, Auth::Conn(&k.conn1)).is_ok());
+    assert!(encode_c2s(&configure(41), 1, 1, Auth::Conn(&k.conn1)).is_ok());
 }
 
 // Checks device key length bounds and that `Debug` never reveals key bytes.
@@ -850,8 +984,8 @@ fn encode_rejects_mismatched_auth_and_limits() {
 fn key_validation_and_debug_redaction() {
     assert!(validate_device_key(&[0; 15]).is_err());
     assert!(validate_device_key(&[0; 16]).is_ok());
-    assert!(validate_device_key(&[0; 64]).is_ok());
-    assert!(validate_device_key(&[0; 65]).is_err());
+    assert!(validate_device_key(&[0; 63]).is_ok());
+    assert!(validate_device_key(&[0; 64]).is_err());
     assert!(validate_device_key(KEY).is_ok());
 
     // Neither key bytes nor any array syntax may appear in `Debug` output.
@@ -872,10 +1006,10 @@ fn key_validation_and_debug_redaction() {
 #[test]
 fn enum_conversions() {
     // Defined values convert and round-trip; the first undefined one is rejected.
-    for value in 0..=8u8 {
+    for value in 0..=12u8 {
         assert_eq!(ReasonCode::try_from(value).unwrap() as u8, value);
     }
-    assert!(ReasonCode::try_from(9).is_err());
+    assert!(ReasonCode::try_from(13).is_err());
 
     for value in 0..=4u8 {
         assert_eq!(CaptureState::try_from(value).unwrap() as u8, value);
@@ -883,12 +1017,233 @@ fn enum_conversions() {
     assert!(CaptureState::try_from(5).is_err());
 
     for value in [
-        0x02u8, 0x03, 0x04, 0x05, 0x06, 0x20, 0x21, 0x22, 0x23, 0x80, 0x81, 0x82,
+        0x02u8, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x20, 0x21, 0x22, 0x23, 0x80,
+        0x81, 0x82, 0x83, 0x84,
     ] {
         assert_eq!(ControlType::try_from(value).unwrap() as u8, value);
     }
 
-    for value in [0x00u8, 0x01, 0x07, 0x24, 0x83] {
+    for value in [0x00u8, 0x01, 0x0C, 0x24, 0x85] {
         assert!(ControlType::try_from(value).is_err());
     }
+
+    for value in 0..=8u8 {
+        assert_eq!(UpdateState::try_from(value).unwrap() as u8, value);
+    }
+    assert!(UpdateState::try_from(9).is_err());
+    for value in 0..=15u8 {
+        assert_eq!(UpdateError::try_from(value).unwrap() as u8, value);
+    }
+    assert!(UpdateError::try_from(16).is_err());
+}
+
+// Checks the encrypted form of the data record vector under connection 2's
+// data key, and that decryption restores a record that parses.
+#[test]
+fn encrypted_record_matches() {
+    let json = vectors();
+    let expected = &json["encrypted_record"];
+    let record_json: serde_json::Value = serde_json::from_str(RECORD_VECTORS).unwrap();
+    let fields = &record_json["record"];
+
+    // The plaintext record: the documented header fields and the index pattern.
+    let payload: [u8; PAYLOAD_BYTES] = std::array::from_fn(|i| i as u8);
+    let plain = encode_record(
+        fields["stream_id"].as_u64().unwrap() as u8,
+        fields["capture_epoch"].as_u64().unwrap() as u16,
+        fields["sequence"].as_u64().unwrap() as u32,
+        &payload,
+    );
+
+    // Encryption sets flag bit 0 and changes the CRC and the payload only.
+    let key = derive_data_key(&keys().conn2);
+    let mut record = plain;
+    encrypt_record(&mut record, &key);
+    assert_eq!(
+        hex::encode(&record[..18]),
+        expected["header_hex"].as_str().unwrap()
+    );
+    assert_eq!(
+        hex::encode(&record[18..50]),
+        expected["first_payload_bytes_hex"].as_str().unwrap()
+    );
+    assert_eq!(
+        hex::encode(Sha256::digest(record)),
+        expected["record_sha256_hex"].as_str().unwrap()
+    );
+
+    // An encrypted record does not parse as plaintext.
+    assert!(DataRecord::parse(&record).is_err());
+
+    // Decryption restores the plaintext bytes exactly, flags included.
+    decrypt_record(&mut record, &key).unwrap();
+    assert_eq!(record, plain);
+    assert!(DataRecord::parse(&record).is_ok());
+}
+
+// Checks that decryption refuses plaintext, unknown flags and wrong lengths,
+// and leaves the record untouched when it refuses.
+#[test]
+fn decrypt_rejects_unexpected_records() {
+    let key = derive_data_key(&keys().conn2);
+    let plain = encode_record(0, 1, 2, &[7; PAYLOAD_BYTES]);
+
+    // Plaintext on an encrypted connection.
+    let mut record = plain;
+    assert_eq!(
+        decrypt_record(&mut record, &key),
+        Err(protocol::DataError::NotEncrypted)
+    );
+    assert_eq!(record, plain);
+
+    // Flag bits 1 to 15.
+    let mut record = plain;
+    encrypt_record(&mut record, &key);
+    record[6] |= 0x02;
+    let before = record;
+    assert!(matches!(
+        decrypt_record(&mut record, &key),
+        Err(protocol::DataError::ReservedFlags(0x0003))
+    ));
+    assert_eq!(record, before);
+
+    // Wrong length.
+    let mut short = vec![0u8; RECORD_BYTES - 1];
+    assert_eq!(
+        decrypt_record(&mut short, &key),
+        Err(protocol::DataError::BadLength(RECORD_BYTES - 1))
+    );
+}
+
+// Checks that every typed result body round-trips through encode and decode,
+// and that decode refuses trailing bytes.
+#[test]
+fn result_bodies_round_trip() {
+    let status = StatusResult {
+        capture_state: CaptureState::Running,
+        capture_epoch: 7,
+        data_flags: 1,
+        forwarded: 1,
+        dropped: 2,
+        send_retries: 3,
+        ready_low: 4,
+        uart_errors: 5,
+        ag32_records_sent: 6,
+        ag32_spi_errors: 7,
+        ag32_source_overruns: 8,
+        ag32_queue_overruns: 9,
+        ag32_crc_errors: 10,
+        ag32_dma_errors: 11,
+        ag32_control_errors: 12,
+        cameras: [3, 3, 7],
+        rssi_dbm: -61,
+        channel: 36,
+        phy: 4,
+        min_free_heap: 123_456,
+    };
+    let bytes = status.encode();
+    assert_eq!(bytes.len(), 62);
+    assert_eq!(StatusResult::decode(&bytes).unwrap(), status);
+
+    let info = DeviceInfo {
+        device_id: DEVICE,
+        uptime_s: 99,
+        reset_reason: 3,
+        last_fault: 0,
+        fault_count: 2,
+        uart_version: 2,
+        ag32_boot_id: 0x1234_5678,
+        bitstream_sha256_prefix: [1, 2, 3, 4, 5, 6, 7, 8],
+        c5_identity: "1.2.0+g1a2b3c4.3fa81c02".into(),
+        ag32_identity: "0.1.0+gffbadfb.0d01b13f".into(),
+        name: "facial-v2-0708".into(),
+        image_flags: protocol::IMAGE_TRIAL,
+    };
+    assert_eq!(DeviceInfo::decode(&info.encode().unwrap()).unwrap(), info);
+
+    let sessions = SessionList(vec![SessionEntry {
+        session_id: SESSION,
+        idle_s: 5,
+        current: true,
+    }]);
+    assert_eq!(
+        SessionList::decode(&sessions.encode().unwrap()).unwrap(),
+        sessions
+    );
+
+    let ticket = UpdateTicket {
+        port: 47_532,
+        token: [9; 16],
+    };
+    assert_eq!(UpdateTicket::decode(&ticket.encode()).unwrap(), ticket);
+
+    let update = UpdateStatus {
+        state: UpdateState::RolledBack,
+        received: 10,
+        image_bytes: 10,
+        error: UpdateError::CameraRegression,
+        detail: 1,
+        target: "1.2.0.3fa81c02".into(),
+    };
+    let mut bytes = update.encode().unwrap();
+    assert_eq!(UpdateStatus::decode(&bytes).unwrap(), update);
+
+    // A trailing byte is a layout error, not something to ignore.
+    bytes.push(0);
+    assert!(matches!(
+        UpdateStatus::decode(&bytes),
+        Err(ControlError::BadBody(_))
+    ));
+}
+
+// Checks that the request tails without vectors round-trip through the codec.
+#[test]
+fn request_tails_round_trip() {
+    let k = keys();
+    let kinds = [
+        RequestKind::DeviceInfo,
+        RequestKind::UpdateStatus,
+        RequestKind::DeviceAction(DeviceAction::Reboot),
+        RequestKind::DeviceAction(DeviceAction::FactoryReset {
+            confirm: protocol::CONFIRM_VALUE,
+        }),
+        RequestKind::DeviceAction(DeviceAction::RevokeSession(SESSION)),
+        RequestKind::DeviceAction(DeviceAction::Other {
+            action: 42,
+            args: vec![1, 2],
+        }),
+        RequestKind::UpdateBegin(UpdateBegin {
+            image_bytes: 1_234_567,
+            sha256: [0xAB; 32],
+            version: "1.2.0".into(),
+        }),
+        RequestKind::ConfigureDevice(Configure {
+            op: ConfigOp::Set,
+            entries: vec![ConfigEntry::text(device_param::DEVICE_NAME, "lab")],
+        }),
+    ];
+
+    for kind in kinds {
+        let message = C2S::Session(SessionRequest {
+            conn_id: CONN_ID_1,
+            kind,
+        });
+        let bytes = encode_c2s(&message, 1, 9, Auth::Conn(&k.conn1)).unwrap();
+        assert_eq!(decode_c2s(&bytes).unwrap().message, message);
+    }
+
+    // Every update progress event carries a whole UPDATE_STATUS result.
+    let event = S2C::Event {
+        conn_id: CONN_ID_1,
+        event: Event::UpdateProgress(UpdateStatus {
+            state: UpdateState::Receiving,
+            received: 1,
+            image_bytes: 2,
+            error: UpdateError::None,
+            detail: 0xFF,
+            target: String::new(),
+        }),
+    };
+    let bytes = encode_s2c(&event, 1, 3, Auth::Conn(&k.conn1)).unwrap();
+    assert_eq!(decode_s2c(&bytes).unwrap().message, event);
 }

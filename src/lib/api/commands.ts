@@ -58,7 +58,7 @@ export const getStats = () => call<StatsView>('get_stats')
 /** Broadcast a PROBE. */
 export const probe = () => call<void>('probe')
 
-/** Pair with a discovered device using its key (16 to 64 bytes). */
+/** Pair with a discovered device using its key (16 to 63 bytes). */
 export const pair = (deviceId: string, key: string) => call<void>('pair', { deviceId, key })
 
 /** Connect to a paired device. */

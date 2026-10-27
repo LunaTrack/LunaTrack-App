@@ -6,7 +6,9 @@ edition = "2024"
 publish = false
 
 [dependencies]
+aes = "0.9"
 byteorder = "1.5"
+ctr = "0.10"
 hmac = "0.13"
 sha2 = "0.11"
 thiserror = "2"

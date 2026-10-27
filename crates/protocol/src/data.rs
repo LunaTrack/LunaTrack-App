@@ -1,13 +1,20 @@
-//! AG32 data record, version 2 (`spec/v2/DATA_RECORD.md`).
+//! AG32 data record, version 2 (`spec/v2/DATA_RECORD.md`), and its optional
+//! AES-128-CTR encryption by the C5.
 //!
 //! Fields are read and written little-endian with `byteorder` over
 //! [`std::io::Cursor`].
 
 use std::io::{self, Cursor, Write};
 
-use byteorder::{LittleEndian, ReadBytesExt, WriteBytesExt};
+use byteorder::{ByteOrder, LittleEndian, ReadBytesExt, WriteBytesExt};
+use ctr::cipher::{KeyIvInit, StreamCipher};
 
+use crate::control::keys::DataKey;
 use crate::crc::Crc32;
+
+/// AES-128 in counter mode with the low 32 bits of the counter block
+/// incremented as a big-endian integer.
+type Aes128Ctr = ctr::Ctr32BE<aes::Aes128>;
 
 /// Record magic (`0xC532`, little-endian on the wire).
 pub const MAGIC: u16 = 0xC532;
@@ -25,6 +32,12 @@ pub const STREAM_COUNT: u8 = 3;
 /// Number of header bytes covered by the CRC (everything before the CRC field).
 const CRC_COVERED_HEADER_BYTES: usize = 14;
 
+/// Flag bit 0: the C5 encrypted bytes 14 to 1,417 of the record.
+pub const FLAG_ENCRYPTED: u16 = 0x0001;
+
+/// Offset of the flags field in the header.
+const FLAGS_OFFSET: usize = 6;
+
 /// Reasons a datagram is not a valid data record, in validation order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum DataError {
@@ -40,9 +53,13 @@ pub enum DataError {
     /// The stream id is not 0-2.
     #[error("invalid stream id {0}")]
     BadStream(u8),
-    /// The reserved flags are not zero.
-    #[error("reserved flags {0:#06x} are nonzero")]
+    /// Flags other than the ones the connection allows are set: any of bits
+    /// 1 to 15, or bit 0 on a plaintext record.
+    #[error("unexpected flags {0:#06x}")]
     ReservedFlags(u16),
+    /// The connection is encrypted but the record is not.
+    #[error("record is not encrypted")]
+    NotEncrypted,
     /// The payload length field is not 1400.
     #[error("payload length field {0} is not {PAYLOAD_BYTES}")]
     BadPayloadLength(u16),
@@ -151,6 +168,55 @@ impl<'a> DataRecord<'a> {
             payload,
         })
     }
+}
+
+/// Runs the record's keystream over bytes 14 to 1,417 in place.
+///
+/// The initial counter block is stream id, epoch (LE), sequence (LE), five
+/// zero bytes and a big-endian block index starting at 0. Encryption and
+/// decryption are the same operation.
+fn apply_keystream(record: &mut [u8; RECORD_BYTES], key: &DataKey) {
+    let mut counter = [0u8; 16];
+    counter[0] = record[3];
+    counter[1..3].copy_from_slice(&record[4..6]);
+    counter[3..7].copy_from_slice(&record[8..12]);
+
+    let mut cipher = Aes128Ctr::new(key.as_bytes().into(), (&counter).into());
+    cipher.apply_keystream(&mut record[CRC_COVERED_HEADER_BYTES..]);
+}
+
+/// Decrypts a record of an encrypted connection in place and clears its flag
+/// bit 0, so that [`DataRecord::parse`] then checks it as plaintext.
+///
+/// Fails on the wrong length, on flag bits 1 to 15, and on a record that is
+/// not marked encrypted; the record is left unchanged then.
+pub fn decrypt_record(bytes: &mut [u8], key: &DataKey) -> Result<(), DataError> {
+    let len = bytes.len();
+    let record =
+        <&mut [u8; RECORD_BYTES]>::try_from(bytes).map_err(|_| DataError::BadLength(len))?;
+
+    // Only bit 0 may be set, and it must be: an encrypted connection drops
+    // plaintext records.
+    let flags = LittleEndian::read_u16(&record[FLAGS_OFFSET..]);
+    if flags & !FLAG_ENCRYPTED != 0 {
+        return Err(DataError::ReservedFlags(flags));
+    }
+    if flags & FLAG_ENCRYPTED == 0 {
+        return Err(DataError::NotEncrypted);
+    }
+
+    // The AG32 computed the CRC with every flag at zero.
+    apply_keystream(record, key);
+    LittleEndian::write_u16(&mut record[FLAGS_OFFSET..], 0);
+    Ok(())
+}
+
+/// Encrypts a plaintext record in place, as the C5 does, and sets flag bit 0.
+pub fn encrypt_record(record: &mut [u8; RECORD_BYTES], key: &DataKey) {
+    apply_keystream(record, key);
+
+    let flags = LittleEndian::read_u16(&record[FLAGS_OFFSET..]) | FLAG_ENCRYPTED;
+    LittleEndian::write_u16(&mut record[FLAGS_OFFSET..], flags);
 }
 
 /// Writes a record into `out`. Fails only if `out` is too small.

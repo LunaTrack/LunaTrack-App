@@ -1,5 +1,6 @@
-//! Wire formats for facial_v2: the AG32 data record (v2) and the PC to ESP32-C5
-//! UDP control protocol (v2).
+//! Wire formats for facial_v2: the AG32 data record (v2) with its optional
+//! encryption, and the PC to ESP32-C5 UDP control protocol (v2, as amended on
+//! 2026-10-25).
 //!
 //! # Terminology
 //!
@@ -18,16 +19,24 @@ pub mod crc;
 pub mod data;
 pub mod sequencer;
 
+pub use control::bodies::{
+    CAMERA_CONFIGURED, CAMERA_FAULT, CAMERA_PRESENT, ConfigEntry, ConfigOp, Configure,
+    DeviceAction, DeviceInfo, Event, FaultCode, IMAGE_AG32_PROGRAMMED, IMAGE_PROBE_ACTIVE,
+    IMAGE_ROLLED_BACK, IMAGE_TRIAL, LogLevel, LogLine, LogSource, PARAM_WILDCARD, SessionEntry,
+    SessionList, StatusResult, TARGET_GLOBAL, TARGET_STRING, UpdateBegin, UpdateError, UpdateState,
+    UpdateStatus, UpdateTicket, capture_param, device_param,
+};
 pub use control::codec::{
     Auth, C2S, ControlError, Decoded, HandshakeRequest, HandshakeResponse, Header, RequestKind,
     S2C, SessionRequest, decode_c2s, decode_s2c, encode_c2s, encode_s2c, verify_handshake,
     verify_message,
 };
 pub use control::keys::{
-    ConnKey, KeyError, SessionKey, derive_conn_key, derive_session_key, validate_device_key,
+    ConnKey, DEVICE_KEY_LEN, DataKey, KeyError, SessionKey, derive_conn_key, derive_data_key,
+    derive_session_key, validate_device_key,
 };
 pub use control::replay::{ReplayVerdict, ReplayWindow};
 pub use control::types::*;
 pub use crc::{Crc32, crc32_iso_hdlc};
-pub use data::{DataError, DataRecord, encode_record};
+pub use data::{DataError, DataRecord, decrypt_record, encode_record, encrypt_record};
 pub use sequencer::{PushOutcome, Sequencer, SequencerConfig, SequencerEvent, SequencerStats};

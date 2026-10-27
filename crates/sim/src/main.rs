@@ -10,7 +10,7 @@ use std::time::Duration;
 use clap::Parser;
 use sim::{
     DEFAULT_CONTROL_PORT, DEFAULT_DEVICE_ID, FaultConfig, LogSink, SimConfig, SimError, Simulator,
-    generate_key, parse_device_id,
+    UpdateOutcome, generate_key, parse_device_id,
 };
 
 /// How often the stats line is printed.
@@ -20,7 +20,7 @@ const STATS_PERIOD: Duration = Duration::from_secs(2);
 #[derive(Parser, Debug)]
 #[command(version, about = "Fake ESP32-C5 for testing the PC app (control v2)")]
 struct Args {
-    /// Device key (16 to 64 bytes). Required unless --generate-key is given.
+    /// Device key (16 to 63 bytes). Required unless --generate-key is given.
     #[arg(long, required_unless_present = "generate_key")]
     key: Option<String>,
 
@@ -59,6 +59,23 @@ struct Args {
     /// Connection idle timeout in milliseconds.
     #[arg(long, default_value_t = 5000)]
     idle_timeout_ms: u64,
+
+    /// Boot value of DATA_ENCRYPTION: 0 off, 1 allowed (the PC may ask), 2
+    /// required.
+    #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u8).range(0..=2))]
+    data_encryption: u8,
+
+    /// Silence after ENTER_SETUP or FACTORY_RESET, in milliseconds.
+    #[arg(long, default_value_t = 3000)]
+    setup_silence_ms: u64,
+
+    /// Self-test time of an updated image after REBOOT, in milliseconds.
+    #[arg(long, default_value_t = 1000)]
+    self_test_ms: u64,
+
+    /// Make the self-test of an updated image fail (the update rolls back).
+    #[arg(long)]
+    rollback_updates: bool,
 
     /// Probability that a data record is dropped.
     #[arg(long, default_value_t = 0.0)]
@@ -118,6 +135,14 @@ fn build_config(args: Args) -> Result<SimConfig, SimError> {
         fps: args.fps,
         command_delay_ms: args.command_delay_ms,
         idle_timeout_ms: args.idle_timeout_ms,
+        data_encryption: args.data_encryption,
+        setup_silence_ms: args.setup_silence_ms,
+        self_test_ms: args.self_test_ms,
+        update_outcome: if args.rollback_updates {
+            UpdateOutcome::Rollback
+        } else {
+            UpdateOutcome::Confirm
+        },
         faults: FaultConfig {
             drop_rate: args.drop_rate,
             duplicate_rate: args.duplicate_rate,

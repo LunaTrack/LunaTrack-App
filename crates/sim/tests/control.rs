@@ -6,8 +6,9 @@ use std::time::Duration;
 
 use common::*;
 use protocol::{
-    Auth, C2S, CaptureState, ControlType, DeviceId, FLAG_NACK, FLAG_RESPONSE, Nonce, ReasonCode,
-    RequestKind, S2C, SessionId, TRAILER_BYTES, decode_s2c, derive_session_key, encode_c2s,
+    Auth, C2S, CAMERA_CONFIGURED, CAMERA_PRESENT, CaptureState, ControlType, DeviceId, FLAG_NACK,
+    FLAG_RESPONSE, Nonce, ReasonCode, RequestKind, S2C, SessionId, StatusResult, TRAILER_BYTES,
+    decode_s2c, derive_session_key, encode_c2s,
 };
 use sim::{DEFAULT_DEVICE_ID, DEFAULT_TEST_KEY, FaultConfig, SimConfig};
 
@@ -265,8 +266,8 @@ fn invalid_session_packets_get_no_reply() {
 
 #[test]
 fn ping_status_configure_and_busy() {
-    // Property: PING -> PONG, STATUS -> ACK, CONFIGURE -> NACK UNSUPPORTED,
-    // and a different state change during a pending one -> NACK BUSY.
+    // Property: PING -> PONG, STATUS -> ACK with the 62-byte result, and a
+    // different state change during a pending one -> NACK BUSY.
     let (rig, mut pc) = connected(|c: &mut SimConfig| c.command_delay_ms = 250);
     let conn_id = pc.conn.as_ref().expect("connected").id;
 
@@ -283,30 +284,19 @@ fn ping_status_configure_and_busy() {
         other => panic!("expected PONG, got {other:?}"),
     }
 
-    // Sim-specific STATUS result: state, epoch (u16 LE), cameras, fps.
-    match pc.call(RequestKind::Status) {
-        S2C::Ack {
-            request_type,
-            result,
-            ..
-        } => {
-            assert_eq!(request_type, ControlType::Status);
-            assert_eq!(result, vec![0, 0, 0, 3, 20]);
-        }
-        other => panic!("expected ACK, got {other:?}"),
-    }
-
-    match pc.call(RequestKind::Configure(Vec::new())) {
-        S2C::Nack {
-            reason,
-            request_type,
-            ..
-        } => {
-            assert_eq!(reason, ReasonCode::Unsupported);
-            assert_eq!(request_type, ControlType::ConfigureCapture);
-        }
-        other => panic!("expected NACK, got {other:?}"),
-    }
+    // STATUS decodes as the 62-byte result: stopped, plaintext, all cameras up.
+    let status = StatusResult::decode(&ack_result(
+        pc.call(RequestKind::Status),
+        ControlType::Status,
+    ))
+    .expect("a status result");
+    assert_eq!(status.capture_state, CaptureState::Stopped);
+    assert_eq!(status.capture_epoch, 0);
+    assert_eq!(status.data_flags, 0);
+    assert_eq!(status.forwarded, 0);
+    assert_eq!(status.cameras, [CAMERA_PRESENT | CAMERA_CONFIGURED; 3]);
+    assert_eq!((status.rssi_dbm, status.channel, status.phy), (-50, 36, 4));
+    assert_eq!(status.min_free_heap, 200_000);
 
     // START is pending for 250 ms; STOP in the meantime is refused, PING is answered,
     // and a retransmitted START is not answered until the change is done.

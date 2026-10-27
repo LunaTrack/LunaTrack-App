@@ -14,17 +14,20 @@
 //! read on untrusted input becomes a typed [`ControlError`]; writes to a
 //! `Vec<u8>` cannot fail.
 
-use std::io::{self, Cursor, Read, Write};
+use std::io::{self, Cursor};
 
 use byteorder::{LittleEndian, ReadBytesExt, WriteBytesExt};
 use hmac::Mac;
 
+use super::bodies::{Configure, DeviceAction, Event, LogLine, UpdateBegin};
 use super::keys::{ConnKey, new_mac};
 use super::types::{
-    CONTROL_HEADER_BYTES, CONTROL_MAGIC, CONTROL_VERSION, CaptureState, ControlType, DeviceId,
-    FLAG_MODE, FLAG_NACK, FLAG_RESPONSE, HandshakeMode, MAX_BODY_BYTES, MAX_NAME_BYTES,
-    MAX_REASON_TEXT_BYTES, Nonce, ReasonCode, SessionId, TRAILER_BYTES,
+    CONTROL_HEADER_BYTES, CONTROL_MAGIC, CONTROL_VERSION, CaptureState, ControlType,
+    DATA_FLAG_ENCRYPTED, DeviceId, FLAG_ENCRYPT_DATA, FLAG_MODE, FLAG_NACK, FLAG_RESPONSE,
+    HandshakeMode, MAX_BODY_BYTES, MAX_NAME_BYTES, MAX_REASON_TEXT_BYTES, Nonce, ReasonCode,
+    SessionId, TRAILER_BYTES,
 };
+use super::wire::{BodyReader, BodyWriter, infallible};
 
 /// Domain-separation label for `HANDSHAKE` request trailers.
 const LABEL_HANDSHAKE: &[u8] = b"FV2HS";
@@ -68,7 +71,7 @@ pub enum ControlError {
     #[error("attempt must be nonzero")]
     ZeroAttempt,
 
-    /// Body longer than 96 bytes.
+    /// Body longer than 256 bytes.
     #[error("body of {0} bytes exceeds the maximum")]
     BodyTooLong(usize),
 
@@ -155,6 +158,9 @@ pub struct HandshakeRequest {
 
     /// PC name, at most 32 bytes.
     pub pc_name: String,
+
+    /// Asks for encrypted data records (the `ENCRYPT_DATA` flag).
+    pub encrypt_data: bool,
 }
 
 /// Session request payload after the `conn_id`.
@@ -166,8 +172,8 @@ pub enum RequestKind {
     /// `STATUS`.
     Status,
 
-    /// `CONFIGURE_CAPTURE` with an opaque configuration.
-    Configure(Vec<u8>),
+    /// `CONFIGURE_CAPTURE`.
+    ConfigureCapture(Configure),
 
     /// `START_CAPTURE`.
     Start,
@@ -177,6 +183,55 @@ pub enum RequestKind {
 
     /// `RESTART_CAPTURE`.
     Restart,
+
+    /// `CONFIGURE_DEVICE`.
+    ConfigureDevice(Configure),
+
+    /// `DEVICE_INFO`.
+    DeviceInfo,
+
+    /// `DEVICE_ACTION`.
+    DeviceAction(DeviceAction),
+
+    /// `UPDATE_BEGIN`.
+    UpdateBegin(UpdateBegin),
+
+    /// `UPDATE_STATUS`.
+    UpdateStatus,
+}
+
+impl RequestKind {
+    /// The datagram type of the request.
+    pub fn control_type(&self) -> ControlType {
+        match self {
+            Self::Ping => ControlType::Ping,
+            Self::Status => ControlType::Status,
+            Self::ConfigureCapture(_) => ControlType::ConfigureCapture,
+            Self::Start => ControlType::StartCapture,
+            Self::Stop => ControlType::StopCapture,
+            Self::Restart => ControlType::RestartCapture,
+            Self::ConfigureDevice(_) => ControlType::ConfigureDevice,
+            Self::DeviceInfo => ControlType::DeviceInfo,
+            Self::DeviceAction(_) => ControlType::DeviceAction,
+            Self::UpdateBegin(_) => ControlType::UpdateBegin,
+            Self::UpdateStatus => ControlType::UpdateStatus,
+        }
+    }
+
+    /// Whether the request changes state: at most one is outstanding, and the
+    /// C5 answers a second one with `BUSY` (Reliability).
+    pub fn is_state_changing(&self) -> bool {
+        matches!(
+            self,
+            Self::ConfigureCapture(_)
+                | Self::ConfigureDevice(_)
+                | Self::Start
+                | Self::Stop
+                | Self::Restart
+                | Self::DeviceAction(_)
+                | Self::UpdateBegin(_)
+        )
+    }
 }
 
 /// A session request.
@@ -203,6 +258,10 @@ pub struct HandshakeResponse {
 
     /// Connection id (zero on reject).
     pub conn_id: u32,
+
+    /// [`DATA_FLAG_ENCRYPTED`] when the data records of this connection are
+    /// encrypted; zero on reject.
+    pub data_flags: u8,
 
     /// Human-readable reason, at most 48 bytes.
     pub reason_text: String,
@@ -282,8 +341,21 @@ pub enum S2C {
         request_type: ControlType,
         /// Reason code.
         reason: ReasonCode,
+        /// Index of the offending configure entry, otherwise `0xFF`.
+        detail: u8,
         /// Human-readable reason, at most 48 bytes.
         reason_text: String,
+    },
+
+    /// Unsolicited `LOG` line.
+    Log(LogLine),
+
+    /// Unsolicited `EVENT`.
+    Event {
+        /// Connection id.
+        conn_id: u32,
+        /// The event.
+        event: Event,
     },
 }
 
@@ -324,58 +396,6 @@ struct Frame {
     body: Vec<u8>,
 }
 
-/// Unwraps the result of a write to a `Vec<u8>`.
-///
-/// Writing to a `Vec<u8>` never returns an error, so this is the only place
-/// where the encoder would panic, and it is unreachable for any input.
-fn infallible(result: io::Result<()>) {
-    result.expect("writing to a Vec<u8> cannot fail");
-}
-
-/// Builds a little-endian body in a `Vec<u8>` using `byteorder`.
-struct BodyWriter(Vec<u8>);
-
-impl BodyWriter {
-    fn new() -> Self {
-        Self(Vec::new())
-    }
-
-    fn bytes(mut self, bytes: &[u8]) -> Self {
-        infallible(self.0.write_all(bytes));
-        self
-    }
-
-    fn u8(mut self, value: u8) -> Self {
-        infallible(self.0.write_u8(value));
-        self
-    }
-
-    fn u16(mut self, value: u16) -> Self {
-        infallible(self.0.write_u16::<LittleEndian>(value));
-        self
-    }
-
-    fn u32(mut self, value: u32) -> Self {
-        infallible(self.0.write_u32::<LittleEndian>(value));
-        self
-    }
-
-    /// Writes a one-byte length prefix followed by the UTF-8 bytes.
-    fn string(self, value: &str, max: usize) -> Result<Self, ControlError> {
-        let len = u8::try_from(value.len())
-            .ok()
-            .filter(|&len| usize::from(len) <= max);
-
-        match len {
-            Some(len) => Ok(self.u8(len).bytes(value.as_bytes())),
-            None => Err(ControlError::StringTooLong {
-                max,
-                actual: value.len(),
-            }),
-        }
-    }
-}
-
 impl C2S {
     /// Reduces the message to its type, flags, trailer class and body bytes.
     fn to_frame(&self) -> Result<Frame, ControlError> {
@@ -386,13 +406,17 @@ impl C2S {
                 control_type: ControlType::Probe,
                 flags: 0,
                 class: AuthClass::Open,
-                body: body.bytes(&device_filter.0).0,
+                body: body.bytes(&device_filter.0).into_inner(),
             },
 
             Self::Handshake(req) => Frame {
                 control_type: ControlType::Handshake,
                 flags: if req.mode == HandshakeMode::Session {
                     FLAG_MODE
+                } else {
+                    0
+                } | if req.encrypt_data {
+                    FLAG_ENCRYPT_DATA
                 } else {
                     0
                 },
@@ -404,25 +428,31 @@ impl C2S {
                     .bytes(&req.session_id.0)
                     .u16(req.data_port)
                     .string(&req.pc_name, MAX_NAME_BYTES)?
-                    .0,
+                    .into_inner(),
             },
 
             Self::Session(req) => {
-                // Every session request is a `conn_id` plus an optional opaque tail.
-                let (control_type, tail): (_, &[u8]) = match &req.kind {
-                    RequestKind::Ping => (ControlType::Ping, &[]),
-                    RequestKind::Status => (ControlType::Status, &[]),
-                    RequestKind::Configure(config) => (ControlType::ConfigureCapture, config),
-                    RequestKind::Start => (ControlType::StartCapture, &[]),
-                    RequestKind::Stop => (ControlType::StopCapture, &[]),
-                    RequestKind::Restart => (ControlType::RestartCapture, &[]),
+                // Every session request is a `conn_id` plus the tail of its kind.
+                let body = body.u32(req.conn_id);
+                let body = match &req.kind {
+                    RequestKind::ConfigureCapture(configure)
+                    | RequestKind::ConfigureDevice(configure) => configure.write(body)?,
+                    RequestKind::DeviceAction(action) => action.write(body),
+                    RequestKind::UpdateBegin(update) => update.write(body)?,
+                    RequestKind::Ping
+                    | RequestKind::Status
+                    | RequestKind::Start
+                    | RequestKind::Stop
+                    | RequestKind::Restart
+                    | RequestKind::DeviceInfo
+                    | RequestKind::UpdateStatus => body,
                 };
 
                 Frame {
-                    control_type,
+                    control_type: req.kind.control_type(),
                     flags: 0,
                     class: AuthClass::Connection,
-                    body: body.u32(req.conn_id).bytes(tail).0,
+                    body: body.into_inner(),
                 }
             }
         })
@@ -449,7 +479,7 @@ impl S2C {
                     .bytes(&nonce.0)
                     .u8(u8::from(*active))
                     .string(name, MAX_NAME_BYTES)?
-                    .0,
+                    .into_inner(),
             },
 
             Self::Handshake(resp) => Frame {
@@ -470,8 +500,9 @@ impl S2C {
                     .u8(resp.reason as u8)
                     .bytes(&resp.session_id.0)
                     .u32(resp.conn_id)
+                    .u8(resp.data_flags)
                     .string(&resp.reason_text, MAX_REASON_TEXT_BYTES)?
-                    .0,
+                    .into_inner(),
             },
 
             Self::Pong {
@@ -482,7 +513,11 @@ impl S2C {
                 control_type: ControlType::Ping,
                 flags: FLAG_RESPONSE,
                 class: AuthClass::Connection,
-                body: body.u32(*conn_id).u8(*capture_state as u8).u16(*epoch).0,
+                body: body
+                    .u32(*conn_id)
+                    .u8(*capture_state as u8)
+                    .u16(*epoch)
+                    .into_inner(),
             },
 
             Self::Ack {
@@ -493,7 +528,11 @@ impl S2C {
                 control_type: ControlType::Ack,
                 flags: FLAG_RESPONSE,
                 class: AuthClass::Connection,
-                body: body.u32(*conn_id).u8(*request_type as u8).bytes(result).0,
+                body: body
+                    .u32(*conn_id)
+                    .u8(*request_type as u8)
+                    .bytes(result)
+                    .into_inner(),
             },
 
             Self::EpochStarted {
@@ -504,13 +543,18 @@ impl S2C {
                 control_type: ControlType::EpochStarted,
                 flags: FLAG_RESPONSE,
                 class: AuthClass::Connection,
-                body: body.u32(*conn_id).u8(*request_type as u8).u16(*epoch).0,
+                body: body
+                    .u32(*conn_id)
+                    .u8(*request_type as u8)
+                    .u16(*epoch)
+                    .into_inner(),
             },
 
             Self::Nack {
                 conn_id,
                 request_type,
                 reason,
+                detail,
                 reason_text,
             } => Frame {
                 control_type: ControlType::Nack,
@@ -520,8 +564,24 @@ impl S2C {
                     .u32(*conn_id)
                     .u8(*request_type as u8)
                     .u8(*reason as u8)
+                    .u8(*detail)
                     .string(reason_text, MAX_REASON_TEXT_BYTES)?
-                    .0,
+                    .into_inner(),
+            },
+
+            // Unsolicited messages are neither responses nor requests: flags 0.
+            Self::Log(line) => Frame {
+                control_type: ControlType::Log,
+                flags: 0,
+                class: AuthClass::Connection,
+                body: line.write(body)?.into_inner(),
+            },
+
+            Self::Event { conn_id, event } => Frame {
+                control_type: ControlType::Event,
+                flags: 0,
+                class: AuthClass::Connection,
+                body: event.write(body.u32(*conn_id))?.into_inner(),
             },
         })
     }
@@ -662,81 +722,6 @@ pub fn verify_message(datagram: &[u8], key: &ConnKey) -> bool {
 // ---------------------------------------------------------------------------
 // Decoding
 
-/// Reads a body with `byteorder` over a [`Cursor`]. Every short read becomes
-/// `BadBody`, so untrusted input never panics.
-struct BodyReader<'a>(Cursor<&'a [u8]>);
-
-impl<'a> BodyReader<'a> {
-    fn new(body: &'a [u8]) -> Self {
-        Self(Cursor::new(body))
-    }
-
-    /// Maps a failed read to the typed error.
-    fn short<T>(result: io::Result<T>) -> Result<T, ControlError> {
-        result.map_err(|_| ControlError::BadBody("body too short"))
-    }
-
-    fn array<const N: usize>(&mut self) -> Result<[u8; N], ControlError> {
-        let mut bytes = [0u8; N];
-        Self::short(self.0.read_exact(&mut bytes))?;
-        Ok(bytes)
-    }
-
-    fn u8(&mut self) -> Result<u8, ControlError> {
-        Self::short(self.0.read_u8())
-    }
-
-    fn u16(&mut self) -> Result<u16, ControlError> {
-        Self::short(self.0.read_u16::<LittleEndian>())
-    }
-
-    fn u32(&mut self) -> Result<u32, ControlError> {
-        Self::short(self.0.read_u32::<LittleEndian>())
-    }
-
-    /// Reads a byte that must be exactly 0 or 1.
-    fn flag(&mut self) -> Result<bool, ControlError> {
-        match self.u8()? {
-            0 => Ok(false),
-            1 => Ok(true),
-            _ => Err(ControlError::BadBody("boolean is not 0 or 1")),
-        }
-    }
-
-    /// Reads a one-byte length prefix and that many UTF-8 bytes.
-    fn string(&mut self, max: usize) -> Result<String, ControlError> {
-        let len = usize::from(self.u8()?);
-
-        // Check the declared length before allocating or reading.
-        if len > max {
-            return Err(ControlError::StringTooLong { max, actual: len });
-        }
-
-        let mut bytes = vec![0u8; len];
-        Self::short(self.0.read_exact(&mut bytes))?;
-        String::from_utf8(bytes).map_err(|_| ControlError::InvalidUtf8)
-    }
-
-    /// Consumes and returns all remaining bytes.
-    fn rest(&mut self) -> Result<Vec<u8>, ControlError> {
-        let mut bytes = Vec::new();
-        Self::short(self.0.read_to_end(&mut bytes))?;
-        Ok(bytes)
-    }
-
-    /// Fails unless the whole body has been consumed.
-    fn finish(&self) -> Result<(), ControlError> {
-        let consumed = self.0.position();
-        let total = self.0.get_ref().len() as u64;
-
-        if consumed == total {
-            Ok(())
-        } else {
-            Err(ControlError::BadBody("trailing bytes in body"))
-        }
-    }
-}
-
 /// Header, body slice and raw trailer of a framed datagram.
 type RawFrame<'a> = (Header, &'a [u8], Option<[u8; TRAILER_BYTES]>);
 
@@ -829,10 +814,13 @@ fn c2s_rules(control_type: ControlType, flags: u8) -> Result<bool, ControlError>
     use ControlType::*;
 
     let (allowed_flags, trailer) = match control_type {
-        Status | ConfigureCapture | StartCapture | StopCapture | RestartCapture | Ping => (0, true),
-        Handshake => (FLAG_MODE, true),
+        Status | ConfigureCapture | StartCapture | StopCapture | RestartCapture
+        | ConfigureDevice | DeviceInfo | DeviceAction | UpdateBegin | UpdateStatus | Ping => {
+            (0, true)
+        }
+        Handshake => (FLAG_MODE | FLAG_ENCRYPT_DATA, true),
         Probe => (0, false),
-        Discovery | Ack | Nack | EpochStarted => {
+        Discovery | Ack | Nack | EpochStarted | Log | Event => {
             return Err(ControlError::WrongDirection(control_type));
         }
     };
@@ -859,7 +847,9 @@ fn s2c_rules(control_type: ControlType, flags: u8) -> Result<bool, ControlError>
         ),
         Ping | Ack | EpochStarted => (flags == FLAG_RESPONSE, true),
         Nack => (flags == FLAG_RESPONSE | FLAG_NACK, true),
-        Status | ConfigureCapture | StartCapture | StopCapture | RestartCapture | Probe => {
+        Log | Event => (flags == 0, true),
+        Status | ConfigureCapture | StartCapture | StopCapture | RestartCapture
+        | ConfigureDevice | DeviceInfo | DeviceAction | UpdateBegin | UpdateStatus | Probe => {
             return Err(ControlError::WrongDirection(control_type));
         }
     };
@@ -927,19 +917,29 @@ pub fn decode_c2s(datagram: &[u8]) -> Result<Decoded<C2S>, ControlError> {
                 session_id,
                 data_port,
                 pc_name,
+                encrypt_data: header.flags & FLAG_ENCRYPT_DATA != 0,
             })
         }
 
-        // Remaining types are session requests: a `conn_id` plus an optional tail.
+        // Remaining types are session requests: a `conn_id` plus the tail of its kind.
         control_type => {
             let conn_id = r.u32()?;
             let kind = match control_type {
                 ControlType::Ping => RequestKind::Ping,
                 ControlType::Status => RequestKind::Status,
-                ControlType::ConfigureCapture => RequestKind::Configure(r.rest()?),
+                ControlType::ConfigureCapture => {
+                    RequestKind::ConfigureCapture(Configure::read(&mut r)?)
+                }
                 ControlType::StartCapture => RequestKind::Start,
                 ControlType::StopCapture => RequestKind::Stop,
                 ControlType::RestartCapture => RequestKind::Restart,
+                ControlType::ConfigureDevice => {
+                    RequestKind::ConfigureDevice(Configure::read(&mut r)?)
+                }
+                ControlType::DeviceInfo => RequestKind::DeviceInfo,
+                ControlType::DeviceAction => RequestKind::DeviceAction(DeviceAction::read(&mut r)?),
+                ControlType::UpdateBegin => RequestKind::UpdateBegin(UpdateBegin::read(&mut r)?),
+                ControlType::UpdateStatus => RequestKind::UpdateStatus,
 
                 // `c2s_rules` already rejected every other type; keep this an
                 // error rather than a silent default if the rules ever drift.
@@ -984,13 +984,22 @@ pub fn decode_s2c(datagram: &[u8]) -> Result<Decoded<S2C>, ControlError> {
                 ));
             }
 
-            S2C::Handshake(HandshakeResponse {
+            let response = HandshakeResponse {
                 accepted,
                 reason: reason(&mut r)?,
                 session_id: SessionId(r.array()?),
                 conn_id: r.u32()?,
+                data_flags: r.u8()?,
                 reason_text: r.string(MAX_REASON_TEXT_BYTES)?,
-            })
+            };
+
+            // Only bit 0 is defined, and a rejection carries no flags at all.
+            let allowed = if accepted { DATA_FLAG_ENCRYPTED } else { 0 };
+            if response.data_flags & !allowed != 0 {
+                return Err(ControlError::BadBody("invalid data_flags"));
+            }
+
+            S2C::Handshake(response)
         }
 
         ControlType::Ping => S2C::Pong {
@@ -1016,7 +1025,15 @@ pub fn decode_s2c(datagram: &[u8]) -> Result<Decoded<S2C>, ControlError> {
             conn_id: r.u32()?,
             request_type: request_type(&mut r)?,
             reason: reason(&mut r)?,
+            detail: r.u8()?,
             reason_text: r.string(MAX_REASON_TEXT_BYTES)?,
+        },
+
+        ControlType::Log => S2C::Log(LogLine::read(&mut r)?),
+
+        ControlType::Event => S2C::Event {
+            conn_id: r.u32()?,
+            event: Event::read(&mut r)?,
         },
 
         // `s2c_rules` already rejected every other type; keep this an error

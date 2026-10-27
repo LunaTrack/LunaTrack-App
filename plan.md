@@ -244,6 +244,16 @@ Status: implemented on `feature/calibration`; awaiting the user's review in the 
   - an OpenVR guide app
   - the preview and its popup, output to other programs, and profiles
 
+**M10: Control v2 amendment (`feature/control-v2-amendment`)**
+
+Status: implemented and bench-checked against the C5 on 2026-10-27 (encrypted streaming, `LOG` lines, reconnects). This is milestone M6 of the hdl repo's production firmware plan: the C5 firmware speaks control v2 as amended on 2026-10-25, and the PC crates follow it.
+
+- Re-vendor `spec/v2` (with `CONFIG_PARAMS.md`) from the hdl repo.
+- **`protocol`:** 256-byte bodies; typed `CONFIGURE_CAPTURE`/`CONFIGURE_DEVICE`, `DEVICE_INFO`, `DEVICE_ACTION`, `UPDATE_BEGIN`, `UPDATE_STATUS`, `LOG` and `EVENT`; `STATUS` result; `NACK` `detail`; reason codes 9–12; the `ENCRYPT_DATA` handshake flag and `data_flags`; `DataKey` and AES-128-CTR record encryption; device keys of 16–63 bytes.
+- **`sim`:** the C5 side of all of it: encryption policy, a parameter model with the C5's rounding, device info and actions, sessions, a TCP firmware update with a simulated self-test, `LOG` and `EVENT`.
+- **`client`:** asks for encryption by default and decrypts records; accepts `LOG` and `EVENT`; typed `status`, configure, device info and actions, and the firmware upload.
+- Not in this milestone: UI for device settings, camera tuning, device info and firmware update.
+
 ## Verification commands
 
 - `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --check`
@@ -253,11 +263,13 @@ Status: implemented on `feature/calibration`; awaiting the user's review in the 
 
 ## Open / deferred
 
-- The CONFIGURE_CAPTURE body is deferred; the sim NACKs it.
-- STATUS payload layout: until the C5 defines it, the PC shows the raw hex.
-- Camera data encryption and authentication: deferred until a C5 throughput budget exists.
-- Unpairing on the C5 (revoking a stored session): deferred. Forget is PC-local for now.
-- The C5 firmware still has to implement control v2. That work goes in the C5 repo.
+- UI for the M10 backend: a setting to turn data encryption off, device settings and camera tuning (configure), device info, session list and revoke, firmware update with its self-test outcome, and a decoded STATUS view (the app still shows STATUS as hex).
+- Issues from the first run against the real C5 (2026-10-27) are listed in the hdl repo's `docs/PRODUCTION_FIRMWARE_PLAN.md`, "Open issues after M6". Those touching this repo:
+    - Visible banding in decoded frames: a deband or dither filter here, and possibly a changed quantizer shared with the RTL and the `codec` crate.
+    - With a dead camera (DVP1) the stall detector restarts the epoch about every second. Possibly won't-fix; otherwise leave out streams whose camera STATUS reports absent or faulted.
+    - `LOG` lines longer than 200 bytes arrive cut; joining chunked lines needs a protocol change first.
+- Camera data authentication: the amended v2 encrypts records (confidentiality only); authenticity would need a new record format.
+- Forget is still PC-local; revoking the session on the C5 (`REVOKE_SESSION`) is available in the client but not wired to the UI.
 - Frame-rate target and recording/export are deferred.
 - UI: light theme (tokens are ready), Korean translations, the calibration preview and its popup, CONFIGURE-backed frame rate and tracking pause, and a bundle-identifier change (needs a migration of the app-data directory).
 - Graceful session end: the protocol has no message that ends a connection, so a C5 notices a PC that quit only after its 5 s idle timeout. A `BYE`-style request would be a control v2 change in the HDL spec and the C5 firmware. The same applies to a takeover: the C5 silently drops the old PC's packets (its remaining PINGs and the RESTART it sends after the data stall, about 8 per takeover in the simulator's `dropped_ctl`), and the old PC goes Offline only after 3 missed PINGs. An authenticated "superseded" notice to the old PC would end it at once.

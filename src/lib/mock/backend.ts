@@ -67,8 +67,8 @@ export function installBackend(scenario: string | null): void {
 
     let session: SessionView =
         scenario === 'empty'
-            ? { state: { kind: 'idle' }, deviceId: null, deviceName: null }
-            : { state: { kind: 'connected', capture: 'running', epoch: 7 }, deviceId: LUNA_ID, deviceName: 'LunaTrack C5' }
+            ? { state: { kind: 'idle' }, deviceId: null, deviceName: null, encrypted: false }
+            : { state: { kind: 'connected', capture: 'running', epoch: 7 }, deviceId: LUNA_ID, deviceName: 'LunaTrack C5', encrypted: true }
 
     let settings: UiSettings = DEFAULT_SETTINGS
     let maximized = false
@@ -84,7 +84,7 @@ export function installBackend(scenario: string | null): void {
     const publishDevices = () => send({ type: 'devices', data: devices })
 
     const setSession = (state: SessionState, target: DeviceView | null = null) => {
-        session = { state, deviceId: target?.deviceId ?? null, deviceName: target?.name ?? null }
+        session = { state, deviceId: target?.deviceId ?? null, deviceName: target?.name ?? null, encrypted: state.kind === 'connected' }
         send({ type: 'session', data: session })
     }
 

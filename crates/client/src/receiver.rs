@@ -14,7 +14,8 @@
 //!   [`ReceiveFront`](codec::ReceiveFront). It polls a non-blocking socket
 //!   instead of using a receive timeout: on Windows a datagram arriving as
 //!   `SO_RCVTIMEO` expires can be lost. It accepts datagrams only from the
-//!   connected C5's IP address.
+//!   connected C5's IP address. On an encrypted connection it decrypts each
+//!   datagram in place before parsing it (the key arrives with the peer).
 //! - Each **worker** owns a [`StreamPipeline`](codec::StreamPipeline) (decode is
 //!   the CPU work) and reports a restart reason back to the receiver thread.
 //! - The **forwarder** keeps the newest frame per stream and passes it on at
@@ -26,7 +27,7 @@
 //! `start_epoch`.
 
 use std::collections::VecDeque;
-use std::net::{IpAddr, UdpSocket};
+use std::net::{IpAddr, SocketAddr, UdpSocket};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender, SyncSender, TrySendError};
 use std::sync::{Arc, Condvar, Mutex};
@@ -38,7 +39,8 @@ use codec::{
     event_stream,
 };
 use protocol::{
-    DataError, DataRecord, PushOutcome, SequencerConfig, SequencerEvent, SequencerStats,
+    DataError, DataKey, DataRecord, PushOutcome, SequencerConfig, SequencerEvent, SequencerStats,
+    decrypt_record,
 };
 
 use crate::config::ClientConfig;
@@ -116,7 +118,11 @@ pub(crate) struct ReceiverSnapshot {
 
 /// Instructions for the receiver thread.
 enum Command {
-    SetPeer(Option<IpAddr>),
+    /// The C5 to accept records from, and the key of an encrypted connection.
+    SetPeer {
+        peer: Option<IpAddr>,
+        key: Option<DataKey>,
+    },
     StartEpoch(u16),
     Stop,
 
@@ -275,6 +281,7 @@ impl DataReceiver {
             shared: Arc::clone(&shared),
             origin,
             peer: None,
+            data_key: None,
             epoch: None,
             generation: 0,
             events: Vec::new(),
@@ -300,9 +307,19 @@ impl DataReceiver {
         self.local_port
     }
 
-    /// Accepts datagrams only from `peer` (none drops everything).
-    pub(crate) fn set_peer(&self, peer: Option<IpAddr>) {
-        let _ = self.commands.send(Command::SetPeer(peer));
+    /// Accepts datagrams only from `peer` (none drops everything). With a
+    /// `key` every datagram is decrypted before it is parsed and a plaintext
+    /// one is rejected; without one, any record with a flag bit set is.
+    ///
+    /// The key belongs to one connection: every new connection sets its own,
+    /// and [`clear_peer`](Self::clear_peer) drops it.
+    pub(crate) fn set_peer(&self, peer: Option<IpAddr>, key: Option<DataKey>) {
+        let _ = self.commands.send(Command::SetPeer { peer, key });
+    }
+
+    /// Forgets the peer and the data key: the connection ended.
+    pub(crate) fn clear_peer(&self) {
+        self.set_peer(None, None);
     }
 
     /// `EPOCH_STARTED` seen: decode records of `epoch` from sequence 0.
@@ -447,6 +464,10 @@ struct ReceiverThread {
     /// Only this IP address may send records.
     peer: Option<IpAddr>,
 
+    /// Key of the current connection's encrypted records; `None` on a
+    /// plaintext connection.
+    data_key: Option<DataKey>,
+
     /// Epoch being decoded; `None` while stopped.
     epoch: Option<u16>,
 
@@ -474,7 +495,10 @@ impl ReceiverThread {
             // Commands first, so a stop takes effect before more records.
             while let Ok(command) = commands.try_recv() {
                 match command {
-                    Command::SetPeer(peer) => self.peer = peer,
+                    Command::SetPeer { peer, key } => {
+                        self.peer = peer;
+                        self.data_key = key;
+                    }
                     Command::StartEpoch(epoch) => self.start_epoch(epoch),
                     Command::Stop => self.stop(),
                     Command::ResetStats(done) => self.reset_stats(&done),
@@ -510,39 +534,7 @@ impl ReceiverThread {
             match self.socket.recv_from(buf) {
                 Ok((len, src)) => {
                     received += 1;
-
-                    // Camera data is unauthenticated; the source address is the
-                    // only gate, so records from anyone but the C5 are dropped.
-                    if self.peer != Some(src.ip().to_canonical()) {
-                        self.shared
-                            .foreign_datagrams
-                            .fetch_add(1, Ordering::Relaxed);
-
-                        if let Some(suppressed) = self.throttle.allow("foreign") {
-                            tracing::debug!(
-                                %src,
-                                expected = ?self.peer,
-                                suppressed,
-                                "data datagram from a foreign source dropped"
-                            );
-                        }
-                        continue;
-                    }
-
-                    let now = now_ms(self.origin);
-                    match self.front.push_datagram(&buf[..len], now, &mut self.events) {
-                        Ok(outcome) => {
-                            if outcome == PushOutcome::OtherEpoch {
-                                self.keep_early(&buf[..len]);
-                            }
-                            self.log_outcome(&buf[..len], outcome);
-                        }
-                        Err(error) => {
-                            self.shared.bad_datagrams.fetch_add(1, Ordering::Relaxed);
-                            self.log_rejected(&error, src, len);
-                        }
-                    }
-                    self.route(now);
+                    self.handle_datagram(&mut buf[..len], src);
                 }
 
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
@@ -559,6 +551,63 @@ impl ReceiverThread {
         }
 
         received
+    }
+
+    /// Gates, decrypts and feeds one datagram to the front.
+    ///
+    /// On an encrypted connection the datagram is decrypted in place before
+    /// anything else reads it, so the front, the logs and the records kept for
+    /// an epoch that has not started yet all see plaintext.
+    fn handle_datagram(&mut self, datagram: &mut [u8], src: SocketAddr) {
+        let len = datagram.len();
+
+        // Camera data is unauthenticated apart from its encryption; the source
+        // address is the first gate, so records from anyone but the C5 are
+        // dropped.
+        if self.peer != Some(src.ip().to_canonical()) {
+            self.shared
+                .foreign_datagrams
+                .fetch_add(1, Ordering::Relaxed);
+
+            if let Some(suppressed) = self.throttle.allow("foreign") {
+                tracing::debug!(
+                    %src,
+                    expected = ?self.peer,
+                    suppressed,
+                    "data datagram from a foreign source dropped"
+                );
+            }
+
+            return;
+        }
+
+        // An encrypted connection accepts only encrypted records; a wrong key
+        // shows up as a CRC failure in the front below.
+        let opened = self
+            .data_key
+            .as_ref()
+            .map_or(Ok(()), |key| decrypt_record(datagram, key));
+        if let Err(error) = opened {
+            self.shared.bad_datagrams.fetch_add(1, Ordering::Relaxed);
+            self.log_rejected(&error, src, len);
+
+            return;
+        }
+
+        let now = now_ms(self.origin);
+        match self.front.push_datagram(datagram, now, &mut self.events) {
+            Ok(outcome) => {
+                if outcome == PushOutcome::OtherEpoch {
+                    self.keep_early(datagram);
+                }
+                self.log_outcome(datagram, outcome);
+            }
+            Err(error) => {
+                self.shared.bad_datagrams.fetch_add(1, Ordering::Relaxed);
+                self.log_rejected(&error, src, len);
+            }
+        }
+        self.route(now);
     }
 
     /// Logs what the sequencer did with a valid record.
@@ -614,6 +663,7 @@ impl ReceiverThread {
             DataError::BadVersion(_) => "bad-version",
             DataError::BadStream(_) => "bad-stream",
             DataError::ReservedFlags(_) => "reserved-flags",
+            DataError::NotEncrypted => "not-encrypted",
             DataError::BadPayloadLength(_) => "bad-payload-length",
             DataError::BadCrc { .. } => "bad-crc",
         };
@@ -624,6 +674,9 @@ impl ReceiverThread {
     }
 
     /// Remembers a valid record that the front refused for its epoch.
+    ///
+    /// The record is stored decrypted (it was opened before the front saw it),
+    /// so replaying it later needs no key.
     fn keep_early(&mut self, datagram: &[u8]) {
         // The front only reports `OtherEpoch` for a parsed record, so the epoch
         // field (bytes 4 and 5 of the header) is there.
@@ -1005,5 +1058,148 @@ fn forward_frames(
                 Err(TrySendError::Disconnected(_)) => {}
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use protocol::data::{PAYLOAD_BYTES, RECORD_BYTES};
+    use protocol::{DataKey, encode_record, encrypt_record};
+
+    use super::*;
+
+    const EPOCH: u16 = 5;
+
+    fn peer_addr() -> SocketAddr {
+        ([127, 0, 0, 1], 40000).into()
+    }
+
+    /// A receiver thread state that follows `peer_addr()`, with workers whose
+    /// messages go nowhere.
+    fn receiver_thread(key: Option<DataKey>) -> ReceiverThread {
+        let workers = [(); STREAMS].map(|()| mpsc::channel().0);
+
+        ReceiverThread {
+            socket: UdpSocket::bind("127.0.0.1:0").unwrap(),
+            sequencer: SequencerConfig::default(),
+            front: ReceiveFront::new(SequencerConfig::default()),
+            throttle: LogThrottle::new(LOG_INTERVAL),
+            workers,
+            reports: mpsc::channel().1,
+            notices: tokio::sync::mpsc::unbounded_channel().0,
+            shared: Arc::new(Shared::default()),
+            origin: Instant::now(),
+            peer: Some(peer_addr().ip()),
+            data_key: key,
+            epoch: None,
+            generation: 0,
+            events: Vec::new(),
+            early: VecDeque::new(),
+        }
+    }
+
+    fn data_key() -> DataKey {
+        DataKey::from_bytes([0x42; 16])
+    }
+
+    /// A plaintext record of stream 0.
+    fn record(epoch: u16, sequence: u32) -> [u8; RECORD_BYTES] {
+        encode_record(0, epoch, sequence, &[0xA5; PAYLOAD_BYTES])
+    }
+
+    /// The same record encrypted as the C5 sends it.
+    fn sealed(epoch: u16, sequence: u32) -> [u8; RECORD_BYTES] {
+        let mut bytes = record(epoch, sequence);
+        encrypt_record(&mut bytes, &data_key());
+
+        bytes
+    }
+
+    fn bad(thread: &ReceiverThread) -> u64 {
+        thread.shared.bad_datagrams.load(Ordering::Relaxed)
+    }
+
+    #[test]
+    fn encrypted_connection_decrypts_records_into_the_front() {
+        // Property: an encrypted record from the peer is decrypted and
+        // released by the front without being counted as bad.
+        let mut thread = receiver_thread(Some(data_key()));
+        thread.start_epoch(EPOCH);
+
+        thread.handle_datagram(&mut sealed(EPOCH, 0), peer_addr());
+
+        assert_eq!(thread.front.stats(0).released, 1);
+        assert_eq!(bad(&thread), 0);
+    }
+
+    #[test]
+    fn encrypted_connection_rejects_plaintext() {
+        // Property: a plaintext record on an encrypted connection never
+        // reaches the front and is counted as a bad datagram.
+        let mut thread = receiver_thread(Some(data_key()));
+        thread.start_epoch(EPOCH);
+
+        thread.handle_datagram(&mut record(EPOCH, 0), peer_addr());
+
+        assert_eq!(thread.front.stats(0).released, 0);
+        assert_eq!(bad(&thread), 1);
+    }
+
+    #[test]
+    fn encrypted_connection_rejects_a_wrong_key() {
+        // Property: a record sealed under another key fails its CRC after
+        // decryption and is counted as bad.
+        let mut thread = receiver_thread(Some(data_key()));
+        thread.start_epoch(EPOCH);
+
+        let mut forged = record(EPOCH, 0);
+        encrypt_record(&mut forged, &DataKey::from_bytes([0x24; 16]));
+        thread.handle_datagram(&mut forged, peer_addr());
+
+        assert_eq!(thread.front.stats(0).released, 0);
+        assert_eq!(bad(&thread), 1);
+    }
+
+    #[test]
+    fn plaintext_connection_rejects_encrypted_records() {
+        // Property: without a data key a record with the encrypted flag set is
+        // rejected as a reserved-flags datagram.
+        let mut thread = receiver_thread(None);
+        thread.start_epoch(EPOCH);
+
+        thread.handle_datagram(&mut sealed(EPOCH, 0), peer_addr());
+        thread.handle_datagram(&mut record(EPOCH, 0), peer_addr());
+
+        assert_eq!(thread.front.stats(0).released, 1);
+        assert_eq!(bad(&thread), 1);
+    }
+
+    #[test]
+    fn foreign_source_is_dropped_before_decryption() {
+        // Property: the source gate runs first; a stranger's record is counted
+        // as foreign, not as bad.
+        let mut thread = receiver_thread(Some(data_key()));
+        thread.start_epoch(EPOCH);
+
+        thread.handle_datagram(&mut sealed(EPOCH, 0), ([127, 0, 0, 2], 40000).into());
+
+        assert_eq!(thread.shared.foreign_datagrams.load(Ordering::Relaxed), 1);
+        assert_eq!(bad(&thread), 0);
+        assert_eq!(thread.front.stats(0).released, 0);
+    }
+
+    #[test]
+    fn early_records_are_kept_decrypted_and_replayed() {
+        // Property: a record that overtakes EPOCH_STARTED is stored as
+        // plaintext and released when its epoch starts.
+        let mut thread = receiver_thread(Some(data_key()));
+
+        thread.handle_datagram(&mut sealed(EPOCH, 0), peer_addr());
+        assert_eq!(thread.early.len(), 1);
+        assert!(DataRecord::parse(&thread.early[0].datagram).is_ok());
+
+        thread.start_epoch(EPOCH);
+
+        assert_eq!(thread.front.stats(0).released, 1);
     }
 }

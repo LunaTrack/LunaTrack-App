@@ -8,7 +8,10 @@
 //! - handshake responses go to the handshake in progress;
 //! - session responses are checked (source, `conn_id`, trailer) and handed to
 //!   the request waiting for that txid. A copy of an answered request finds no
-//!   waiter and is ignored.
+//!   waiter and is ignored;
+//! - unsolicited `LOG` and `EVENT` datagrams get the same checks plus the
+//!   rule that their txid grows, and go to the session layer. They are never
+//!   answered.
 //!
 //! Requests carry strictly increasing txids and are retransmitted on the
 //! configured schedule with the same txid. State-changing requests are
@@ -22,9 +25,10 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use protocol::{
-    Auth, C2S, CaptureState, ConnKey, ControlType, DeviceId, HandshakeMode, HandshakeRequest,
-    MAX_NAME_BYTES, Nonce, ReasonCode, RequestKind, S2C, SessionId, SessionKey, SessionRequest,
-    decode_s2c, derive_conn_key, derive_session_key, encode_c2s, verify_message,
+    Auth, C2S, CaptureState, ConnKey, ControlType, DATA_FLAG_ENCRYPTED, DataKey, DeviceId, Event,
+    HandshakeMode, HandshakeRequest, LogLine, MAX_NAME_BYTES, Nonce, ReasonCode, RequestKind, S2C,
+    SessionId, SessionKey, SessionRequest, decode_s2c, derive_conn_key, derive_data_key,
+    derive_session_key, encode_c2s, verify_message,
 };
 use tokio::net::UdpSocket;
 use tokio::sync::{MutexGuard, mpsc, oneshot};
@@ -83,6 +87,9 @@ pub struct HandshakeParams {
 
     /// Name shown by the C5 (truncated to 32 bytes).
     pub pc_name: String,
+
+    /// Asks the C5 for encrypted data records (the `ENCRYPT_DATA` flag).
+    pub encrypt_data: bool,
 }
 
 /// An accepted handshake.
@@ -103,6 +110,13 @@ pub struct Connection {
     conn_id: u32,
     key: ConnKey,
     next_txid: AtomicU32,
+
+    /// Whether the data records of this connection are encrypted.
+    encrypted: bool,
+
+    /// Highest txid accepted from an unsolicited `LOG` or `EVENT`; the C5
+    /// counts these from 1 per connection, independent of our txids.
+    last_unsolicited: AtomicU32,
 }
 
 impl Connection {
@@ -116,9 +130,30 @@ impl Connection {
         self.conn_id
     }
 
+    /// Whether the C5 encrypts the data records of this connection.
+    pub fn is_encrypted(&self) -> bool {
+        self.encrypted
+    }
+
+    /// The key of this connection's encrypted data records, if it has any.
+    pub(crate) fn data_key(&self) -> Option<DataKey> {
+        self.encrypted.then(|| derive_data_key(&self.key))
+    }
+
     /// The next txid; strictly increasing, starting at 2.
     fn take_txid(&self) -> u32 {
         self.next_txid.fetch_add(1, Ordering::Relaxed)
+    }
+
+    /// Whether an unsolicited message with `txid` is new: strictly greater than
+    /// every txid accepted before. Accepting records it.
+    ///
+    /// Call it only for a datagram whose trailer verified, or a forgery could
+    /// burn the counter.
+    fn accept_unsolicited(&self, txid: u32) -> bool {
+        // `fetch_max` returns the previous maximum, so the txid is new exactly
+        // when it exceeded it.
+        self.last_unsolicited.fetch_max(txid, Ordering::Relaxed) < txid
     }
 }
 
@@ -133,14 +168,22 @@ pub enum RequestResult {
         epoch: u16,
     },
 
-    /// `ACK` with its result bytes (opaque; the `STATUS` layout is open).
+    /// `ACK` with its result bytes; only the request tells which layout the
+    /// caller decodes (see the typed results in `protocol`).
     Ack(Vec<u8>),
 
     /// `EPOCH_STARTED` with the new epoch.
     EpochStarted(u16),
 
     /// The C5 refused the request.
-    Nack(ReasonCode, String),
+    Nack {
+        /// Reason code.
+        reason: ReasonCode,
+        /// Index of the offending configure entry, otherwise `0xFF`.
+        detail: u8,
+        /// Reason text.
+        text: String,
+    },
 
     /// Every transmission went unanswered.
     Timeout,
@@ -161,11 +204,29 @@ struct Pending {
 /// Channel that carries handshake responses (source, datagram) to the handshake.
 type HandshakeSink = mpsc::UnboundedSender<(SocketAddr, Vec<u8>)>;
 
+/// An authentic unsolicited message of the current connection.
+#[derive(Debug)]
+pub(crate) enum Unsolicited {
+    /// A `LOG` line of the C5 or the AG32.
+    Log(LogLine),
+
+    /// An `EVENT`.
+    Event {
+        /// Connection the event belongs to (the current one).
+        conn_id: u32,
+        /// The event.
+        event: Event,
+    },
+}
+
 /// State shared with the reader task.
 struct Shared {
     conn: RwLock<Option<Arc<Connection>>>,
     pending: Mutex<HashMap<u32, Pending>>,
     handshake: Mutex<Option<HandshakeSink>>,
+
+    /// Where verified `LOG` and `EVENT` messages go.
+    unsolicited: mpsc::UnboundedSender<Unsolicited>,
 }
 
 impl Shared {
@@ -227,12 +288,42 @@ impl Shared {
                 conn_id,
                 request_type,
                 reason,
+                detail,
                 reason_text,
             } => (
                 conn_id,
                 request_type,
-                RequestResult::Nack(reason, reason_text),
+                RequestResult::Nack {
+                    reason,
+                    detail,
+                    text: reason_text,
+                },
             ),
+
+            // Unsolicited: no request waits for them, and they are never answered.
+            S2C::Log(line) => {
+                let conn_id = line.conn_id;
+                self.dispatch_unsolicited(
+                    src,
+                    datagram,
+                    decoded.header.txid,
+                    conn_id,
+                    Unsolicited::Log(line),
+                );
+
+                return;
+            }
+            S2C::Event { conn_id, event } => {
+                self.dispatch_unsolicited(
+                    src,
+                    datagram,
+                    decoded.header.txid,
+                    conn_id,
+                    Unsolicited::Event { conn_id, event },
+                );
+
+                return;
+            }
         };
 
         // Spec validation step 5: right endpoint, right connection, valid tag.
@@ -284,6 +375,67 @@ impl Shared {
         }
     }
 
+    /// Hands an unsolicited `LOG` or `EVENT` to the session layer if it is
+    /// authentic and new.
+    ///
+    /// The checks are those of a response (endpoint, connection, trailer) plus
+    /// the replay rule: the txid must exceed every accepted one, so a replayed
+    /// or reordered copy is dropped.
+    fn dispatch_unsolicited(
+        &self,
+        src: SocketAddr,
+        datagram: &[u8],
+        txid: u32,
+        conn_id: u32,
+        message: Unsolicited,
+    ) {
+        let Some(conn) = self.current() else {
+            packets::dropped(src, datagram.len(), "no connection");
+
+            return;
+        };
+        if src != conn.server {
+            packets::dropped_with(
+                src,
+                datagram.len(),
+                "foreign source",
+                format_args!("connection is with {}", conn.server),
+            );
+
+            return;
+        }
+        if conn_id != conn.conn_id {
+            packets::dropped_with(
+                src,
+                datagram.len(),
+                "wrong conn_id",
+                format_args!("got {conn_id:#010x}, expected {:#010x}", conn.conn_id),
+            );
+
+            return;
+        }
+        if !verify_message(datagram, &conn.key) {
+            packets::dropped(src, datagram.len(), "trailer verification failed");
+
+            return;
+        }
+
+        // Only an authentic datagram may advance the counter.
+        if !conn.accept_unsolicited(txid) {
+            packets::dropped_with(
+                src,
+                datagram.len(),
+                "unsolicited txid not newer",
+                format_args!("txid {txid}"),
+            );
+
+            return;
+        }
+
+        // A closed channel means the client is shutting down.
+        let _ = self.unsolicited.send(message);
+    }
+
     /// The current connection, if any.
     fn current(&self) -> Option<Arc<Connection>> {
         self.conn.read().ok().and_then(|c| c.clone())
@@ -315,9 +467,11 @@ impl ControlClient {
     ///
     /// `retransmit_ms` is the wait after each transmission (see
     /// [`Timing::retransmit_ms`](crate::Timing)); it must not be empty.
+    /// Verified `LOG` and `EVENT` messages arrive on `unsolicited`.
     pub(crate) async fn start(
         bind: SocketAddr,
         retransmit_ms: &[u64],
+        unsolicited: mpsc::UnboundedSender<Unsolicited>,
         shutdown: Shutdown,
     ) -> Result<(Self, JoinHandle<()>), ClientError> {
         if retransmit_ms.is_empty() {
@@ -338,6 +492,7 @@ impl ControlClient {
             conn: RwLock::new(None),
             pending: Mutex::new(HashMap::new()),
             handshake: Mutex::new(None),
+            unsolicited,
         });
 
         let task = tokio::spawn(read_loop(
@@ -423,6 +578,7 @@ impl ControlClient {
             session_id,
             data_port: params.data_port,
             pc_name: truncate_utf8(&params.pc_name, MAX_NAME_BYTES).to_owned(),
+            encrypt_data: params.encrypt_data,
         });
 
         for (index, wait) in self.schedule.iter().enumerate() {
@@ -547,11 +703,22 @@ impl ControlClient {
             return None;
         }
 
+        // The flags are inside the authenticated response, so a downgrade cannot
+        // be forced in transit. A device that answers plaintext to a request for
+        // encryption is not used: the connection is never installed, nobody
+        // pings it, and the C5 drops it after its idle timeout.
+        let encrypted = response.data_flags & DATA_FLAG_ENCRYPTED != 0;
+        if params.encrypt_data && !encrypted {
+            return Some(Err(ClientError::EncryptionNotEnabled));
+        }
+
         let connection = Arc::new(Connection {
             server: params.server,
             conn_id: response.conn_id,
             key: conn_key,
             next_txid: AtomicU32::new(HANDSHAKE_TXID + 1),
+            encrypted,
+            last_unsolicited: AtomicU32::new(0),
         });
         self.shared.install(Some(Arc::clone(&connection)));
 
@@ -577,11 +744,11 @@ impl ControlClient {
 
     /// Sends a request and waits for the answer.
     ///
-    /// State-changing kinds (`CONFIGURE`, `START`, `STOP`, `RESTART`) take the
+    /// State-changing kinds ([`RequestKind::is_state_changing`]) take the
     /// state lock for the duration, so only one is outstanding. `PING` should
     /// use [`ping`](Self::ping).
     pub async fn request(&self, conn: &Arc<Connection>, kind: RequestKind) -> RequestResult {
-        if is_state_changing(&kind) {
+        if kind.is_state_changing() {
             let _guard = self.state_lock.lock().await;
 
             return self.transact(conn, &kind, &self.schedule).await;
@@ -626,7 +793,7 @@ impl ControlClient {
         lock(&self.shared.pending).insert(
             txid,
             Pending {
-                expect: expected_response(kind),
+                expect: kind.control_type(),
                 tx,
             },
         );
@@ -650,10 +817,16 @@ impl ControlClient {
             match timeout(*wait, &mut rx).await {
                 Ok(Ok(result)) => {
                     // The C5 refusing a request of ours is never expected.
-                    if let RequestResult::Nack(reason, text) = &result {
+                    if let RequestResult::Nack {
+                        reason,
+                        detail,
+                        text,
+                    } = &result
+                    {
                         tracing::warn!(
                             txid,
                             reason = reason.name(),
+                            detail,
                             text = %text,
                             "request {message} refused"
                         );
@@ -699,26 +872,6 @@ fn credential_key(params: &HandshakeParams) -> KeySource<'_> {
     }
 }
 
-/// Whether a request changes capture state on the C5.
-fn is_state_changing(kind: &RequestKind) -> bool {
-    matches!(
-        kind,
-        RequestKind::Configure(_) | RequestKind::Start | RequestKind::Stop | RequestKind::Restart
-    )
-}
-
-/// The request type echoed by the answer to `kind` (`PONG` carries `PING`).
-fn expected_response(kind: &RequestKind) -> ControlType {
-    match kind {
-        RequestKind::Ping => ControlType::Ping,
-        RequestKind::Status => ControlType::Status,
-        RequestKind::Configure(_) => ControlType::ConfigureCapture,
-        RequestKind::Start => ControlType::StartCapture,
-        RequestKind::Stop => ControlType::StopCapture,
-        RequestKind::Restart => ControlType::RestartCapture,
-    }
-}
-
 /// Receives every datagram of the control socket until shutdown.
 async fn read_loop(socket: Arc<UdpSocket>, shared: Arc<Shared>, mut shutdown: Shutdown) {
     let mut buf = vec![0u8; 2048];
@@ -741,5 +894,97 @@ async fn read_loop(socket: Arc<UdpSocket>, shared: Arc<Shared>, mut shutdown: Sh
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use protocol::encode_s2c;
+
+    use super::*;
+
+    const CONN_ID: u32 = 0x1234_5678;
+
+    fn server() -> SocketAddr {
+        ([192, 0, 2, 7], 47531).into()
+    }
+
+    /// A reader state with one installed connection and the receiving end of
+    /// its unsolicited channel.
+    fn shared_with_connection() -> (
+        Shared,
+        Arc<Connection>,
+        mpsc::UnboundedReceiver<Unsolicited>,
+    ) {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let shared = Shared {
+            conn: RwLock::new(None),
+            pending: Mutex::new(HashMap::new()),
+            handshake: Mutex::new(None),
+            unsolicited: tx,
+        };
+        let connection = Arc::new(Connection {
+            server: server(),
+            conn_id: CONN_ID,
+            key: ConnKey::from_bytes([7; 32]),
+            next_txid: AtomicU32::new(HANDSHAKE_TXID + 1),
+            encrypted: false,
+            last_unsolicited: AtomicU32::new(0),
+        });
+        shared.install(Some(Arc::clone(&connection)));
+
+        (shared, connection, rx)
+    }
+
+    /// An `EVENT` datagram signed with `key`.
+    fn event_datagram(conn_id: u32, txid: u32, key: &ConnKey) -> Vec<u8> {
+        let message = S2C::Event {
+            conn_id,
+            event: Event::CaptureState {
+                state: CaptureState::Running,
+                epoch: 3,
+            },
+        };
+
+        encode_s2c(&message, 1, txid, Auth::Conn(key)).unwrap()
+    }
+
+    #[test]
+    fn unsolicited_txid_must_strictly_increase() {
+        // Property: an unsolicited datagram is delivered only if its txid is
+        // greater than every accepted one, so replays and reordered copies drop.
+        let (shared, connection, mut rx) = shared_with_connection();
+
+        for (txid, delivered) in [(1, true), (2, true), (2, false), (1, false), (5, true)] {
+            let datagram = event_datagram(CONN_ID, txid, &connection.key);
+            shared.dispatch(&datagram, server());
+
+            assert_eq!(rx.try_recv().is_ok(), delivered, "txid {txid}");
+        }
+    }
+
+    #[test]
+    fn unsolicited_requires_endpoint_connection_and_tag() {
+        // Property: a wrong source, conn_id or key drops the datagram without
+        // advancing the txid counter, so the genuine txid 1 still passes.
+        let (shared, connection, mut rx) = shared_with_connection();
+        let wrong_key = ConnKey::from_bytes([8; 32]);
+
+        shared.dispatch(
+            &event_datagram(CONN_ID, 1, &connection.key),
+            ([192, 0, 2, 99], 47531).into(),
+        );
+        shared.dispatch(&event_datagram(CONN_ID + 1, 1, &connection.key), server());
+        shared.dispatch(&event_datagram(CONN_ID, 1, &wrong_key), server());
+        assert!(rx.try_recv().is_err());
+
+        shared.dispatch(&event_datagram(CONN_ID, 1, &connection.key), server());
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(Unsolicited::Event {
+                conn_id: CONN_ID,
+                ..
+            })
+        ));
     }
 }

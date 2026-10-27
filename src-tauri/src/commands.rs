@@ -195,12 +195,13 @@ pub async fn restart_capture(state: State<'_, AppState>) -> CommandResult<u16> {
     Ok(state.client()?.restart_capture().await?)
 }
 
-/// The device's status bytes as lower-case hex (the layout is not specified yet).
+/// The device's `STATUS` result bytes as lower-case hex. The client decodes
+/// them; the UI keeps showing hex until it gets a status view.
 #[tauri::command]
 pub async fn get_status(state: State<'_, AppState>) -> CommandResult<String> {
-    let bytes = state.client()?.status().await?;
+    let status = state.client()?.status().await?;
 
-    Ok(to_hex(&bytes))
+    Ok(to_hex(&status.encode()))
 }
 
 /// Where the app listens, for display and troubleshooting.

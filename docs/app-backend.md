@@ -63,6 +63,7 @@ Public re-exports (`lib.rs`) are: `Client`, `ClientConfig`, `Timing`, the two de
 | `control_bind` | `0.0.0.0:0` | Local control socket. Port 0 picks a free port. |
 | `data_bind` | `0.0.0.0:0` | Local data socket. The bound port is announced to the C5 as `data_port`. |
 | `pc_name` | `COMPUTERNAME`, else `HOSTNAME`, else `facial-pc` | Name sent in the handshake, truncated to 32 bytes. |
+| `encrypt_data` | `true` | Asks for encrypted data records in every handshake. A connection that comes up plaintext is then refused (section 6.6). |
 | `ping_interval_ms` | `1000` | Interval between `PING`s. |
 | `offline_after_missed_pings` | `3` | Missed `PONG`s in a row before the device counts as offline. |
 | `pipeline` | `PipelineConfig::default()` | Sequencer and loss-policy tunables. See [codec notes, section 6](codec-crate.md#6-stream-loss-monitor) and [protocol notes, section 7](protocol-crate.md#7-sequencer). |
@@ -206,7 +207,7 @@ The control and session state use `std::sync::Mutex` values that are never held 
 - **Atomic write.** `save` writes `devices.json.tmp` and renames it over the target. If either step fails, the temporary file is removed. Every mutator (`upsert`, `remove`, `set_auto_connect`) changes memory first. A failed save leaves the change in memory for the rest of the run, and the error is logged.
 - **Damaged file.** `open` returns `ClientError::Registry` and does not touch the file, so the stored sessions are not silently destroyed.
 - **Plaintext session key.** The `session_key` is stored in plaintext, as the registry's module doc states. Anyone who can read the file can resume the session. Section 14 lists this as open.
-- **Device key never stored.** `pair` validates the key length (16 to 64 bytes), uses it for the handshake, and drops it. Only the derived session key is written. `pairing.rs` checks that the file does not contain the key.
+- **Device key never stored.** `pair` validates the key length (16 to 63 bytes), uses it for the handshake, and drops it. Only the derived session key is written. `pairing.rs` checks that the file does not contain the key.
 
 ### 5.4 `auto_connect`, `needs_pairing` and `suppressed`
 
@@ -270,6 +271,83 @@ The control and session state use `std::sync::Mutex` values that are never held 
 3. The device goes into `suppressed` (no automatic reconnect). The active device is cleared. The state becomes `idle_state()`, which is `Discovered` or `Idle` depending on the discovery table.
 
 The protocol has no message that ends a session. The C5 learns of the departure only from silence. The comment in `session.rs` says the C5 stops by itself after 5 s of silence, which this review did not check against the spec. The owner's note says the spec does not define a disconnect message.
+
+### 6.6 Data encryption
+
+`ClientConfig::encrypt_data` (default `true`, section 3.1) sets the `ENCRYPT_DATA`
+flag in every handshake. Bit 0 of the accepted response's `data_flags` then says
+whether the connection is encrypted. `Connection::is_encrypted()` reports it, and
+`SessionView.encrypted` shows it to the UI.
+
+- **Refusal.** With `encrypt_data` on, a connection that comes up plaintext is
+  refused with `ClientError::EncryptionNotEnabled`, and the client does not use it.
+  Automatic reconnection stops until `connect()` is called, so a device whose
+  encryption was switched off is not used silently.
+- **Opting out.** With `encrypt_data` off the flag is not sent, and a plaintext
+  connection is accepted.
+- **Decryption.** On an encrypted connection the receiver thread decrypts each
+  datagram in place with the connection's data key. This happens after the source
+  gate (section 8.1) and before parsing. A datagram that does not decrypt is counted
+  as bad, like an invalid record. Records that arrive before the front is ready are
+  stored decrypted and replayed (section 7.5).
+- **Scope.** Encryption gives confidentiality only. The record CRC does not
+  authenticate the content, as the spec says in
+  [`DATA_RECORD.md`](../spec/v2/DATA_RECORD.md#encryption). Section 14, item 15,
+  applies.
+
+### 6.7 LOG and EVENT
+
+The C5 sends `LOG` and `EVENT` as unsolicited control datagrams and never expects
+an answer. The control socket accepts one only if its trailer verifies under the
+connection key, it comes from the connection's server, its `conn_id` is the current
+one, and its txid is greater than the last one accepted on that connection. Any
+other copy is dropped without a reply, so a replayed or reordered message does
+nothing.
+
+- **`LOG`.** Each line goes to `tracing` with the target `device`, and to the UI
+  log as `[C5] text` or `[AG32] text`. A line that follows dropped lines gets
+  `(N earlier lines dropped)`. The levels map as follows: error to `Error`,
+  warning to `Warn`, and info and debug to `Info`, because the UI has no debug
+  level.
+- **`EVENT`.** Every event is traced first. Only events of the current connection
+  act, and a late event from an older connection is ignored.
+  - `CaptureState` updates the capture view as a `PONG` would. The ping loop then
+    reconciles the epoch (section 6.4).
+  - `AG32_REBOOTED` and `ENCRYPTION_POLICY` go to the UI log as warnings.
+  - `UPDATE_PROGRESS` replaces the cached update status
+    (`update_status_cached`).
+
+A lost `LOG` or `EVENT` is not retransmitted. The spec recovers the device state
+through `STATUS` and `DEVICE_INFO` instead.
+
+### 6.8 Typed requests
+
+The `Client` methods below wrap the requests of control v2. Each one needs a
+connection, and the state-changing ones take the state lock, as capture changes
+do. `ClientError::Nack` carries the `NACK` `detail` byte, and its message names
+the offending configure entry (`entry N`).
+
+| Method | Request | Result |
+| --- | --- | --- |
+| `status()` | `STATUS` | `StatusResult`, decoded from the 62-byte result |
+| `configure_capture(Configure)` | `CONFIGURE_CAPTURE` | `Configure`, with the values now in effect |
+| `configure_device(Configure)` | `CONFIGURE_DEVICE` | `Configure`, with the values now in effect |
+| `device_info()` | `DEVICE_INFO` | `DeviceInfo` |
+| `device_action(DeviceAction)` | `DEVICE_ACTION` | The result bytes of the action |
+| `reboot()` | `DEVICE_ACTION` `REBOOT` | Unit. The connection is marked lost at once. |
+| `reboot_ag32()` | `DEVICE_ACTION` `REBOOT_AG32` | Unit. The connection stays up, with capture stopped. |
+| `enter_setup()` | `DEVICE_ACTION` `ENTER_SETUP` | Unit |
+| `factory_reset()` | `DEVICE_ACTION` `FACTORY_RESET` | Unit. The device forgets this PC's session, so pairing is needed again. |
+| `list_sessions()` | `DEVICE_ACTION` `LIST_SESSIONS` | `SessionList` |
+| `revoke_session(SessionId)` | `DEVICE_ACTION` `REVOKE_SESSION` | Unit. An all-zero id revokes every other session. |
+| `update_status()` | `UPDATE_STATUS` | `UpdateStatus`, and it is remembered |
+| `update_status_cached()` | none | The last `UpdateStatus` seen, from a reply or an `EVENT` |
+| `upload_firmware(image, version)` | `UPDATE_BEGIN`, then the TCP upload | Unit. The image is sent after an accepted `UPDATE_BEGIN`. |
+
+The crate-level function `firmware_identity(image)` in
+[`firmware.rs`](../crates/client/src/firmware.rs) computes the C5 identity of an
+image file. The identity is the one `DEVICE_INFO` reports and the `target` of an
+update, so the caller can check that the new image is the one running.
 
 ## 7. Session supervisor and state machine
 
@@ -450,6 +528,7 @@ interface SessionView {
   state: SessionState;
   deviceId: string | null;
   deviceName: string | null;
+  encrypted: boolean;   // the current connection carries encrypted records
 }
 
 interface StreamStatsView {
@@ -508,7 +587,7 @@ Every command is registered in `lib.rs` through `tauri::generate_handler!`. The 
 | `get_session` | none | `SessionView` | As above. |
 | `get_stats` | none | `StatsView` | As above. |
 | `probe` | none | `void` | Broadcasts a `PROBE`. |
-| `pair` | `deviceId: string, key: string` | `void` | Bad id: `invalid device id "...": expected 16 hexadecimal digits`. Key length outside 16 to 64 bytes: `invalid device key: <n> bytes, expected 16 to 64`. Wrong key: `handshake rejected: BAD_PROOF (...)`. Undiscovered device: `device not found on the network`. |
+| `pair` | `deviceId: string, key: string` | `void` | Bad id: `invalid device id "...": expected 16 hexadecimal digits`. Key length outside 16 to 63 bytes: `invalid device key: <n> bytes, expected 16 to 63`. Wrong key: `handshake rejected: BAD_PROOF (...)`. Undiscovered device: `device not found on the network`. |
 | `connect` | `deviceId: string` | `void` | Not paired: `device is not paired`. Already connected to it: succeeds. |
 | `disconnect` | none | `void` | Succeeds even when nothing is connected. |
 | `forget` | `deviceId: string` | `void` | Unknown device: `unknown device`. Disconnects first if it is the active device. |
@@ -516,7 +595,7 @@ Every command is registered in `lib.rs` through `tauri::generate_handler!`. The 
 | `start_capture` | none | `number` (epoch) | Not connected: `not connected`. Timeout: `no response from the device`. |
 | `stop_capture` | none | `void` | As above. |
 | `restart_capture` | none | `number` (epoch) | As above. |
-| `get_status` | none | `string` (lower-case hex) | `ACK` bytes, opaque (section 14). |
+| `get_status` | none | `string` (lower-case hex) | The 62-byte `STATUS` result, encoded from the typed `StatusResult`. The UI does not decode it yet (section 14). |
 | `get_network_info` | none | `{ discoveryAddr: string; controlAddr: string; dataPort: number }` | Addresses as bound, for example `0.0.0.0:47530`. |
 | `subscribe_frames` | `channel: Channel<ArrayBuffer>` | `void` | Replaces the earlier subscriber. Frame layout in 10.4. |
 | `unsubscribe_frames` | none | `void` | Drops the current channel; frames are discarded until the next `subscribe_frames`. Succeeds when nobody is subscribed. |
@@ -713,12 +792,16 @@ Counted from the sources (`#[test]` and `#[tokio::test]`).
 | `crates/client/src/events.rs` (unit) | 2 | Serde shape of `ClientEvent` and `SessionState` (adjacent and internal tags, camelCase). `ClientError` serializes to its text. |
 | `crates/client/src/util.rs` (unit) | 1 | The log throttle lets one line per interval and kind through and counts the rest. |
 | `crates/client/src/registry.rs` (unit) | 4 | Save and load round trip, no temp file left, damaged file untouched, forget persists, device id hex. |
+| `crates/client/src/control.rs` (unit) | 2 | Unsolicited `LOG`/`EVENT` txids must grow; a datagram from a foreign endpoint, another `conn_id` or with a bad trailer is dropped without advancing the counter. |
+| `crates/client/src/receiver.rs` (unit) | 6 | Encrypted records decrypt and reach the front; plaintext on an encrypted connection, a wrong key, and an encrypted record on a plaintext connection are rejected and counted; a foreign source is dropped before decryption; early records are kept decrypted and replayed. |
+| `crates/client/src/firmware.rs` (unit) | 3 | `firmware_identity` joins the version and the ELF hash prefix, accepts a version that fills all 32 bytes, and refuses short or non-UTF-8 images. |
+| `crates/client/src/error.rs` (unit) | 1 | A `NACK` with a configure entry index says `entry N`. |
 | `crates/client/tests/pairing.rs` | 8 | Discovery lists the simulator. Probe finds a quiet one. Silent devices expire. Pairing stores a derived session, never the key. Wrong key gives `BAD_PROOF` and stores nothing. Short key refused locally. A restarted client resumes with the stored session, and disconnect stops auto-reconnect. Forget removes the entry. |
 | `crates/client/tests/liveness.rs` | 6 | A silent device goes offline and reconnects by itself. A second client takes over, and the first does not steal it back. A second instance sharing the discovery port and state directory is not taken over by auto-connect but can take over with a manual connect. Resting clients send no probe the C5 would drop, and none while the device broadcasts. Simultaneous state changes never meet `BUSY`. Junk datagrams on the control socket are ignored. |
 | `crates/client/tests/capture.rs` | 7 | Statistics are kept after a disconnect and reset by the next connection. Frames of all streams equal the reference reconstruction, and stop with capture. Sustained loss causes a restart, and frames resume. Isolated loss does not restart. Foreign datagrams are counted and ignored. A running device without a known epoch gets a restart. A stopped device ends the followed epoch. |
 | `crates/client/tests/e2e.rs` | 6 | M7 gaps, through a recording relay between client and simulator: replayed genuine replies change nothing, a replayed handshake accept does not hijack a new handshake, wrong-tag replies are ignored, mixed isolated faults cost no restart, a restarted simulator is reconnected with the stored session (capture needs an explicit start), repeated sustained loss restarts at a bounded rate. See [e2e.md](e2e.md). |
 | `crates/client/tests/soak.rs` | 1 (ignored) | Long run with low isolated faults; run on demand (`SOAK_SECS`). |
-| **client total** | **34** (+1 ignored) | |
+| **client total** | **46** (+1 ignored) | |
 | `src-tauri/tests/commands.rs` | 5 | Device id validation. Errors serialize as bare strings. Status bytes are hex. Commands answer through a mock app. A failed startup is reported. |
 | `src-tauri/tests/frames.rs` | 3 | Packed frame layout and offsets. Header size keeps pixels word-aligned. Frames stop after `unsubscribe` and resume after a new `subscribe`. |
 | `src-tauri/tests/sim.rs` | 2 | Only with `--features embedded-sim` (`#![cfg(feature = "embedded-sim")]`). Loopback target for an unspecified address. Missing fault fields default to zero. |
@@ -747,8 +830,8 @@ Each item is checked against the source. Items marked **(spec)** come from the p
 2. **Plaintext session key on disk.** `devices.json` stores `session_key` in plaintext (section 5.3). The simulator's own session store is a separate file, not reviewed here. Moving the key into the OS keychain is a possible later step.
 3. **The device key crosses IPC as a string and is not wiped.** `pair` takes the key as a `String`. The client keeps it in a `Credential::Key` while handshakes retry, and then drops it. Nothing zeroes it.
 4. **Disconnect does not notify the C5 (spec).** Only a best-effort `STOP` is sent, and only when connected (6.5). The protocol has no message that ends a session.
-5. **`STATUS` payload opaque.** `get_status` returns the `ACK` bytes as hex. No layout is decoded. The simulator's five-byte layout is described in [sim-crate section 6.8](sim-crate.md#68-decisions-where-the-spec-is-silent).
-6. **`CONFIGURE` unspecified (spec).** `RequestKind::Configure` exists, and it takes the state lock and maps to `CONFIGURE_CAPTURE`. No public `Client` method and no command sends it. The spec says the C5 answers `NACK UNSUPPORTED` until the body is specified.
+5. **`STATUS` not decoded in the UI.** `get_status` returns the 62-byte result of the spec as hex, re-encoded from the typed `StatusResult` (section 6.8). The layout is the spec's, and the simulator's values for it are described in [sim-crate section 6.8](sim-crate.md#68-decisions-where-the-spec-is-silent). The UI has no view of it yet.
+6. **Typed requests not exposed.** The `Client` has methods for the configure requests, the device actions, the firmware update and the `LOG` and `EVENT` handling (sections 6.6 to 6.8). No command or screen uses them yet, so a user cannot change a setting, reboot the C5 or update its firmware from the application.
 7. **`BUSY` for recovering is never reported.** `require_connection(true)` is used by every public capture call and by `status`. So the `Busy("capture is restarting")` error is unreachable from the UI. A user's start, stop or restart during recovery waits for the state lock and succeeds. That success ends the recovery, which may be the intended behaviour, but it is not documented.
 8. **Restart reasons are `Debug` text.** `recovering.reason` and `lastRestartReason` carry the `Debug` form of `RestartReason`. It is not a stable format.
 9. **Port-in-use startup failure on Windows is unverified.** `lib.rs` documents "the discovery port is taken by another instance" as a startup failure. The discovery socket sets `SO_REUSEADDR`. On Windows that option can let a second socket bind the same UDP port, so a second instance might start instead of failing. This was not tested.

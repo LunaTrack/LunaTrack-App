@@ -4,7 +4,7 @@ use std::net::SocketAddr;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use protocol::CaptureState;
+use protocol::{CaptureState, DataKey};
 
 use crate::config::{FaultConfig, LogSink};
 
@@ -26,6 +26,10 @@ pub struct SimStats {
 
     /// Records delayed behind their successor by `reorder_rate`.
     pub records_reordered: u64,
+
+    /// Records encrypted before sending (duplicates and corrupted copies are
+    /// counted once, when they are encrypted).
+    pub records_encrypted: u64,
 
     /// Records sent with a corrupted CRC.
     pub records_crc_corrupted: u64,
@@ -87,6 +91,7 @@ impl Default for SimStats {
             records_dropped: 0,
             records_duplicated: 0,
             records_reordered: 0,
+            records_encrypted: 0,
             records_crc_corrupted: 0,
             records_bit_flipped: 0,
             data_send_errors: 0,
@@ -108,13 +113,17 @@ impl Default for SimStats {
 }
 
 /// What the data thread should be doing.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct DataCtl {
     /// Bumped on every change, so the data thread restarts its encoders.
     pub generation: u64,
 
     /// Epoch and destination while capture runs; `None` while stopped.
     pub run: Option<(u16, SocketAddr)>,
+
+    /// Key of the encrypted records of the current run; `None` sends
+    /// plaintext.
+    pub key: Option<DataKey>,
 }
 
 /// Everything the threads share.
@@ -154,11 +163,13 @@ impl Shared {
         *lock(&self.faults)
     }
 
-    /// Points the data thread at a new run (or stops it with `None`).
-    pub fn set_run(&self, run: Option<(u16, SocketAddr)>) {
+    /// Points the data thread at a new run (or stops it with `None`). `key`
+    /// is the connection's data key when its records are encrypted.
+    pub fn set_run(&self, run: Option<(u16, SocketAddr)>, key: Option<DataKey>) {
         let mut ctl = lock(&self.data);
         ctl.generation += 1;
         ctl.run = run;
+        ctl.key = key;
     }
 
     /// Emits one event line if a sink is configured.

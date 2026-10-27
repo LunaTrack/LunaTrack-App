@@ -12,9 +12,10 @@
 //! ```
 //!
 //! Operations that change the connection (`pair`, `connect`, `disconnect`,
-//! `forget`, automatic reconnects) are serialized by one lock. Capture
-//! operations are serialized by the control client's state lock, so concurrent
-//! callers never meet `BUSY`. Background tasks live in [`crate::supervisor`].
+//! `forget`, automatic reconnects) are serialized by one lock. State-changing
+//! requests (capture, configure, device actions, update) are serialized by the
+//! control client's state lock, so concurrent callers never meet `BUSY`.
+//! Background tasks live in [`crate::supervisor`].
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::SocketAddr;
@@ -23,13 +24,19 @@ use std::sync::mpsc::Receiver as FrameReceiver;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use protocol::{CaptureState, DeviceId, ReasonCode, RequestKind, validate_device_key};
+use protocol::{
+    CONFIRM_VALUE, CaptureState, Configure, ControlError, DeviceAction, DeviceId, DeviceInfo,
+    Event, LogLevel as DeviceLevel, LogLine as DeviceLogLine, MAX_IDENTITY_BYTES, ReasonCode,
+    RequestKind, SessionId, SessionList, StatusResult, UpdateBegin, UpdateStatus, UpdateTicket,
+    validate_device_key,
+};
+use sha2::{Digest, Sha256};
 use tokio::sync::{MutexGuard, broadcast};
 use tokio::task::JoinHandle;
 
 use crate::config::ClientConfig;
 use crate::control::{
-    Connection, ControlClient, Credential, Established, HandshakeParams, RequestResult,
+    Connection, ControlClient, Credential, Established, HandshakeParams, RequestResult, Unsolicited,
 };
 use crate::discovery::{DiscoveredDevice, Discovery};
 use crate::error::ClientError;
@@ -37,10 +44,11 @@ use crate::events::{
     CaptureView, ClientEvent, DeviceView, FrameUpdate, LogLevel, LogLine, SessionState,
     SessionView, StatsView, StreamStatsView,
 };
+use crate::firmware;
 use crate::receiver::{DataReceiver, ReceiverSnapshot};
 use crate::registry::{KnownDevice, Registry, format_device_id};
 use crate::supervisor;
-use crate::util::{Shutdown, ShutdownTrigger, lock, unix_ms};
+use crate::util::{Shutdown, ShutdownTrigger, lock, truncate_utf8, unix_ms};
 
 /// Handshake attempts when the C5 answers `STALE_NONCE`.
 const HANDSHAKE_TRIES: usize = 3;
@@ -93,6 +101,11 @@ pub(crate) struct SessionData {
 
     /// The takeover of the offline device was already logged.
     pub takeover_noted: bool,
+
+    /// The newest `UPDATE_STATUS` the device reported, by answer or `EVENT`.
+    /// It outlives connections, because an update ends with a restart and the
+    /// outcome arrives on the next one.
+    pub latest_update: Option<UpdateStatus>,
 }
 
 /// How a `PONG` compares with the epoch the client follows.
@@ -162,6 +175,7 @@ impl Client {
         let registry = Registry::open(&config.state_dir)?;
         let (shutdown, listener) = ShutdownTrigger::new();
         let (notice_tx, notice_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (unsolicited_tx, unsolicited_rx) = tokio::sync::mpsc::unbounded_channel();
 
         let (receiver, frames) = DataReceiver::spawn(&config, notice_tx)?;
         let (discovery, discovery_task) = Discovery::start(
@@ -173,6 +187,7 @@ impl Client {
         let (control, control_task) = ControlClient::start(
             config.control_bind,
             &config.timing.retransmit_ms,
+            unsolicited_tx,
             listener.clone(),
         )
         .await?;
@@ -195,6 +210,7 @@ impl Client {
                 restarts: 0,
                 last_restart_reason: None,
                 takeover_noted: false,
+                latest_update: None,
             }),
             events: broadcast::channel(EVENT_CAPACITY).0,
             published: Mutex::new(Published::default()),
@@ -207,7 +223,7 @@ impl Client {
             frames: Mutex::new(Some(frames)),
         });
 
-        supervisor::spawn_all(&inner, notice_rx);
+        supervisor::spawn_all(&inner, notice_rx, unsolicited_rx);
         tracing::info!(
             discovery = %inner.discovery.local_addr(),
             control = %inner.control.local_addr(),
@@ -280,11 +296,11 @@ impl Client {
 
     /// Pairs with an unpaired device using its key and connects.
     ///
-    /// The key must be 16 to 64 bytes. It is used for the handshake and then
+    /// The key must be 16 to 63 bytes. It is used for the handshake and then
     /// dropped; only the derived session is stored.
     pub async fn pair(&self, device_id: DeviceId, key: String) -> Result<(), ClientError> {
         validate_device_key(key.as_bytes())
-            .map_err(|e| ClientError::InvalidKey(format!("{} bytes, expected 16 to 64", e.0)))?;
+            .map_err(|e| ClientError::InvalidKey(format!("{} bytes, expected 16 to 63", e.0)))?;
 
         let op = self.inner.op_lock.lock().await;
 
@@ -383,15 +399,176 @@ impl Client {
         self.inner.change_capture(RequestKind::Restart).await
     }
 
-    /// Asks the device for its status. The bytes are opaque until the layout
-    /// is specified.
-    pub async fn status(&self) -> Result<Vec<u8>, ClientError> {
-        let (conn, _) = self.inner.require_connection(true)?;
+    /// Asks the device for its status: capture state, counters of the C5 and
+    /// the AG32, camera flags and Wi-Fi figures.
+    pub async fn status(&self) -> Result<StatusResult, ClientError> {
+        let acked = self.inner.request_ack(RequestKind::Status).await?;
 
-        match self.inner.control.request(&conn, RequestKind::Status).await {
-            RequestResult::Ack(bytes) => Ok(bytes),
-            other => Err(request_error(other)),
-        }
+        decoded("STATUS", StatusResult::decode(&acked.bytes))
+    }
+
+    /// Runs a `CONFIGURE_CAPTURE` request (camera and LED parameters) and
+    /// returns the values now in effect, in request order.
+    ///
+    /// A refusal names the offending entry in [`ClientError::Nack`].
+    pub async fn configure_capture(&self, request: Configure) -> Result<Configure, ClientError> {
+        let acked = self
+            .inner
+            .request_ack(RequestKind::ConfigureCapture(request))
+            .await?;
+
+        decoded("CONFIGURE_CAPTURE", Configure::decode(&acked.bytes))
+    }
+
+    /// Runs a `CONFIGURE_DEVICE` request (encryption policy, logging, Wi-Fi,
+    /// name, ...) and returns the values now in effect.
+    pub async fn configure_device(&self, request: Configure) -> Result<Configure, ClientError> {
+        let acked = self
+            .inner
+            .request_ack(RequestKind::ConfigureDevice(request))
+            .await?;
+
+        decoded("CONFIGURE_DEVICE", Configure::decode(&acked.bytes))
+    }
+
+    /// Reads the device identity: firmware versions, uptime, faults and the
+    /// image flags.
+    pub async fn device_info(&self) -> Result<DeviceInfo, ClientError> {
+        let acked = self.inner.request_ack(RequestKind::DeviceInfo).await?;
+
+        decoded("DEVICE_INFO", DeviceInfo::decode(&acked.bytes))
+    }
+
+    /// Sends a `DEVICE_ACTION` and returns the `ACK` result bytes (only
+    /// `LIST_SESSIONS` has any).
+    ///
+    /// After an action that restarts the C5 the connection is marked lost at
+    /// once (see [`reboot`](Self::reboot)); a `REBOOT_AG32` leaves it up but
+    /// stopped.
+    pub async fn device_action(&self, action: DeviceAction) -> Result<Vec<u8>, ClientError> {
+        let acked = self
+            .inner
+            .request_ack(RequestKind::DeviceAction(action.clone()))
+            .await?;
+        self.inner.apply_action(&action, acked.generation);
+
+        Ok(acked.bytes)
+    }
+
+    /// Restarts the C5. The device answers first and restarts 200 ms later, so
+    /// the connection ends unannounced: the session goes `Offline` right away
+    /// and the automatic connection reconnects when the device is back.
+    pub async fn reboot(&self) -> Result<(), ClientError> {
+        self.device_action(DeviceAction::Reboot).await.map(|_| ())
+    }
+
+    /// Resets the AG32 and re-sends the saved capture profile. Capture ends
+    /// stopped; start it again.
+    pub async fn reboot_ag32(&self) -> Result<(), ClientError> {
+        self.device_action(DeviceAction::RebootAg32)
+            .await
+            .map(|_| ())
+    }
+
+    /// Restarts the C5 into setup mode (its access point and setup page). Like
+    /// [`reboot`](Self::reboot), it ends the connection; the device does not
+    /// rejoin Wi-Fi until setup mode is left.
+    pub async fn enter_setup(&self) -> Result<(), ClientError> {
+        self.device_action(DeviceAction::EnterSetup)
+            .await
+            .map(|_| ())
+    }
+
+    /// Erases Wi-Fi credentials, sessions and settings on the device (its key
+    /// stays) and restarts it into setup mode. The device forgets this PC's
+    /// session, so pairing is needed again.
+    pub async fn factory_reset(&self) -> Result<(), ClientError> {
+        self.device_action(DeviceAction::FactoryReset {
+            confirm: CONFIRM_VALUE,
+        })
+        .await
+        .map(|_| ())
+    }
+
+    /// Lists the sessions stored on the device.
+    pub async fn list_sessions(&self) -> Result<SessionList, ClientError> {
+        let bytes = self.device_action(DeviceAction::ListSessions).await?;
+
+        decoded("LIST_SESSIONS", SessionList::decode(&bytes))
+    }
+
+    /// Removes a stored session; an all-zero id removes every session except
+    /// this connection's. The device refuses to revoke the current one.
+    pub async fn revoke_session(&self, session_id: SessionId) -> Result<(), ClientError> {
+        self.device_action(DeviceAction::RevokeSession(session_id))
+            .await
+            .map(|_| ())
+    }
+
+    /// Reads the update state of the device and remembers it (see
+    /// [`update_status_cached`](Self::update_status_cached)).
+    pub async fn update_status(&self) -> Result<UpdateStatus, ClientError> {
+        let acked = self.inner.request_ack(RequestKind::UpdateStatus).await?;
+        let status = decoded("UPDATE_STATUS", UpdateStatus::decode(&acked.bytes))?;
+
+        lock(&self.inner.session).latest_update = Some(status.clone());
+
+        Ok(status)
+    }
+
+    /// The newest update state the device reported, by an `UPDATE_STATUS`
+    /// answer or an `UPDATE_PROGRESS` event; it survives the restart into the
+    /// new image. `None` before the first report.
+    pub fn update_status_cached(&self) -> Option<UpdateStatus> {
+        lock(&self.inner.session).latest_update.clone()
+    }
+
+    /// Sends a firmware image to the device: `UPDATE_BEGIN` with the image's
+    /// SHA-256, then the image over the TCP socket the device opens, and waits
+    /// for the device to close it.
+    ///
+    /// `version` is shown by the device (cut to 32 bytes). Capture must be
+    /// stopped. This neither verifies nor installs anything: poll
+    /// [`update_status`](Self::update_status) until `Ready` or `Failed`, then
+    /// call [`reboot`](Self::reboot), wait for the reconnect and poll until
+    /// `Confirmed` or `RolledBack` with `target` equal to
+    /// [`firmware_identity`](crate::firmware_identity) of the image.
+    pub async fn upload_firmware(&self, image: &[u8], version: &str) -> Result<(), ClientError> {
+        // A zero length would cancel a pending update instead of starting one.
+        let image_bytes = u32::try_from(image.len())
+            .ok()
+            .filter(|&bytes| bytes > 0)
+            .ok_or_else(|| ClientError::Protocol("firmware image size is not usable".to_owned()))?;
+        let begin = UpdateBegin {
+            image_bytes,
+            sha256: Sha256::digest(image).into(),
+            version: truncate_utf8(version, MAX_IDENTITY_BYTES).to_owned(),
+        };
+
+        let acked = self
+            .inner
+            .request_ack(RequestKind::UpdateBegin(begin))
+            .await?;
+        let ticket = decoded("UPDATE_BEGIN", UpdateTicket::decode(&acked.bytes))?;
+
+        // The update socket is on the same host as the control endpoint.
+        let addr = SocketAddr::new(acked.conn.server().ip(), ticket.port);
+        tracing::info!(%addr, image_bytes, version, "firmware upload started");
+        self.inner.emit(
+            LogLevel::Info,
+            format!("uploading firmware {version} ({image_bytes} bytes)"),
+        );
+
+        firmware::send_image(addr, &ticket, image).await?;
+
+        tracing::info!(
+            image_bytes,
+            "firmware upload finished; device closed the socket"
+        );
+        self.inner
+            .emit(LogLevel::Info, "firmware upload finished".to_owned());
+
+        Ok(())
     }
 
     /// Stops all tasks and threads and closes the sockets.
@@ -412,10 +589,42 @@ impl Drop for Client {
     }
 }
 
+/// The name of a `DATA_ENCRYPTION` policy value.
+fn policy_name(policy: u8) -> String {
+    match policy {
+        0 => "off".to_owned(),
+        1 => "allowed".to_owned(),
+        2 => "required".to_owned(),
+        other => format!("unknown ({other})"),
+    }
+}
+
+/// Turns a failed decode of an `ACK` result into a protocol error.
+fn decoded<T>(what: &str, result: Result<T, ControlError>) -> Result<T, ClientError> {
+    result.map_err(|e| ClientError::Protocol(format!("bad {what} result: {e}")))
+}
+
+/// A successful `ACK`: its result bytes and the connection it came over.
+struct Acked {
+    bytes: Vec<u8>,
+    conn: Arc<Connection>,
+
+    /// Generation of the connection when the request was made.
+    generation: u64,
+}
+
 /// Maps a request outcome that is not the expected answer to an error.
 fn request_error(result: RequestResult) -> ClientError {
     match result {
-        RequestResult::Nack(reason, text) => ClientError::Nack { reason, text },
+        RequestResult::Nack {
+            reason,
+            detail,
+            text,
+        } => ClientError::Nack {
+            reason,
+            detail,
+            text,
+        },
         RequestResult::Timeout => ClientError::Timeout,
         RequestResult::Disconnected => ClientError::Disconnected,
         other => ClientError::Protocol(format!("unexpected answer {other:?}")),
@@ -562,6 +771,11 @@ impl Inner {
                 .as_ref()
                 .map(|a| format_device_id(&a.device_id)),
             device_name: session.active.as_ref().map(|a| a.name.clone()),
+            encrypted: session
+                .active
+                .as_ref()
+                .and_then(|a| a.conn.as_ref())
+                .is_some_and(|conn| conn.is_encrypted()),
         }
     }
 
@@ -707,13 +921,15 @@ impl Inner {
         }
 
         self.receiver.stop();
-        self.receiver.set_peer(None);
+        self.receiver.clear_peer();
         self.control.close();
     }
 
     /// Declares the connection of `generation` lost: `Offline`, receiver
-    /// stopped. Called by the ping task, which then ends by itself.
-    pub(crate) fn go_offline(&self, generation: u64) {
+    /// stopped. `why` is the log line. Called by the ping task when the device
+    /// stops answering, and after a `DEVICE_ACTION` that restarts the device;
+    /// the ping task then ends by itself.
+    pub(crate) fn go_offline(&self, generation: u64, why: &'static str) {
         let lost = {
             let mut session = lock(&self.session);
             let live = matches!(
@@ -738,13 +954,10 @@ impl Inner {
             // now must be learned from a new one.
             self.discovery.forget(&device_id);
             self.receiver.stop();
-            self.receiver.set_peer(None);
+            self.receiver.clear_peer();
             self.control.close();
-            tracing::warn!(device = %device_id.short(), generation, "device stopped answering; offline");
-            self.emit(
-                LogLevel::Warn,
-                "device stopped answering; offline".to_owned(),
-            );
+            tracing::warn!(device = %device_id.short(), generation, "{why}");
+            self.emit(LogLevel::Warn, why.to_owned());
             self.publish_all();
         }
     }
@@ -759,7 +972,18 @@ impl Inner {
         capture: CaptureState,
         rtt: Duration,
     ) -> PongCheck {
-        // While a capture change is in flight the PONG may predate it.
+        self.apply_capture_state(generation, capture, Some(rtt))
+    }
+
+    /// Shows the capture state the device reported, in a `PONG` (with its
+    /// round-trip time) or an `EVENT`, and compares it with the followed epoch.
+    fn apply_capture_state(
+        &self,
+        generation: u64,
+        capture: CaptureState,
+        rtt: Option<Duration>,
+    ) -> PongCheck {
+        // While a capture change is in flight the report may predate it.
         let changing = self.control.state_change_in_flight();
 
         let (changed, check) = {
@@ -767,7 +991,9 @@ impl Inner {
             if session.generation != generation {
                 return PongCheck::Consistent;
             }
-            session.rtt_ms = Some(rtt.as_secs_f32() * 1000.0);
+            if let Some(rtt) = rtt {
+                session.rtt_ms = Some(rtt.as_secs_f32() * 1000.0);
+            }
 
             match &mut session.state {
                 SessionState::Connected {
@@ -958,6 +1184,7 @@ impl Inner {
                 credential: credential.clone(),
                 data_port: self.receiver.local_port(),
                 pc_name: self.config.pc_name.clone(),
+                encrypt_data: self.config.encrypt_data,
             };
             let outcome = self.control.handshake(params).await;
 
@@ -1056,7 +1283,11 @@ impl Inner {
             (session.generation, back_online)
         };
 
-        self.receiver.set_peer(Some(server.ip().to_canonical()));
+        // The data key (if any) belongs to this connection alone.
+        self.receiver.set_peer(
+            Some(server.ip().to_canonical()),
+            established.connection.data_key(),
+        );
 
         let task = tokio::spawn(supervisor::ping_loop(
             Arc::clone(self),
@@ -1112,6 +1343,13 @@ impl Inner {
                 )
             {
                 session.needs_pairing.insert(device_id);
+            }
+
+            // Retrying cannot change the device's answer: the encryption policy
+            // or encrypt_data has to change first. Reconnecting is left to the
+            // user, whose explicit connect lifts this.
+            if matches!(error, ClientError::EncryptionNotEnabled) {
+                session.suppressed.insert(device_id);
             }
 
             if !quiet {
@@ -1171,6 +1409,160 @@ impl Inner {
         }
         self.emit(LogLevel::Info, "disconnected".to_owned());
         self.publish_all();
+    }
+
+    // ----- device requests ---------------------------------------------------
+
+    /// Sends a request that answers with `ACK` and returns the result bytes.
+    ///
+    /// A state-changing kind takes the control client's state lock, like
+    /// `START` and `STOP`, so only one is outstanding and the C5 never answers
+    /// `BUSY`; the request is dropped if the connection changed while waiting.
+    async fn request_ack(&self, kind: RequestKind) -> Result<Acked, ClientError> {
+        let (conn, generation) = self.require_connection(true)?;
+
+        let result = if kind.is_state_changing() {
+            let guard = self.control.lock_state().await;
+            if lock(&self.session).generation != generation {
+                return Err(ClientError::Disconnected);
+            }
+
+            self.control.request_locked(&guard, &conn, kind).await
+        } else {
+            self.control.request(&conn, kind).await
+        };
+
+        match result {
+            RequestResult::Ack(bytes) => Ok(Acked {
+                bytes,
+                conn,
+                generation,
+            }),
+            other => Err(request_error(other)),
+        }
+    }
+
+    /// Applies what an acknowledged `DEVICE_ACTION` does to the session.
+    fn apply_action(&self, action: &DeviceAction, generation: u64) {
+        match action {
+            // The C5 restarts right after its answer and the connection ends
+            // unannounced. Going offline now makes the automatic connection
+            // reconnect when the device announces itself again, instead of
+            // waiting for three missed pings.
+            DeviceAction::Reboot => self.go_offline(generation, "device is restarting; offline"),
+            DeviceAction::EnterSetup => {
+                self.go_offline(generation, "device is restarting into setup mode; offline");
+            }
+            DeviceAction::FactoryReset { .. } => {
+                self.go_offline(generation, "device was reset to factory settings; offline");
+            }
+
+            // The AG32 reset stops capture; the connection stays.
+            DeviceAction::RebootAg32 => {
+                self.receiver.stop();
+                self.set_connected(generation, CaptureView::Stopped, None);
+            }
+
+            DeviceAction::ListSessions
+            | DeviceAction::RevokeSession(_)
+            | DeviceAction::Other { .. } => {}
+        }
+    }
+
+    // ----- unsolicited messages ------------------------------------------------
+
+    /// Handles a verified `LOG` or `EVENT` of the current connection.
+    pub(crate) fn on_unsolicited(&self, message: Unsolicited) {
+        match message {
+            Unsolicited::Log(line) => self.on_device_log(&line),
+            Unsolicited::Event { conn_id, event } => self.on_event(conn_id, &event),
+        }
+    }
+
+    /// Forwards a device log line to `tracing` (target `device`) and to the UI log.
+    fn on_device_log(&self, line: &DeviceLogLine) {
+        let (source, text) = (line.source.name(), line.text.as_str());
+        let (uptime_ms, dropped) = (line.uptime_ms, line.dropped);
+
+        // The macros need a literal level, so the mapping is spelled out.
+        let level = match line.level {
+            DeviceLevel::Error => {
+                tracing::error!(target: "device", source, uptime_ms, dropped, "{text}");
+                LogLevel::Error
+            }
+            DeviceLevel::Warning => {
+                tracing::warn!(target: "device", source, uptime_ms, dropped, "{text}");
+                LogLevel::Warn
+            }
+            DeviceLevel::Info => {
+                tracing::info!(target: "device", source, uptime_ms, dropped, "{text}");
+                LogLevel::Info
+            }
+            // The UI has no debug level; the lines were requested from the
+            // device on purpose, so they are shown as information.
+            DeviceLevel::Debug => {
+                tracing::debug!(target: "device", source, uptime_ms, dropped, "{text}");
+                LogLevel::Info
+            }
+        };
+
+        let lost = if dropped > 0 {
+            format!(" ({dropped} earlier lines dropped)")
+        } else {
+            String::new()
+        };
+        self.emit(level, format!("[{source}] {text}{lost}"));
+    }
+
+    /// Applies an `EVENT` of the connection `conn_id`.
+    fn on_event(&self, conn_id: u32, event: &Event) {
+        tracing::info!(target: "device", event = event.name(), ?event, "device event");
+
+        // The generation of the connection the event belongs to; an event that
+        // raced a reconnect is stale.
+        let generation = {
+            let session = lock(&self.session);
+            let current = session
+                .active
+                .as_ref()
+                .and_then(|a| a.conn.as_ref())
+                .is_some_and(|conn| conn.conn_id() == conn_id);
+
+            current.then_some(session.generation)
+        };
+        let Some(generation) = generation else { return };
+
+        match event {
+            // Capture changed without a request of ours: show it like a PONG
+            // would. The ping loop reconciles the epoch if the state persists.
+            Event::CaptureState { state, .. } => {
+                self.apply_capture_state(generation, *state, None);
+            }
+
+            Event::Ag32Rebooted {
+                boot_id,
+                reset_cause,
+            } => self.log(
+                LogLevel::Warn,
+                format!("AG32 rebooted (boot id {boot_id:#010x}, reset cause {reset_cause})"),
+            ),
+
+            Event::UpdateProgress(status) => {
+                lock(&self.session).latest_update = Some(status.clone());
+            }
+
+            Event::EncryptionPolicy { previous, new } => self.log(
+                LogLevel::Warn,
+                format!(
+                    "device data encryption policy changed from {} to {}",
+                    policy_name(*previous),
+                    policy_name(*new)
+                ),
+            ),
+
+            // Faults, config changes and unknown events are in the log above.
+            _ => {}
+        }
     }
 
     // ----- capture ---------------------------------------------------------

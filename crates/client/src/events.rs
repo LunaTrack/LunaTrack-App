@@ -140,6 +140,9 @@ pub struct SessionView {
 
     /// Name of the active device.
     pub device_name: Option<String>,
+
+    /// The current connection carries encrypted data records.
+    pub encrypted: bool,
 }
 
 /// Counters of one camera stream.
@@ -289,6 +292,7 @@ mod tests {
             },
             device_id: Some("53494dc500000001".to_owned()),
             device_name: None,
+            encrypted: true,
         });
 
         let json = serde_json::to_value(&event).expect("serialize");
@@ -298,6 +302,7 @@ mod tests {
         assert_eq!(json["data"]["state"]["capture"], "running");
         assert_eq!(json["data"]["state"]["epoch"], 2);
         assert_eq!(json["data"]["deviceId"], "53494dc500000001");
+        assert_eq!(json["data"]["encrypted"], true);
     }
 
     #[test]

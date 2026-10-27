@@ -3,8 +3,10 @@
 //! Client = PC application, server = ESP32-C5; see [`codec`] for the `C2S` and
 //! `S2C` naming.
 
+pub mod bodies;
 pub mod codec;
 pub mod keys;
 pub mod replay;
 mod summary;
 pub mod types;
+mod wire;

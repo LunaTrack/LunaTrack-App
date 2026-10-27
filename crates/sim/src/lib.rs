@@ -8,7 +8,11 @@
 //!   packet and enforces the replay window;
 //! - on `START_CAPTURE` it streams three synthetic cameras (see
 //!   [`synthetic_frame`]) through [`codec::StreamEncoder`], with optional
-//!   fault injection ([`FaultConfig`]).
+//!   fault injection ([`FaultConfig`]) and optional record encryption
+//!   (`DATA_ENCRYPTION`);
+//! - it keeps the parameters of both configure domains, answers `STATUS`,
+//!   `DEVICE_INFO`, `DEVICE_ACTION` and the firmware update (TCP upload,
+//!   self-test after `REBOOT`), and sends `LOG` and `EVENT` messages.
 //!
 //! It uses plain `std::net::UdpSocket` and two threads (control and data), so
 //! it needs no async runtime. Secrets (nonces, session ids, connection ids)
@@ -27,9 +31,11 @@
 mod config;
 mod control;
 mod data;
+mod params;
 mod shared;
 mod store;
 mod synth;
+mod update;
 
 use std::net::{SocketAddr, UdpSocket};
 use std::sync::Arc;
@@ -37,8 +43,9 @@ use std::sync::atomic::Ordering;
 use std::thread::{self, JoinHandle};
 
 pub use config::{
-    DEFAULT_CONTROL_PORT, DEFAULT_DEVICE_ID, DEFAULT_DISCOVERY_PORT, DEFAULT_TEST_KEY, FaultConfig,
-    LogSink, SimConfig, SimError, generate_key, parse_device_id,
+    DEFAULT_CONTROL_PORT, DEFAULT_DEVICE_ID, DEFAULT_DISCOVERY_PORT, DEFAULT_FIRMWARE,
+    DEFAULT_TEST_KEY, FaultConfig, LogSink, SimConfig, SimError, UpdateOutcome, generate_key,
+    parse_device_id,
 };
 pub use shared::SimStats;
 pub use store::{SESSION_CAPACITY, SessionStore};

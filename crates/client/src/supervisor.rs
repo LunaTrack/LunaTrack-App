@@ -3,6 +3,7 @@
 //! - `devices_loop` keeps the device list and the idle state current.
 //! - `auto_connect_loop` connects paired devices that show up (and reconnects
 //!   an offline one), probing while it waits.
+//! - `unsolicited_loop` applies the device's `LOG` lines and `EVENT`s.
 //! - `notice_loop` answers the receiver's restart requests with `RESTART_CAPTURE`.
 //! - `stats_loop` emits `Stats` events.
 //! - `ping_loop` (one per connection) pings the device and declares it offline.
@@ -15,7 +16,7 @@ use protocol::{DeviceId, RequestKind};
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::time::MissedTickBehavior;
 
-use crate::control::{Connection, RequestResult};
+use crate::control::{Connection, RequestResult, Unsolicited};
 use crate::events::{CaptureView, ClientEvent, LogLevel, SessionState};
 use crate::receiver::{Notice, ReceiverSnapshot};
 use crate::registry::format_device_id;
@@ -29,11 +30,16 @@ const RESTART_BACKOFF_START: Duration = Duration::from_millis(250);
 const RESTART_BACKOFF_MAX: Duration = Duration::from_secs(5);
 
 /// Starts the long-lived tasks.
-pub(crate) fn spawn_all(inner: &Arc<Inner>, notices: UnboundedReceiver<Notice>) {
+pub(crate) fn spawn_all(
+    inner: &Arc<Inner>,
+    notices: UnboundedReceiver<Notice>,
+    unsolicited: UnboundedReceiver<Unsolicited>,
+) {
     let handles = vec![
         tokio::spawn(devices_loop(Arc::clone(inner))),
         tokio::spawn(auto_connect_loop(Arc::clone(inner))),
         tokio::spawn(notice_loop(Arc::clone(inner), notices)),
+        tokio::spawn(unsolicited_loop(Arc::clone(inner), unsolicited)),
         tokio::spawn(stats_loop(Arc::clone(inner))),
     ];
 
@@ -242,6 +248,21 @@ async fn auto_connect_once(inner: &Arc<Inner>, gap: Duration) {
     );
     if let Err(error) = inner.establish(&op, candidate.device_id, None, quiet).await {
         tracing::debug!("automatic connection failed: {error}");
+    }
+}
+
+/// Applies the verified `LOG` and `EVENT` messages of the control socket.
+async fn unsolicited_loop(inner: Arc<Inner>, mut messages: UnboundedReceiver<Unsolicited>) {
+    let mut shutdown = inner.shutdown_listener.clone();
+
+    loop {
+        let message = tokio::select! {
+            () = shutdown.wait() => return,
+            message = messages.recv() => message,
+        };
+        let Some(message) = message else { return };
+
+        inner.on_unsolicited(message);
     }
 }
 
@@ -540,7 +561,7 @@ pub(crate) async fn ping_loop(inner: Arc<Inner>, conn: Arc<Connection>, generati
                 missed += 1;
                 tracing::warn!(missed, limit, generation, "PING unanswered");
                 if missed >= limit {
-                    inner.go_offline(generation);
+                    inner.go_offline(generation, "device stopped answering; offline");
                     return;
                 }
             }

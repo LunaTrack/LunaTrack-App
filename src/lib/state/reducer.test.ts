@@ -18,7 +18,8 @@ const device: DeviceView = {
 const session: SessionView = {
     state: { kind: 'connected', capture: 'running', epoch: 3 },
     deviceId: device.deviceId,
-    deviceName: device.name
+    deviceName: device.name,
+    encrypted: true
 }
 
 const stats: StatsView = {

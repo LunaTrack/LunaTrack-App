@@ -129,7 +129,7 @@ async fn wrong_key_is_rejected_and_nothing_is_stored() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn short_keys_are_refused_before_any_traffic() {
-    // Property: a key outside 16 to 64 bytes is refused locally.
+    // Property: a key outside 16 to 63 bytes is refused locally.
     let dir = TempDir::new("shortkey");
     let port = reserve_port();
     let sim = start_sim(port, None, |_| {});

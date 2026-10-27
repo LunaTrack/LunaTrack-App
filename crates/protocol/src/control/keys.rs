@@ -11,17 +11,18 @@ use super::types::{DeviceId, Nonce, SessionId};
 
 pub(crate) type HmacSha256 = Hmac<Sha256>;
 
-/// Shortest and longest accepted device key, in bytes.
-pub const DEVICE_KEY_LEN: core::ops::RangeInclusive<usize> = 16..=64;
+/// Shortest and longest accepted device key, in bytes. The key doubles as the
+/// WPA2 passphrase of the C5 setup access point, which allows at most 63.
+pub const DEVICE_KEY_LEN: core::ops::RangeInclusive<usize> = 16..=63;
 
 /// A device key of unacceptable length.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-#[error("device key length {0} is outside 16..=64 bytes")]
+#[error("device key length {0} is outside 16..=63 bytes")]
 pub struct KeyError(pub usize);
 
-/// Checks that a device key is 16 to 64 bytes long.
+/// Checks that a device key is 16 to 63 bytes long.
 pub fn validate_device_key(key: &[u8]) -> Result<(), KeyError> {
-    // Ranges include both ends, so 16 and 64 bytes are accepted.
+    // Ranges include both ends, so 16 and 63 bytes are accepted.
     if DEVICE_KEY_LEN.contains(&key.len()) {
         Ok(())
     } else {
@@ -37,16 +38,20 @@ pub struct SessionKey([u8; 32]);
 #[derive(Clone)]
 pub struct ConnKey([u8; 32]);
 
+/// Per-connection AES-128 key of encrypted data records.
+#[derive(Clone)]
+pub struct DataKey([u8; 16]);
+
 macro_rules! key_newtype {
-    ($name:ident) => {
+    ($name:ident, $len:literal) => {
         impl $name {
             /// Wraps raw key bytes (for example loaded from storage).
-            pub fn from_bytes(bytes: [u8; 32]) -> Self {
+            pub fn from_bytes(bytes: [u8; $len]) -> Self {
                 Self(bytes)
             }
 
             /// Raw key bytes.
-            pub fn as_bytes(&self) -> &[u8; 32] {
+            pub fn as_bytes(&self) -> &[u8; $len] {
                 &self.0
             }
         }
@@ -60,8 +65,9 @@ macro_rules! key_newtype {
     };
 }
 
-key_newtype!(SessionKey);
-key_newtype!(ConnKey);
+key_newtype!(SessionKey, 32);
+key_newtype!(ConnKey, 32);
+key_newtype!(DataKey, 16);
 
 /// Creates an HMAC-SHA256 instance. HMAC accepts keys of any length, so this cannot fail.
 pub(crate) fn new_mac(key: &[u8]) -> HmacSha256 {
@@ -91,4 +97,13 @@ pub fn derive_conn_key(session_key: &SessionKey, c5_nonce: &Nonce, pc_nonce: &No
         &session_key.0,
         &[b"FV2CK", &c5_nonce.0, &pc_nonce.0],
     ))
+}
+
+/// `data_key = HMAC(conn_key, "FV2DK")[:16]`.
+pub fn derive_data_key(conn_key: &ConnKey) -> DataKey {
+    let full = hmac_parts(&conn_key.0, &[b"FV2DK"]);
+
+    let mut key = [0u8; 16];
+    key.copy_from_slice(&full[..16]);
+    DataKey(key)
 }

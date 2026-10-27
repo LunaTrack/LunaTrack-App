@@ -17,9 +17,14 @@ before hardware exists. It provides:
 - **The control server.** The server side of control v2: `DISCOVERY`
   broadcasts, `PROBE` answers, key and session handshakes, authenticated session
   requests, liveness and takeover.
+- **The device.** The parameter model of both configure domains, the device
+  actions (reboot, setup mode, factory reset, session list and revoke), the
+  `DEVICE_INFO` identity and a firmware update with its self-test (sections 6.10
+  to 6.12).
+- **Telemetry.** Unsolicited `LOG` and `EVENT` messages (section 6.13).
 - **A data source.** Three synthetic cameras, encoded with the reference encoder
-  from `codec` and sent as `DATA_RECORD` datagrams. Faults can be injected on the
-  control and the data path.
+  from `codec` and sent as `DATA_RECORD` datagrams, optionally encrypted
+  (section 6.9). Faults can be injected on the control and the data path.
 
 It does not model:
 
@@ -30,21 +35,29 @@ It does not model:
 - Wi-Fi, lwIP or the C5 firmware, so there is no real timing or buffering;
 - key storage. The device key stays in memory for the run. Only session ids are
   written to disk.
+- firmware contents. An update image is accepted when its length and SHA-256
+  match the announced values. The simulator never inspects the image (section
+  6.12).
 
-The implementation uses two `std::thread` workers and blocking `UdpSocket`s.
-The control thread polls a non-blocking socket (every 1 ms), which also serves as the timer tick. There is no async runtime. Secrets
-come from `rand::rng()`, and only the fault injection is seeded.
+The implementation uses two long-lived `std::thread` workers (control and data)
+and one short-lived thread per firmware upload. The sockets are `UdpSocket`s.
+The control thread polls a non-blocking socket (every 1 ms), which also serves
+as the timer tick. There is no async runtime. Secrets come from `rand::rng()`,
+and only the fault injection is seeded.
 
 ## 2. Module map
 
 | File | Responsibility | Main items |
 | --- | --- | --- |
 | [`lib.rs`](../crates/sim/src/lib.rs) | Crate root: starts the threads and the handle | `Simulator::spawn`, `SimHandle` |
-| [`config.rs`](../crates/sim/src/config.rs) | Configuration, fault settings, errors, key and id helpers | `SimConfig`, `FaultConfig`, `SimError`, `generate_key`, `parse_device_id`, `DEFAULT_TEST_KEY` |
-| [`control.rs`](../crates/sim/src/control.rs) | Control thread: discovery, probe, handshake, session requests, timers | `Server`, `Conn`, `next_epoch` |
-| [`data.rs`](../crates/sim/src/data.rs) | Data thread: scheduling, encoding, pacing, record send, data faults | `run`, `Run` |
+| [`config.rs`](../crates/sim/src/config.rs) | Configuration, fault settings, errors, key and id helpers | `SimConfig`, `FaultConfig`, `UpdateOutcome`, `SimError`, `generate_key`, `parse_device_id`, `DEFAULT_TEST_KEY`, `DEFAULT_FIRMWARE` |
+| [`control.rs`](../crates/sim/src/control.rs) | Control thread: discovery, probe, handshake, liveness, `LOG` and `EVENT`, dispatch, timers | `Server`, `Conn`, `next_epoch` |
+| [`control/requests.rs`](../crates/sim/src/control/requests.rs) | Handlers of the verified session requests | `on_status`, `on_configure`, `on_device_action`, `on_update_begin` |
+| [`params.rs`](../crates/sim/src/params.rs) | Parameter model of the capture and device domains | `ParamStore`, `Domain`, `ParamDef` |
+| [`update.rs`](../crates/sim/src/update.rs) | Firmware upload thread, update record and self-test | `UpdateCtl`, `transfer` |
+| [`data.rs`](../crates/sim/src/data.rs) | Data thread: scheduling, encoding, pacing, record encryption, record send, data faults | `run`, `Run` |
 | [`shared.rs`](../crates/sim/src/shared.rs) | State shared by the threads and the handle | `SimStats`, `Shared`, `DataCtl` |
-| [`store.rs`](../crates/sim/src/store.rs) | Session id file, LRU order, hex helpers | `SessionStore`, `SESSION_CAPACITY` |
+| [`store.rs`](../crates/sim/src/store.rs) | Session id file, LRU order, removal, hex helpers | `SessionStore`, `SESSION_CAPACITY` |
 | [`synth.rs`](../crates/sim/src/synth.rs) | Deterministic synthetic camera content | `synthetic_frame` |
 | [`main.rs`](../crates/sim/src/main.rs) | Command-line binary | `Args`, `build_config` |
 
@@ -54,7 +67,7 @@ Run from the repository root with `cargo run -p sim -- <flags>`.
 
 | Flag | Default | Meaning |
 | --- | --- | --- |
-| `--key KEY` | none | Device key, 16 to 64 bytes. Required unless `--generate-key` is given. |
+| `--key KEY` | none | Device key, 16 to 63 bytes. Required unless `--generate-key` is given. |
 | `--generate-key` | off | Generates a key, prints it and uses it. Conflicts with `--key`. |
 | `--device-id HEX16` | `53494dc500000001` | Device id as 16 hex digits. |
 | `--name NAME` | `facial-sim` | Name announced in `DISCOVERY`. |
@@ -64,6 +77,10 @@ Run from the repository root with `cargo run -p sim -- <flags>`.
 | `--fps F` | 30 | Frames per second per camera. |
 | `--command-delay-ms MS` | 30 | Simulated AG32 latency of START, STOP and RESTART. |
 | `--idle-timeout-ms MS` | 5000 | Connection end after this long without a verified session packet. |
+| `--data-encryption N` | 1 | Boot value of `DATA_ENCRYPTION`: 0 off, 1 allowed (the PC may ask), 2 required. |
+| `--setup-silence-ms MS` | 3000 | Silence after `ENTER_SETUP` or `FACTORY_RESET` (no `DISCOVERY`, no `PROBE` answers). |
+| `--self-test-ms MS` | 1000 | Self-test time of an updated image after `REBOOT`. |
+| `--rollback-updates` | off | Makes the self-test of an updated image fail, so the update rolls back. |
 | `--drop-rate P` | 0 | Probability that a data record is not sent. |
 | `--duplicate-rate P` | 0 | Probability that a data record is sent twice. |
 | `--reorder-rate P` | 0 | Probability that a data record swaps with the next one of its stream. |
@@ -84,6 +101,9 @@ cargo run -p sim -- --key <KEY> --session-store sessions.json --drop-rate 0.01 -
 
 # Loopback: the PC app on the same machine listens for DISCOVERY on port 47530.
 cargo run -p sim -- --key <KEY> --discovery-target 127.0.0.1:47530
+
+# Encryption required from the boot, and an update whose self-test fails.
+cargo run -p sim -- --key <KEY> --data-encryption 2 --rollback-updates
 ```
 
 A new key on every run changes `session_key`, so sessions the PC stored for an
@@ -105,7 +125,7 @@ Public items are re-exported from [`lib.rs`](../crates/sim/src/lib.rs).
 
 | Field | Default | Meaning |
 | --- | --- | --- |
-| `key` | `DEFAULT_TEST_KEY` | Device key, 16 to 64 bytes. |
+| `key` | `DEFAULT_TEST_KEY` | Device key, 16 to 63 bytes. |
 | `device_id` | `DEFAULT_DEVICE_ID` | Announced in `DISCOVERY`. |
 | `name` | `"facial-sim"` | Announced name, at most 32 bytes. |
 | `control_bind` | `0.0.0.0:47531` | Control socket address. Port 0 picks a free port. |
@@ -115,6 +135,10 @@ Public items are re-exported from [`lib.rs`](../crates/sim/src/lib.rs).
 | `fps` | 30.0 | Frames per second per camera. Finite, above 0 and at most 1000. |
 | `command_delay_ms` | 30 | Simulated AG32 latency of START, STOP and RESTART. |
 | `idle_timeout_ms` | 5000 | Connection end after this long without a verified session packet. Must be nonzero. |
+| `data_encryption` | 1 | Boot value of the device setting `DATA_ENCRYPTION`: 0 off, 1 allowed, 2 required. Above 2 is refused by `validate`. |
+| `setup_silence_ms` | 3000 | Silence after `ENTER_SETUP` or `FACTORY_RESET`. |
+| `self_test_ms` | 1000 | Self-test time of an updated image after `REBOOT`. |
+| `update_outcome` | `UpdateOutcome::Confirm` | What the self-test decides: `Confirm`, or `Rollback` (the update fails with `CAPTURE_REGRESSION`). |
 | `faults` | all zero or `false` | Initial fault settings. |
 | `seed` | 1 | Seed of the fault RNG. Secrets never use it. |
 | `log` | `None` | Optional `LogSink` for event lines. |
@@ -122,8 +146,10 @@ Public items are re-exported from [`lib.rs`](../crates/sim/src/lib.rs).
 `DEFAULT_TEST_KEY` is `SIMTESTKEYABCDEFGHJKMNPQRS`. It is published in the source,
 so it is for tests only and must never be used on a real device. Use
 `generate_key()` instead. `DEFAULT_DEVICE_ID` is the ASCII bytes `SIM` followed by
-`C5 00 00 01`. `validate` checks the key (through `protocol::validate_device_key`),
-the name length (`MAX_NAME_BYTES`, 32), `fps` and the two nonzero intervals.
+`C5 00 00 01`. `DEFAULT_FIRMWARE` (`sim-0.1.0.00000000`) is the firmware identity
+the simulated C5 reports until an update replaces it. `validate` checks the key
+(through `protocol::validate_device_key`), the name length (`MAX_NAME_BYTES`, 32),
+`fps`, the two nonzero intervals and `data_encryption`.
 
 ### 4.2 `FaultConfig`
 
@@ -154,7 +180,7 @@ Rates are clamped to `0.0..=1.0`, and NaN becomes 0.
 
 | Group | Fields |
 | --- | --- |
-| Data | `records_sent: [u64; 3]` (duplicates included, drops excluded), `frames_encoded: [u64; 3]`, `records_dropped` (also counts a record held for reordering that was lost when its run ended), `records_duplicated`, `records_reordered`, `records_crc_corrupted`, `records_bit_flipped`, `data_send_errors` |
+| Data | `records_sent: [u64; 3]` (duplicates included, drops excluded), `frames_encoded: [u64; 3]`, `records_dropped` (also counts a record held for reordering that was lost when its run ended), `records_duplicated`, `records_reordered`, `records_encrypted` (records encrypted before sending), `records_crc_corrupted`, `records_bit_flipped`, `data_send_errors` |
 | Control | `control_dropped`, `replies_dropped`, `requests_handled`, `discoveries_sent`, `probes_answered`, `handshakes_accepted`, `handshakes_rejected`, `connections_ended`, `store_write_errors`, `data_bind_errors` |
 | State | `epoch: u16` (0 until the first START), `capture_state`, `connected` |
 
@@ -165,7 +191,7 @@ Rates are clamped to `0.0..=1.0`, and NaN becomes 0.
 | `synthetic_frame(stream: u8, frame_index: u64)` | Pure function. Streams above 2 use the stream 2 pattern. Returns a boxed 224 x 224 array. |
 | `generate_key() -> String` | 26 base32 characters (130 bits) from `rand::rng()`. |
 | `parse_device_id(&str)` | Exactly 16 hex digits. |
-| `SessionStore` | `open(Option<PathBuf>)`, `contains`, `issue`, `touch`, `len`, `is_empty`. `SESSION_CAPACITY` is 8. |
+| `SessionStore` | `open(Option<PathBuf>)`, `contains`, `issue`, `ids`, `touch`, `remove`, `remove_others`, `clear`, `len`, `is_empty`. `SESSION_CAPACITY` is 8. The removal methods back `LIST_SESSIONS` and `REVOKE_SESSION` (section 6.11). |
 | `SimError` | `Key`, `Config`, `Socket`, `Store { path, reason }`, `Thread`. |
 | `LogSink` | Wraps `Arc<dyn Fn(&str) + Send + Sync>`. |
 
@@ -174,7 +200,8 @@ Rates are clamped to `0.0..=1.0`, and NaN becomes 0.
 | Thread | Owns | Reads | Writes |
 | --- | --- | --- | --- |
 | `sim-control` (`Server::run`) | Control socket, `SessionStore`, issued nonces, handshake and session caches, the active `Conn`, control RNG | `Shared.faults`, `Shared.shutdown` | `SimStats`; `DataCtl` through `set_run`; the log sink |
-| `sim-data` (`data::run`) | The current `Run`: its own UDP socket, encoders, queues, held record, fault RNG | `DataCtl`, `Shared.faults`, `Shared.shutdown` | `SimStats` data counters |
+| `sim-data` (`data::run`) | The current `Run`: its own UDP socket, encoders, queues, held record, fault RNG, data key | `DataCtl`, `Shared.faults`, `Shared.shutdown` | `SimStats` data counters |
+| `sim-update` (one per upload, `update::transfer`) | The TCP listener and the image being received | `UpdateCtl` request and token | `Record` (only while its transfer id is current); `EVENT UPDATE_PROGRESS` through the control thread |
 | Caller (`SimHandle`) | Nothing | `SimStats` (cloned) | `Shared.faults`; `Shared.shutdown` on drop |
 
 [`shared.rs`](../crates/sim/src/shared.rs) holds the state in one `Arc<Shared>`:
@@ -183,7 +210,8 @@ for shutdown and the optional log sink. Locks are held for one update or copy.
 Poisoned locks are read through `into_inner`.
 
 The control thread drives the data thread through `DataCtl`. Each `set_run` bumps
-`generation` and stores `Some((epoch, data_addr))` or `None`. The data loop
+`generation` and stores `Some((epoch, data_addr))` or `None`, together with the
+connection's data key (`None` for plaintext). The data loop
 compares the generation about every 1 ms while capture runs (2 ms while stopped),
 and on a change it drops its `Run` and builds a new one. A START goes like this:
 
@@ -242,7 +270,9 @@ An accepted handshake takes these steps, in order: end any active connection
 (`takeover`), consume the `c5_nonce`, issue a session id (key mode) or `touch`
 the given one (session mode), derive `session_key` and `conn_key`, draw a random
 nonzero `conn_id`, record the endpoint and data port, set the state to
-`Stopped`, and send `OK` with the trailer keyed by `conn_key`.
+`Stopped`, and send `OK` with the trailer keyed by `conn_key`. The `OK` carries `data_flags`:
+bit 0 is set as the `ENCRYPT_DATA` flag and the `DATA_ENCRYPTION` policy require
+(section 6.9).
 
 ### 6.4 Session store
 
@@ -288,18 +318,26 @@ seen txid is `Duplicate`. Older than 64 and txid 0 are `Drop`.
 | Request | Behaviour |
 | --- | --- |
 | `PING` | `PONG` with `conn_id`, capture state and epoch. Answered during a pending change. |
-| `STATUS` | `ACK` with five result bytes (section 6.8). Answered during a pending change. |
-| `CONFIGURE_CAPTURE` | `NACK` `UNSUPPORTED`, whatever the body, and even while busy. |
+| `STATUS` | `ACK` with the 62-byte result of the spec (section 6.8). Answered during a pending change. |
+| `CONFIGURE_CAPTURE`, `CONFIGURE_DEVICE` | `ACK` with the configure result, or a `NACK` from the parameter model (section 6.10). |
 | `START_CAPTURE` | Pending change, then `EPOCH_STARTED`. |
 | `STOP_CAPTURE` | Pending change, then `ACK` with an empty result. |
 | `RESTART_CAPTURE` | Same as START. |
+| `DEVICE_INFO` | `ACK` with the device info result (section 6.11). Answered during a pending change. |
+| `DEVICE_ACTION` | `ACK`, with the session list for `LIST_SESSIONS` (section 6.11). |
+| `UPDATE_BEGIN` | `ACK` with the TCP port and token, or a `NACK` (section 6.12). |
+| `UPDATE_STATUS` | `ACK` with the update status result (section 6.12). Answered during a pending change. |
 
 A state change that arrives while another is pending gets `NACK` `BUSY` with the
-text `another change is pending`. Otherwise it becomes the pending change, with a
-due time `command_delay_ms` later. The state reads `Starting`, or `Stopping` for
-STOP, and data stops at once. When the change is due, STOP moves to `Stopped`
-and sends `ACK`. START and RESTART advance the epoch, set `Running`, restart the
-data and send `EPOCH_STARTED`.
+text `another change is pending`. The state-changing requests are the spec's
+list: the two configure requests, START, STOP, RESTART, `DEVICE_ACTION` and
+`UPDATE_BEGIN`. Only START, STOP, RESTART and `REBOOT_AG32` take simulated AG32
+time. Such a request becomes the pending change, with a due time
+`command_delay_ms` later. The state reads `Starting`, or `Stopping` for STOP,
+and data stops at once. When the change is due, STOP moves to `Stopped` and
+sends `ACK`. START and RESTART advance the epoch, set `Running`, restart the
+data and send `EPOCH_STARTED`. The other state-changing requests are answered at
+once, but they still get `BUSY` while a pending change exists.
 
 ### 6.7 Liveness, takeover and connection end
 
@@ -313,6 +351,8 @@ data and send `EPOCH_STARTED`.
   `connected = false`, increments `connections_ended`, clears the handshake
   cache, and sets the next discovery to now. Broadcasting resumes at once. The
   epoch is kept, and the ended PC is not notified.
+- **Restarts.** `REBOOT`, `ENTER_SETUP` and `FACTORY_RESET` answer `ACK` and
+  then end the connection at once, as a restarting C5 would (section 6.11).
 
 ### 6.8 Decisions where the spec is silent
 
@@ -321,7 +361,7 @@ firmware must match them or the spec must adopt them.
 
 | Topic | Simulator behaviour | Where |
 | --- | --- | --- |
-| `STATUS` ACK payload | Five bytes: `capture_state` (u8), `epoch` (u16 LE), camera count 3 (u8), `fps` rounded and saturated to u8. | `handle_request` |
+| `STATUS` values | The 62-byte layout is the spec's. `forwarded` counts the records sent since the last START or RESTART. The C5 and AG32 error counters stay 0, the cameras read present and configured, and Wi-Fi reads -50 dBm, channel 36, HE20. | `on_status` |
 | START while running | Treated as RESTART: a new epoch, and the old run's data stops. | `begin_change`, `finish_pending` |
 | Data during a pending change | `set_run(None)` for START, STOP and RESTART. No data while `STARTING` or `STOPPING`. | `begin_change` |
 | Response attempt | Every response uses attempt 1, so a cached replay is identical. | `reply_session` |
@@ -332,10 +372,150 @@ firmware must match them or the spec must adopt them.
 | Epoch | Global across connections. The first START gives 1. Wraps from `0xFFFF` to 1, never 0. | `next_epoch` |
 | `silent` | Ignores every control packet, `PROBE` included. Broadcasting continues. The idle timeout still runs. | `on_datagram`, `tick` |
 | Liveness | A verified duplicate refreshes the idle timer. | `on_session` |
-| Reply loss scope | `drop_control_reply_rate` covers handshake and session replies. `DISCOVERY` and `PROBE` answers bypass it. | `transmit` vs `send_discovery` |
-| `CONFIGURE_CAPTURE` | NACK `UNSUPPORTED` even while busy. The body is ignored. | `handle_request` |
-| Caches | Session responses: 10 s, capped at 256. Handshake responses: 10 s, uncapped. | `prune`, `reply_session` |
+| Reply loss scope | `drop_control_reply_rate` covers handshake and session replies, and `LOG` and `EVENT`. `DISCOVERY` and `PROBE` answers bypass it. | `transmit` vs `send_discovery` |
+| Configure values | Only the parameters with an effect change behaviour. The others are stored and read back. Defaults that the hardware rounds are stored rounded, so XCLK reads 24,615 kHz by default. | `ParamStore::new` |
+| Exposure rows | The row time is 2,000,000 / `XCLK_KHZ` µs (81 µs at the default), not a function of `HBLANK_PIXELS`. Exposure is rounded to whole rows. | `round_exposure` |
+| Validation order | Shape and range errors (`INVALID_PARAM`) win over `DENIED`, which wins over `INVALID_STATE`. Inside a class the first offending entry is reported in `detail`. A `SET` with any invalid entry applies none. | `ParamStore::apply` |
+| `RESET` with targets | Names the targets in its reply (value 0), since a full expansion would not fit in one datagram. | `reset` |
+| Saved values | They stand in for NVS. `REBOOT` reloads them, so an unsaved `SET` is lost and a saved one survives. | `ParamStore::reboot` |
+| Lowering `DATA_ENCRYPTION` | Needs `CONFIRM`, affects later connections only, and sends a warning `LOG` and `EVENT` `ENCRYPTION_POLICY`. | `on_configure` |
+| Encrypted connection and `REBOOT_AG32` | Survives. The spec ends it. The epoch only grows, so no counter block repeats. | `finish_ag32_reboot` |
+| Restart silence | `ENTER_SETUP` and `FACTORY_RESET` stay silent (no `DISCOVERY`, no `PROBE` answers) for `setup_silence_ms`. `REBOOT` does not. | `restart_c5` |
+| `LOG` and `EVENT` txids | One counter per connection from 1, flags 0, attempt 1. Sent once, never cached. | `send_unsolicited` |
+| `UPDATE_PROGRESS` | Sent only to the connection that started the update, on each state change and for each 64 KiB received. | `pump_update_progress` |
+| Update image | Any bytes with the announced length and SHA-256 are valid. The `target` is the `version` of `UPDATE_BEGIN`. Extra bytes are detected when they arrive with the last byte or within 50 ms after it. | `receive` |
+| Update transfer | One thread per upload. It writes the shared record only while its transfer id is current, so a cancelled transfer cannot overwrite a newer record. | `begin`, `transfer` |
+| Self-test | Runs `self_test_ms` after `REBOOT`. It ends *confirmed*, or *rolled back* with `CAPTURE_REGRESSION` when `update_outcome` is `Rollback`. A `REBOOT` during the self-test rolls back with `RESET_DURING_SELF_TEST`. | `on_restart`, `tick` |
+| Caches | Session responses: 10 s, capped at 256. Handshake responses: 10 s, capped at 64. | `prune`, `reply_session` |
 | Windows errors | `ConnectionReset` from earlier sends is ignored, like every other receive error. | `Server::run` |
+
+### 6.9 Data encryption
+
+The C5 encrypts data records of a connection that asked for them, as the spec
+describes in [`CONTROL_UDP.md`](../spec/v2/CONTROL_UDP.md#data-encryption) and
+[`DATA_RECORD.md`](../spec/v2/DATA_RECORD.md#encryption).
+
+- **Negotiation.** The handshake's `ENCRYPT_DATA` flag and the `DATA_ENCRYPTION`
+  policy (0 off, 1 allowed, 2 required) set bit 0 of `data_flags` in the accepted
+  response. The policy is read at the handshake. A later change does not alter
+  the flags of a connection that is already up.
+- **Key.** The record key is `HMAC-SHA256(conn_key, "FV2DK")[:16]`, derived when
+  the connection is accepted. It is not stored.
+- **Records.** Bytes 14 to 1,417 are encrypted with AES-128 in counter mode, and
+  flag bit 0 of the header is set. The CRC is computed first, over the plaintext,
+  as the AG32 does it. A record whose CRC is corrupted on purpose (section 7.4)
+  therefore still fails the check after the receiver decrypts it.
+- **Counter blocks.** The spec requires the C5 to end an encrypted connection
+  before a counter block would repeat. The simulator does not do that. It keeps
+  the connection through `REBOOT_AG32` (below), its epoch wraps only after 65,535
+  starts, and sequence numbers wrap at 2^32, which no run reaches.
+- **Deviation.** An encrypted connection survives `REBOOT_AG32` in the simulator.
+  The spec says the C5 ends it. The spec or the simulator must change.
+- **Counter.** `SimStats::records_encrypted` counts the records encrypted before
+  sending. A duplicate is the same bytes, so it is counted once.
+
+Tests: [`tests/encryption.rs`](../crates/sim/tests/encryption.rs), four tests.
+
+### 6.10 Parameters
+
+The simulator keeps the values of the capture and device domains of
+[`CONFIG_PARAMS.md`](../spec/v2/CONFIG_PARAMS.md) and implements the four
+operations of `CONFIGURE_CAPTURE` and `CONFIGURE_DEVICE`:
+
+- `GET` returns the values in effect. A parameter `0xFF` expands to every
+  parameter of the target, including the read-only ones.
+- `SET` validates every entry, applies none if one is invalid, and changes the
+  values in effect. A change to a *stopped* parameter needs capture `STOPPED`,
+  otherwise the reply is `INVALID_STATE`.
+- `SAVE` stores the values of its domain as the boot defaults.
+- `RESET` restores the factory values, or those of the named targets.
+
+Only a few parameters have an effect on the simulated device:
+
+| Parameter | Effect |
+| --- | --- |
+| `DATA_ENCRYPTION` | The policy of section 6.9. |
+| `DISCOVERY_ENABLE` | Off stops the idle `DISCOVERY` broadcast. `PROBE` still gets an answer. |
+| `DEVICE_NAME` | Validated, and announced in `DISCOVERY`. |
+| `LOG_FORWARD`, `LOG_LEVEL_C5`, `LOG_LEVEL_AG32` | Which `LOG` lines are sent (section 6.13). |
+| `DEBUG_ENABLE` | Needed by `RAW_REG`. |
+
+All the others are stored and read back. Nothing reaches a sensor or an AG32, and
+the only hardware rounding modelled is the one in the decisions table of section
+6.8. The values of the other parameters are therefore not evidence of hardware
+behaviour.
+
+Tests: [`tests/configure.rs`](../crates/sim/tests/configure.rs), eight tests. The
+parameter unit tests are in [`params.rs`](../crates/sim/src/params.rs).
+
+### 6.11 Device actions and device info
+
+`DEVICE_INFO` reports the device id, the uptime, the reset reason (power-on), no
+faults, the firmware identity (`DEFAULT_FIRMWARE` until an update replaces it),
+the AG32 identity and UART version, the device name and the image flags of the
+update. The AG32 values are fixed placeholders.
+
+`DEVICE_ACTION` handles the spec's actions as follows:
+
+| Action | Simulator behaviour |
+| --- | --- |
+| `REBOOT` | `ACK`, then the connection ends. The saved settings are reloaded. |
+| `REBOOT_AG32` | Capture stops after the simulated AG32 time, and `ACK` follows. The AG32 boot is announced with `EVENT` `AG32_REBOOTED` and a `LOG` line. The connection stays up (section 6.9). |
+| `ENTER_SETUP` | `ACK`, then the connection ends, and the simulator is silent for `setup_silence_ms`. |
+| `FACTORY_RESET` | Needs `confirm` = `0x4D524643` (`CFRM`), otherwise `DENIED`. Then `ACK`, the connection ends, the session store is cleared and the settings return to their defaults. The device key stays. The simulator is silent for `setup_silence_ms`. |
+| `LIST_SESSIONS` | `ACK` with `total` (u8), then per session its id, `idle_s` (u32) and the `current` flag. The store holds at most `SESSION_CAPACITY` (8). |
+| `REVOKE_SESSION` | A zero id removes every session except the current one. Revoking the current session is `INVALID_PARAM`. |
+| anything else | `NACK` `UNSUPPORTED`. |
+
+Tests: [`tests/device.rs`](../crates/sim/tests/device.rs), eight tests.
+
+### 6.12 Firmware update
+
+The simulator follows the update flow of the spec ([`CONTROL_UDP.md`](../spec/v2/CONTROL_UDP.md#update_begin)):
+
+1. `UPDATE_BEGIN` with the image length, the SHA-256 and a version string. It is
+   refused with `INVALID_STATE` unless capture is `STOPPED`, and with
+   `UPDATE_ACTIVE` while another transfer runs. A length above 1,900,000 bytes is
+   `INVALID_PARAM`. A length of 0 cancels a pending update. The `ACK` carries a
+   TCP port and a random 16-byte token.
+2. The upload thread accepts one connection on the port within 10 s. It checks the
+   token, reads exactly the announced length, and compares the SHA-256. A wrong
+   token, a wrong length, a timeout (10 s without a connection or without data)
+   and a SHA-256 mismatch each fail the transfer, and `UPDATE_STATUS` reports why.
+3. A verified image is *ready*. The PC sends `REBOOT`, the simulator restarts and
+   the self-test runs for `self_test_ms`. The image ends *confirmed*, with its
+   version as the new identity, or *rolled back* when `update_outcome` is
+   `Rollback`.
+4. A `REBOOT` during the self-test rolls the update back. A new `UPDATE_BEGIN`
+   replaces the update record.
+
+`UPDATE_STATUS` reads the current transfer, or, after the restart, the record of
+the last update. `EVENT` `UPDATE_PROGRESS` goes to the connection that started the
+update.
+
+The simulator never looks inside the image. A file of the right length and digest
+is a valid image, so the tests use plain bytes.
+
+Tests: [`tests/update.rs`](../crates/sim/tests/update.rs), six tests. The self-test
+unit tests are in [`update.rs`](../crates/sim/src/update.rs).
+
+### 6.13 LOG and EVENT
+
+The C5 sends unsolicited messages, which the PC does not acknowledge.
+
+- **`LOG`.** The simulator sends lines of the C5 and AG32 sources selected by
+  `LOG_FORWARD`, at or above the levels `LOG_LEVEL_C5` and `LOG_LEVEL_AG32`. Text
+  is cut to 200 bytes on a character boundary.
+- **`EVENT`.** The simulator sends `AG32_REBOOTED` (after `REBOOT_AG32`),
+  `ENCRYPTION_POLICY` (when the policy is lowered) and `UPDATE_PROGRESS`. The
+  other event kinds of the spec are not produced.
+- **Numbering.** `LOG` and `EVENT` share a per-connection txid counter from 1,
+  with flags 0 and attempt 1, independent of the request txids. A lost copy is not
+  retransmitted, and a `drop_control_reply_rate` loss removes it as well.
+
+Tests: [`tests/events.rs`](../crates/sim/tests/events.rs), two tests.
+
+## 7. Data generation
 
 ## 7. Data generation
 
@@ -380,10 +560,11 @@ is sent after the next record of that stream that goes out.
 | --- | --- | --- | --- |
 | 1 | `drop_rate` | Return without sending. A held record stays held. | `records_dropped` |
 | 2 | `bit_flip_rate` | Flip one payload bit before encoding. The CRC is computed over the damaged payload, so the receiver sees a valid record with wrong content. | `records_bit_flipped` |
-| 3 | `crc_corrupt_rate` | Flip one payload bit after encoding. The CRC is stale, so the receiver's CRC check fails. | `records_crc_corrupted` |
-| 4 | `reorder_rate` | Only if nothing is held for the stream: hold this record and do not send it. | `records_reordered` |
-| 5 | Send | Sent to the PC data address. | `records_sent` |
-| 6 | `duplicate_rate` | Sent again. | `records_duplicated` |
+| 3 | Encryption | On an encrypted connection, bytes 14 to 1,417 are encrypted with the connection's data key, after the CRC is computed over the plaintext (section 6.9). | `records_encrypted` |
+| 4 | `crc_corrupt_rate` | Flip one payload bit after encryption. The CRC is stale, so the receiver's CRC check fails after it decrypts the record. | `records_crc_corrupted` |
+| 5 | `reorder_rate` | Only if nothing is held for the stream: hold this record and do not send it. | `records_reordered` |
+| 6 | Send | Sent to the PC data address. | `records_sent` |
+| 7 | `duplicate_rate` | Sent again. | `records_duplicated` |
 
 A zero rate consumes no randomness, because `chance` short-circuits.
 
@@ -463,24 +644,32 @@ change, outside this crate.
 
 ## 9. Tests
 
-There are 24 `#[test]` functions and one doctest. The doctest in `lib.rs` is
-`no_run`, so it compiles but does not run. `tests/common/mod.rs` holds helpers only.
+There are 59 `#[test]` functions (14 unit tests and 45 in `tests/`) and one
+doctest. The doctest in `lib.rs` is `no_run`, so it compiles but does not run.
+`tests/common/mod.rs` holds helpers only.
 
 | File | Tests | Covers |
 | --- | ---: | --- |
 | [`config.rs`](../crates/sim/src/config.rs) (unit) | 2 | Generated keys: length, alphabet, uniqueness and protocol validity. Fault rate clamping, NaN to 0. |
-| [`control.rs`](../crates/sim/src/control.rs) (unit) | 2 | `next_epoch` counts from 1, wraps `0xFFFF` to 1, never 0. 128 distinct rejected handshakes keep the handshake cache at its 64-entry limit. |
-| [`store.rs`](../crates/sim/src/store.rs) (unit) | 2 | LRU eviction at capacity 8 with `touch` protection. Strict 16-digit hex parsing. |
+| [`control.rs`](../crates/sim/src/control.rs) (unit) | 3 | `next_epoch` counts from 1, wraps `0xFFFF` to 1, never 0. 128 distinct rejected handshakes keep the handshake cache at its 64-entry limit. `LOG` text is cut on a character boundary. |
+| [`params.rs`](../crates/sim/src/params.rs) (unit) | 3 | XCLK rounds like the PLL divider, exposure rounds to whole rows, factory values are rounded. |
+| [`store.rs`](../crates/sim/src/store.rs) (unit) | 3 | LRU eviction at capacity 8 with `touch` protection. Strict 16-digit hex parsing. Removal of one id, of all but one, and `clear`. |
 | [`synth.rs`](../crates/sim/src/synth.rs) (unit) | 1 | Frames are deterministic, differ per stream, and change with the index. |
-| [`tests/control.rs`](../crates/sim/tests/control.rs) | 8 | Discovery nonces, probe answers, rate limit and filter. Key pairing and session resume. Rejection codes and check order. Retransmission gets the cached response. Forged, foreign, wrong-conn and txid-0 packets get no reply; a duplicate gets identical bytes. PING, STATUS bytes, CONFIGURE NACK, BUSY, cached EPOCH_STARTED. A store in a missing directory still issues a usable nonzero session and counts one write error. |
+| [`update.rs`](../crates/sim/src/update.rs) (unit) | 2 | A self-test confirms the new identity. A restart during the self-test rolls back. |
+| [`tests/control.rs`](../crates/sim/tests/control.rs) | 8 | Discovery nonces, probe answers, rate limit and filter. Key pairing and session resume. Rejection codes and check order. Retransmission gets the cached response. Forged, foreign, wrong-conn and txid-0 packets get no reply; a duplicate gets identical bytes. PING, STATUS (62-byte result), BUSY, cached EPOCH_STARTED. A store in a missing directory still issues a usable nonzero session and counts one write error. |
+| [`tests/configure.rs`](../crates/sim/tests/configure.rs) | 8 | Wildcard GET, rounding on SET, invalid entries apply nothing, stopped parameters, lowering `DATA_ENCRYPTION` needs `CONFIRM`, `RAW_REG` needs `DEBUG_ENABLE`, SAVE and RESET, and the device name in `DISCOVERY`. |
+| [`tests/device.rs`](../crates/sim/tests/device.rs) | 8 | `DEVICE_INFO`, list and revoke sessions, `REBOOT_AG32`, `REBOOT`, the setup silence, `FACTORY_RESET` with `CONFIRM`, discovery disabled while `PROBE` still answers, unknown action. |
+| [`tests/encryption.rs`](../crates/sim/tests/encryption.rs) | 4 | `data_flags` per policy and request flag. Encrypted records decrypt and parse. A plaintext connection sends plaintext. A lowered policy needs `CONFIRM` and affects only later connections. |
 | [`tests/data.rs`](../crates/sim/tests/data.rs) | 2 | Exact frames for all three cameras after START. RESTART and START numbering. STOP silences data, and the epoch survives it. |
 | [`tests/faults.rs`](../crates/sim/tests/faults.rs) | 4 | Drop: discards, no wrong frames. Duplicate and reorder: no effect. CRC corruption: rejected at the record layer. Bit flips: counted and bounded. |
 | [`tests/lifecycle.rs`](../crates/sim/tests/lifecycle.rs) | 3 | Takeover. Idle timeout, with pings keeping the link up and broadcasting resuming. Silent mode leads to a timeout. |
-| Total | 24 + 1 doctest | |
+| [`tests/events.rs`](../crates/sim/tests/events.rs) | 2 | `LOG` and `EVENT` have their own increasing txids. `LOG` follows the forward mask and the level. |
+| [`tests/update.rs`](../crates/sim/tests/update.rs) | 6 | A full update ends confirmed with the new identity. A wrong SHA-256 fails it. A bad token or length fails the transfer. `UPDATE_BEGIN` checks and cancel. A failing self-test rolls back and keeps the identity. A reboot during the self-test rolls back. |
+| Total | 59 + 1 doctest | |
 
-Run `cargo test -p sim` from the repository root. In the debug run used for this
-review, the four integration binaries took 3.0, 1.0, 2.7 and 2.6 s, about 9.3 s
-together. The owner's figure is about 12 s in debug.
+Run `cargo test -p sim` from the repository root. The integration binaries now
+number nine. The run times of the earlier review (about 9 s for the four binaries
+it had) predate these files and were not measured again.
 
 Not tested directly:
 
@@ -493,14 +682,15 @@ Not tested directly:
 
 ## 10. Open items
 
-- **C5 firmware.** The firmware still implements control v1
+- **C5 firmware.** The firmware does not implement control v2 yet
   ([`CONTROL_UDP.md`](../spec/v2/CONTROL_UDP.md), implementation status). It must
-  implement the same server behaviour as this simulator. The decisions in section
-  6.8 belong in the spec or in the firmware.
-- **`STATUS` layout.** The spec leaves the result bytes unspecified. The
-  five-byte layout is the simulator's own choice. The PC treats the bytes as opaque.
-- **`CONFIGURE_CAPTURE` body.** Also unspecified. The simulator ignores it and
-  answers `UNSUPPORTED`.
+  implement the same server behaviour as this simulator. The decisions in sections
+  6.8 to 6.13 belong in the spec or in the firmware.
+- **Encryption across `REBOOT_AG32`.** The simulator keeps an encrypted connection
+  through this action, and the spec ends it (section 6.9).
+- **Simulated values.** The C5 and AG32 counters, the Wi-Fi fields and most
+  parameters have no hardware behind them (sections 6.8 and 6.10). The PC must not
+  treat them as measurements.
 - **Decisions needed.** Section 8.1 needs a protocol change, a per-frame checksum.
   The spec still has no reason code for a storage failure; the simulator
   accepts the pairing and keeps the session in memory only.
