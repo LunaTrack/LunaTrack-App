@@ -26,8 +26,8 @@ use std::time::{Duration, Instant};
 
 use protocol::{
     CONFIRM_VALUE, CaptureState, Configure, ControlError, DeviceAction, DeviceId, DeviceInfo,
-    Event, LogLevel as DeviceLevel, LogLine as DeviceLogLine, MAX_IDENTITY_BYTES, ReasonCode,
-    RequestKind, SessionId, SessionList, StatusResult, UpdateBegin, UpdateStatus, UpdateTicket,
+    Event, LogChunk, LogLevel as DeviceLevel, LogRead, MAX_IDENTITY_BYTES, ReasonCode, RequestKind,
+    SessionId, SessionList, StatusResult, UpdateBegin, UpdateStatus, UpdateTicket,
     validate_device_key,
 };
 use sha2::{Digest, Sha256};
@@ -47,6 +47,7 @@ use crate::events::{
 use crate::firmware;
 use crate::receiver::{DataReceiver, ReceiverSnapshot};
 use crate::registry::{KnownDevice, Registry, format_device_id};
+use crate::stored_logs::{self, AreaKey, JoinedLine, LineJoiner, PushCollector, PushedArea};
 use crate::supervisor;
 use crate::util::{Shutdown, ShutdownTrigger, lock, truncate_utf8, unix_ms};
 
@@ -137,6 +138,29 @@ pub(crate) struct RateState {
     pub decode_fps: [f32; 3],
 }
 
+/// `LOG` parts waiting for the rest of their line, and the stored logs the C5
+/// is pushing, both of one connection.
+#[derive(Default)]
+pub(crate) struct DeviceLogs {
+    conn_id: u32,
+    joiner: LineJoiner,
+    pushed: PushCollector,
+}
+
+impl DeviceLogs {
+    /// Starts over when a message belongs to a newer connection: a line or an
+    /// area of the old one never completes, and the C5 pushes it again.
+    fn for_connection(&mut self, conn_id: u32) -> &mut Self {
+        if self.conn_id != conn_id {
+            *self = Self {
+                conn_id,
+                ..Self::default()
+            };
+        }
+        self
+    }
+}
+
 /// State shared between the [`Client`] handle and the background tasks.
 pub(crate) struct Inner {
     pub config: ClientConfig,
@@ -148,6 +172,7 @@ pub(crate) struct Inner {
     pub events: broadcast::Sender<ClientEvent>,
     published: Mutex<Published>,
     pub rates: Mutex<RateState>,
+    pub device_logs: Mutex<DeviceLogs>,
     pub op_lock: tokio::sync::Mutex<()>,
     pub shutdown: ShutdownTrigger,
     pub shutdown_listener: Shutdown,
@@ -215,6 +240,7 @@ impl Client {
             events: broadcast::channel(EVENT_CAPACITY).0,
             published: Mutex::new(Published::default()),
             rates: Mutex::new(RateState::default()),
+            device_logs: Mutex::new(DeviceLogs::default()),
             op_lock: tokio::sync::Mutex::new(()),
             shutdown,
             shutdown_listener: listener,
@@ -1463,24 +1489,163 @@ impl Inner {
                 self.set_connected(generation, CaptureView::Stopped, None);
             }
 
+            // A test fault crashes the C5 200 ms after its answer.
+            DeviceAction::TestFault(_) => {
+                self.go_offline(
+                    generation,
+                    "device is crashing on purpose (test fault); offline",
+                );
+            }
+
             DeviceAction::ListSessions
             | DeviceAction::RevokeSession(_)
+            | DeviceAction::LogDelivered { .. }
+            | DeviceAction::RecordNextBoot { .. }
+            | DeviceAction::ClearLogs { .. }
             | DeviceAction::Other { .. } => {}
         }
     }
 
     // ----- unsolicited messages ------------------------------------------------
 
-    /// Handles a verified `LOG` or `EVENT` of the current connection.
-    pub(crate) fn on_unsolicited(&self, message: Unsolicited) {
+    /// Handles a verified `LOG`, `EVENT` or `LOG_DATA` of the current connection.
+    pub(crate) fn on_unsolicited(self: &Arc<Self>, message: Unsolicited) {
         match message {
-            Unsolicited::Log(line) => self.on_device_log(&line),
+            Unsolicited::Log(part) => {
+                // A long line comes in parts; only whole lines are logged.
+                let lines = lock(&self.device_logs)
+                    .for_connection(part.conn_id)
+                    .joiner
+                    .add(part);
+                for line in &lines {
+                    self.on_device_log(line);
+                }
+            }
             Unsolicited::Event { conn_id, event } => self.on_event(conn_id, &event),
+            Unsolicited::LogData { conn_id, chunk } => self.on_log_data(conn_id, chunk),
         }
     }
 
+    /// Collects a pushed stored-log chunk; an area whose last chunk arrived is
+    /// completed, saved and confirmed by a task of its own.
+    fn on_log_data(self: &Arc<Self>, conn_id: u32, chunk: LogChunk) {
+        let (area, generation) = (chunk.area, chunk.generation);
+        let (finished, first) = lock(&self.device_logs)
+            .for_connection(conn_id)
+            .pushed
+            .add(chunk);
+
+        if first {
+            tracing::info!(target: "device", area = area.name(), generation, "stored log push started");
+        }
+        if let Some((key, pushed)) = finished {
+            let inner = Arc::clone(self);
+            let task = tokio::spawn(async move { inner.complete_pushed_area(key, pushed).await });
+            lock(&self.tasks).push(task);
+        }
+    }
+
+    /// Reads the chunks of a pushed area that got lost, saves the area as a
+    /// `.bin` record stream and a `.txt` rendering, and confirms it with
+    /// `LOG_DELIVERED` once it is whole.
+    async fn complete_pushed_area(&self, key: AreaKey, mut pushed: PushedArea) {
+        let (area, generation) = key;
+        let mut stream = Vec::new();
+        let mut reread = 0u32;
+
+        // Join from offset 0; every gap is read again with LOG_READ.
+        let complete = loop {
+            let offset = stored_logs::join_chunks(&pushed, &mut stream);
+            if offset >= pushed.total {
+                break true;
+            }
+
+            let read = RequestKind::LogRead(LogRead {
+                area,
+                generation,
+                offset,
+            });
+            let chunk = match self.request_ack(read).await {
+                Ok(acked) => decoded("LOG_READ", LogChunk::decode(&acked.bytes)),
+                Err(error) => Err(error),
+            };
+            match chunk {
+                // The C5 still holds the bytes: fill the gap and go on.
+                Ok(chunk) if chunk.offset == offset && !chunk.data.is_empty() => {
+                    pushed.chunks.insert(offset, chunk.data);
+                    reread += 1;
+                }
+                Ok(_) => break false,
+                Err(error) => {
+                    tracing::warn!(target: "device", area = area.name(), generation, %error, "stored log incomplete");
+                    break false;
+                }
+            }
+        };
+
+        let Some(device_id) = lock(&self.session).active.as_ref().map(|a| a.device_id) else {
+            return;
+        };
+
+        // Small files, written off the async threads.
+        let dir = stored_logs::device_dir(&self.config.state_dir, device_id);
+        let stem = stored_logs::file_stem(area, generation);
+        let text = stored_logs::render(&stream, stored_logs::boot_of(area, generation));
+        let bytes = stream.len();
+        let saved = tokio::task::spawn_blocking(move || -> std::io::Result<std::path::PathBuf> {
+            std::fs::create_dir_all(&dir)?;
+            std::fs::write(dir.join(format!("{stem}.bin")), &stream)?;
+            let path = dir.join(format!("{stem}.txt"));
+            std::fs::write(&path, text)?;
+            Ok(path)
+        })
+        .await;
+        let path = match saved {
+            Ok(Ok(path)) => path,
+            Ok(Err(error)) => {
+                self.emit(
+                    LogLevel::Warn,
+                    format!("could not save the {} log: {error}", area.name()),
+                );
+                return;
+            }
+            Err(_) => return,
+        };
+
+        // Only a whole area is confirmed; an incomplete one is pushed again.
+        if !complete {
+            self.emit(
+                LogLevel::Warn,
+                format!(
+                    "{} log #{generation} is incomplete; kept as {}",
+                    area.name(),
+                    path.display()
+                ),
+            );
+            return;
+        }
+        let delivered = DeviceAction::LogDelivered { area, generation };
+        if let Err(error) = self.request_ack(RequestKind::DeviceAction(delivered)).await {
+            tracing::warn!(target: "device", area = area.name(), generation, %error, "LOG_DELIVERED failed");
+        }
+
+        let reread = if reread > 0 {
+            format!(", {reread} lost chunks read again")
+        } else {
+            String::new()
+        };
+        self.emit(
+            LogLevel::Info,
+            format!(
+                "saved the device's {} log #{generation} ({bytes} bytes{reread}) as {}",
+                area.name(),
+                path.display()
+            ),
+        );
+    }
+
     /// Forwards a device log line to `tracing` (target `device`) and to the UI log.
-    fn on_device_log(&self, line: &DeviceLogLine) {
+    fn on_device_log(&self, line: &JoinedLine) {
         let (source, text) = (line.source.name(), line.text.as_str());
         let (uptime_ms, dropped) = (line.uptime_ms, line.dropped);
 
@@ -1511,7 +1676,8 @@ impl Inner {
         } else {
             String::new()
         };
-        self.emit(level, format!("[{source}] {text}{lost}"));
+        let cut = if line.incomplete { " [incomplete]" } else { "" };
+        self.emit(level, format!("[{source}] {text}{lost}{cut}"));
     }
 
     /// Applies an `EVENT` of the connection `conn_id`.

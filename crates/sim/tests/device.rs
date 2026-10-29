@@ -155,7 +155,7 @@ fn reboot_ag32_stops_capture_and_announces_the_new_boot() {
         .expect("an AG32_REBOOTED event");
     assert!(lines.iter().any(|(_, message)| matches!(
         message,
-        S2C::Log(line) if line.source == LogSource::Ag32 && line.text == "sim AG32 booted"
+        S2C::Log(line) if line.source == LogSource::Ag32 && line.text == b"sim AG32 booted"
     )));
 
     let after = info(&mut pc).ag32_boot_id;

@@ -2,11 +2,12 @@ use protocol::data::{PAYLOAD_BYTES, RECORD_BYTES};
 use protocol::{
     Auth, C2S, CaptureState, ConfigEntry, ConfigOp, Configure, ConnKey, ControlError, ControlType,
     DataRecord, DeviceAction, DeviceId, DeviceInfo, Event, HandshakeMode, HandshakeRequest,
-    HandshakeResponse, LogLevel, LogLine, LogSource, Nonce, ReasonCode, RequestKind, S2C,
-    SessionEntry, SessionId, SessionKey, SessionList, SessionRequest, StatusResult, TARGET_GLOBAL,
-    UpdateBegin, UpdateError, UpdateState, UpdateStatus, UpdateTicket, capture_param, decode_c2s,
-    decode_s2c, decrypt_record, derive_conn_key, derive_data_key, derive_session_key, device_param,
-    encode_c2s, encode_record, encode_s2c, encrypt_record, validate_device_key, verify_handshake,
+    HandshakeResponse, LOG_PART_MORE, LogArea, LogChunk, LogLevel, LogLine, LogRead, LogRecord,
+    LogSource, Nonce, ReasonCode, RequestKind, S2C, SessionEntry, SessionId, SessionKey,
+    SessionList, SessionRequest, StatusResult, TARGET_GLOBAL, UpdateBegin, UpdateError,
+    UpdateState, UpdateStatus, UpdateTicket, capture_param, decode_c2s, decode_s2c, decrypt_record,
+    derive_conn_key, derive_data_key, derive_session_key, device_param, encode_c2s, encode_record,
+    encode_s2c, encrypt_record, parse_records, validate_device_key, verify_handshake,
     verify_message,
 };
 use sha2::{Digest, Sha256};
@@ -28,6 +29,30 @@ const SESSION: SessionId = SessionId([0xa1, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7, 
 const CONN_ID_1: u32 = 287_454_020;
 const CONN_ID_2: u32 = 1_432_778_632;
 const DATA_PORT: u16 = 47_532;
+
+/// The 300-byte C5 warning of the `log_part_*` vectors: A to Z, repeated.
+fn long_line() -> Vec<u8> {
+    (0..300u32).map(|i| b'A' + (i % 26) as u8).collect()
+}
+
+/// The recording chunk of `log_data_1` and `ack_log_read_1`: boot 12, one LINE
+/// record (C5 warning at 4567 ms), the whole area.
+fn recording_chunk() -> LogChunk {
+    let text = b"wifi: beacon timeout";
+    let mut record = vec![(12 + text.len()) as u8, 0, 1, 0];
+    record.extend_from_slice(&4567u32.to_le_bytes());
+    record.extend_from_slice(&[0, 1, 0, 0]);
+    record.extend_from_slice(text);
+
+    LogChunk {
+        area: LogArea::Recording,
+        end: true,
+        generation: 12,
+        offset: 0,
+        total: record.len() as u32,
+        data: record,
+    }
+}
 
 /// A 16-byte nonce counting up from `first`, matching the vector generator.
 fn nonce(first: u8) -> Nonce {
@@ -305,7 +330,8 @@ fn cases() -> Vec<Case> {
                 level: LogLevel::Info,
                 dropped: 0,
                 uptime_ms: 123_456,
-                text: "camera 2 configured".into(),
+                part: 0,
+                text: b"camera 2 configured".to_vec(),
             })),
             Cred::Conn1,
         ),
@@ -320,6 +346,84 @@ fn cases() -> Vec<Case> {
                     reset_cause: 1,
                 },
             }),
+            Cred::Conn1,
+        ),
+        case(
+            "log_part_0",
+            1,
+            3,
+            Msg::S2c(S2C::Log(LogLine {
+                conn_id: CONN_ID_1,
+                source: LogSource::C5,
+                level: LogLevel::Warning,
+                dropped: 0,
+                uptime_ms: 200_000,
+                part: LOG_PART_MORE,
+                text: long_line()[..242].to_vec(),
+            })),
+            Cred::Conn1,
+        ),
+        case(
+            "log_part_1",
+            1,
+            4,
+            Msg::S2c(S2C::Log(LogLine {
+                conn_id: CONN_ID_1,
+                source: LogSource::C5,
+                level: LogLevel::Warning,
+                dropped: 0,
+                uptime_ms: 200_000,
+                part: 1,
+                text: long_line()[242..].to_vec(),
+            })),
+            Cred::Conn1,
+        ),
+        case(
+            "log_data_1",
+            1,
+            5,
+            Msg::S2c(S2C::LogData {
+                conn_id: CONN_ID_1,
+                chunk: recording_chunk(),
+            }),
+            Cred::Conn1,
+        ),
+        case(
+            "log_read_1",
+            1,
+            7,
+            session(
+                CONN_ID_1,
+                RequestKind::LogRead(LogRead {
+                    area: LogArea::Recording,
+                    generation: 12,
+                    offset: 0,
+                }),
+            ),
+            Cred::Conn1,
+        ),
+        case(
+            "ack_log_read_1",
+            1,
+            7,
+            Msg::S2c(S2C::Ack {
+                conn_id: CONN_ID_1,
+                request_type: ControlType::LogRead,
+                result: recording_chunk().encode().unwrap(),
+            }),
+            Cred::Conn1,
+        ),
+        case(
+            "log_delivered_1",
+            1,
+            8,
+            session(
+                CONN_ID_1,
+                RequestKind::DeviceAction(DeviceAction::LogDelivered {
+                    area: LogArea::Recording,
+                    generation: 12,
+                }),
+            ),
             Cred::Conn1,
         ),
         case("discovery_2", 1, 9, discovery(0x20), Cred::None),
@@ -459,6 +563,55 @@ fn inputs_match_constants() {
     );
 }
 
+// Checks that the two LOG parts join into the whole line, and that the pushed
+// and the read chunk carry the same record stream.
+#[test]
+fn log_parts_join_and_chunks_parse() {
+    let parts: Vec<LogLine> = ["log_part_0", "log_part_1"]
+        .iter()
+        .map(|name| match decode_s2c(&golden(name)).unwrap().message {
+            S2C::Log(line) => line,
+            other => panic!("{name} is {other:?}"),
+        })
+        .collect();
+
+    // Part 0 says more follows, the last part does not.
+    assert!(parts[0].more_parts() && parts[0].part_index() == 0);
+    assert!(!parts[1].more_parts() && parts[1].part_index() == 1);
+    assert_eq!(parts.concat_text(), long_line());
+
+    // LOG_DATA and the LOG_READ result decode to the same chunk.
+    let pushed = match decode_s2c(&golden("log_data_1")).unwrap().message {
+        S2C::LogData { chunk, .. } => chunk,
+        other => panic!("log_data_1 is {other:?}"),
+    };
+    let read = match decode_s2c(&golden("ack_log_read_1")).unwrap().message {
+        S2C::Ack { result, .. } => LogChunk::decode(&result).unwrap(),
+        other => panic!("ack_log_read_1 is {other:?}"),
+    };
+    assert_eq!(pushed, read);
+
+    // Its one record is the C5 warning.
+    let (records, used) = parse_records(&pushed.data);
+    assert_eq!(used, pushed.data.len());
+    assert!(
+        matches!(&records[..], [LogRecord::Line { uptime_ms: 4567, text, .. }] if text == "wifi: beacon timeout")
+    );
+}
+
+/// Joins the texts of LOG parts, as a client does before decoding them.
+trait ConcatText {
+    fn concat_text(&self) -> Vec<u8>;
+}
+
+impl ConcatText for Vec<LogLine> {
+    fn concat_text(&self) -> Vec<u8> {
+        self.iter()
+            .flat_map(|line| line.text.iter().copied())
+            .collect()
+    }
+}
+
 // Checks that the case table covers every golden vector, in file order.
 #[test]
 fn every_vector_is_covered() {
@@ -568,8 +721,8 @@ fn header_flags_and_types() {
         (ControlType::Nack, 0x03)
     );
 
-    // LOG and EVENT are unsolicited: no flags.
-    for name in ["log_1", "event_1"] {
+    // LOG, LOG_DATA and EVENT are unsolicited: no flags.
+    for name in ["log_1", "event_1", "log_part_0", "log_part_1", "log_data_1"] {
         assert_eq!(decode_s2c(&golden(name)).unwrap().header.flags, 0, "{name}");
     }
 }
@@ -698,6 +851,8 @@ fn decode_rejects_wrong_direction() {
         "probe_any",
         "handshake_key_request",
         "configure_device_1",
+        "log_read_1",
+        "log_delivered_1",
     ] {
         assert!(
             decode_s2c(&golden(name)).is_err(),
@@ -713,6 +868,7 @@ fn decode_rejects_wrong_direction() {
         "nack_configure_device_1",
         "log_1",
         "event_1",
+        "log_data_1",
         "epoch_started_1",
         "handshake_key_accept",
     ] {
@@ -1017,13 +1173,13 @@ fn enum_conversions() {
     assert!(CaptureState::try_from(5).is_err());
 
     for value in [
-        0x02u8, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x20, 0x21, 0x22, 0x23, 0x80,
-        0x81, 0x82, 0x83, 0x84,
+        0x02u8, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x20, 0x21, 0x22, 0x23,
+        0x80, 0x81, 0x82, 0x83, 0x84, 0x85,
     ] {
         assert_eq!(ControlType::try_from(value).unwrap() as u8, value);
     }
 
-    for value in [0x00u8, 0x01, 0x0C, 0x24, 0x85] {
+    for value in [0x00u8, 0x01, 0x0D, 0x24, 0x86] {
         assert!(ControlType::try_from(value).is_err());
     }
 
@@ -1158,6 +1314,8 @@ fn result_bodies_round_trip() {
         ag32_identity: "0.1.0+gffbadfb.0d01b13f".into(),
         name: "facial-v2-0708".into(),
         image_flags: protocol::IMAGE_TRIAL,
+        boot_number: 42,
+        log_flags: protocol::LOG_RECORDING_STORED,
     };
     assert_eq!(DeviceInfo::decode(&info.encode().unwrap()).unwrap(), info);
 

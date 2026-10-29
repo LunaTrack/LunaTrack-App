@@ -49,7 +49,8 @@ records (the sequencer).
 | [`control/types.rs`](../crates/protocol/src/control/types.rs) | Constants, enums, identifiers | `ControlType`, `ReasonCode`, `CaptureState`, `HandshakeMode`, `DeviceId`, `SessionId`, `Nonce`, `UnknownValue`, `FLAG_*` |
 | [`control/summary.rs`](../crates/protocol/src/control/summary.rs) | One-line `Display` of `C2S` and `S2C` for logs | `impl Display`, 2 inline tests |
 | [`control/codec.rs`](../crates/protocol/src/control/codec.rs) | Messages, encode, decode, verify | `C2S`, `S2C`, `RequestKind`, `Header`, `Decoded`, `Auth`, `ControlError`, `encode_*`, `decode_*`, `verify_*` |
-| [`control/bodies.rs`](../crates/protocol/src/control/bodies.rs) | Typed request tails, `ACK` results, `LOG` and `EVENT` | `Configure`, `ConfigEntry`, `ConfigOp`, `capture_param`, `device_param`, `DeviceAction`, `SessionList`, `StatusResult`, `DeviceInfo`, `UpdateBegin`, `UpdateTicket`, `UpdateStatus`, `UpdateState`, `UpdateError`, `LogLine`, `Event`, `FaultCode` |
+| [`control/bodies.rs`](../crates/protocol/src/control/bodies.rs) | Typed request tails, `ACK` results, `LOG`, `EVENT`, `LOG_READ` and log chunks | `Configure`, `ConfigEntry`, `ConfigOp`, `capture_param`, `device_param`, `DeviceAction`, `SessionList`, `StatusResult`, `DeviceInfo`, `UpdateBegin`, `UpdateTicket`, `UpdateStatus`, `UpdateState`, `UpdateError`, `LogLine`, `Event`, `FaultCode`, `LogArea`, `LogRead`, `LogChunk`, `FaultTest` |
+| [`control/records.rs`](../crates/protocol/src/control/records.rs) | The record stream of the stored logs | `LogRecord`, `parse_records`, 3 inline tests |
 | [`control/wire.rs`](../crates/protocol/src/control/wire.rs) | Little-endian body writer and reader (crate-private) | none |
 | [`control/keys.rs`](../crates/protocol/src/control/keys.rs) | Key length check, HMAC derivations | `SessionKey`, `ConnKey`, `DataKey`, `KeyError`, `validate_device_key`, `derive_*_key` |
 | [`control/replay.rs`](../crates/protocol/src/control/replay.rs) | 64-entry txid window | `ReplayWindow`, `ReplayVerdict` |
@@ -127,13 +128,16 @@ encrypted and flag bit 0 (`FLAG_ENCRYPTED`) is set.
 `is_state_changing()` the spec's one-outstanding rule (configure requests,
 capture changes, `DEVICE_ACTION`, `UPDATE_BEGIN`).
 
-`S2C` (server to client, sent by the C5) has eight variants: `Discovery { device_id, nonce, active, name }`
+`S2C` (server to client, sent by the C5) has ten variants: `Discovery { device_id, nonce, active, name }`
 (`0x20`), `Handshake(HandshakeResponse)` (`0x21`, with `data_flags`), `Pong { conn_id,
 capture_state, epoch }` (`0x22` with `RESPONSE`), `Ack { conn_id,
 request_type, result }` (`0x80`, opaque `result`), `EpochStarted { conn_id,
 request_type, epoch }` (`0x82`), `Nack { conn_id, request_type, reason,
-detail, reason_text }` (`0x81`), and the unsolicited `Log(LogLine)` (`0x83`) and
-`Event { conn_id, event }` (`0x84`).
+detail, reason_text }` (`0x81`), and the unsolicited `Log(LogLine)` (`0x83`),
+`Event { conn_id, event }` (`0x84`) and `LogData { conn_id, chunk }` (`0x85`), a
+chunk of a stored log the C5 pushes after a handshake. `RequestKind::LogRead`
+(`0x0C`) reads a stored log chunk by area, generation and offset; it is not
+state-changing.
 
 ### 4.1a Typed bodies
 
@@ -152,10 +156,11 @@ slice to be consumed):
 | `DeviceInfo` | `DEVICE_INFO` result; `IMAGE_*` flag constants. |
 | `UpdateBegin` / `UpdateTicket` | `UPDATE_BEGIN` tail / result (TCP port and token). |
 | `UpdateStatus` | `UPDATE_STATUS` result and `EVENT` `UPDATE_PROGRESS`; `UpdateState` and `UpdateError` enums. |
-| `LogLine`, `Event` | `LOG` and `EVENT` bodies. Unknown events decode as `Event::Other`. |
+| `LogLine`, `Event` | `LOG` and `EVENT` bodies. Unknown events decode as `Event::Other`. A `LogLine` is one part of a line: `part` holds the index and `LOG_PART_MORE`, and `text` is raw bytes, because a part may end inside a UTF-8 character; the client joins the parts before decoding. |
+| `LogRead`, `LogChunk` | `LOG_READ` tail; the log chunk of its `ACK` result and of `LOG_DATA` (at most 237 data bytes). `LogArea` names the four stored logs. The chunk data is a record stream that `parse_records` splits into `LogRecord`s (`Line`, `Boot`, `Fault`, `Gap`, `Unknown`); a record cut at the end of a chunk is left for the next one. |
 
 The small enums (`ConfigOp`, `FaultCode`, `UpdateState`, `UpdateError`,
-`LogSource`, `LogLevel`) have `TryFrom<u8>` and `name()`; an unknown value in a
+`LogSource`, `LogLevel`, `LogArea`, `FaultTest`) have `TryFrom<u8>` and `name()`; an unknown value in a
 body is `BadBody`.
 
 ### 4.2 Header flags
@@ -164,7 +169,7 @@ Flags are derived from the message, never supplied by the caller:
 
 | Message | Flags |
 | --- | --- |
-| `Probe`, `Session`, `Discovery`, `Log`, `Event` | `0` |
+| `Probe`, `Session`, `Discovery`, `Log`, `Event`, `LogData` | `0` |
 | `Handshake` request | `FLAG_MODE` (`0x04`) in session mode, plus `FLAG_ENCRYPT_DATA` (`0x08`) when `encrypt_data` |
 | Accepted `Handshake` response | `FLAG_RESPONSE` (`0x01`) |
 | Rejected `Handshake` response, `Nack` | `FLAG_RESPONSE \| FLAG_NACK` (`0x03`) |
@@ -210,8 +215,8 @@ Direction rules ([`c2s_rules`](../crates/protocol/src/control/codec.rs),
 
 | Decoder (receiver) | Allowed types and flags | Trailer | Wrong-direction types |
 | --- | --- | --- | --- |
-| `decode_c2s` (server, the C5) | Session requests (`0x02`–`0x0B`) and `PING`: flags `0`. `HANDSHAKE`: `FLAG_MODE` and `FLAG_ENCRYPT_DATA` only. `PROBE`: flags `0` | Yes, except `PROBE` | `DISCOVERY`, `ACK`, `NACK`, `EPOCH_STARTED`, `LOG`, `EVENT` |
-| `decode_s2c` (client, the PC) | `DISCOVERY`, `LOG`, `EVENT`: flags `0`. `HANDSHAKE`: `RESPONSE` or `RESPONSE\|NACK`. `PING`, `ACK`, `EPOCH_STARTED`: `RESPONSE`. `NACK`: `RESPONSE\|NACK` | Yes, except `DISCOVERY` | Session requests (`0x02`–`0x0B`), `PROBE` |
+| `decode_c2s` (server, the C5) | Session requests (`0x02`–`0x0C`) and `PING`: flags `0`. `HANDSHAKE`: `FLAG_MODE` and `FLAG_ENCRYPT_DATA` only. `PROBE`: flags `0` | Yes, except `PROBE` | `DISCOVERY`, `ACK`, `NACK`, `EPOCH_STARTED`, `LOG`, `EVENT`, `LOG_DATA` |
+| `decode_s2c` (client, the PC) | `DISCOVERY`, `LOG`, `EVENT`, `LOG_DATA`: flags `0`. `HANDSHAKE`: `RESPONSE` or `RESPONSE\|NACK`. `PING`, `ACK`, `EPOCH_STARTED`: `RESPONSE`. `NACK`: `RESPONSE\|NACK` | Yes, except `DISCOVERY` | Session requests (`0x02`–`0x0C`), `PROBE` |
 
 Because `PING` and `HANDSHAKE` exist in both directions, decoding one with the
 wrong direction's flags gives `BadFlags`, not `WrongDirection`.
@@ -225,7 +230,8 @@ Body layouts:
   `UPDATE_STATUS`: exactly `conn_id` (u32). `CONFIGURE_CAPTURE` and
   `CONFIGURE_DEVICE`: `conn_id`, `op`, `count` and exactly `count` entries.
   `DEVICE_ACTION`: `conn_id`, `action` and its arguments. `UPDATE_BEGIN`:
-  `conn_id`, `image_bytes`, SHA-256, `version` (at most 32 bytes).
+  `conn_id`, `image_bytes`, SHA-256, `version` (at most 32 bytes). `LOG_READ`:
+  `conn_id`, `area`, `generation`, `offset`.
 - **S2C (C5 to PC).** `DISCOVERY`: `device_id`, `nonce`, `active` (0 or 1), `name`
   (at most 32 bytes). `HANDSHAKE`: `accepted` (0 or 1, must equal "no NACK
   flag"), `reason`, `session_id`, `conn_id`, `data_flags` (only bit 0, and zero
@@ -234,8 +240,10 @@ Body layouts:
   then all remaining bytes as opaque `result`. `EPOCH_STARTED`: `conn_id`,
   `request_type`, `epoch`. `NACK`: `conn_id`, `request_type`, `reason`,
   `detail`, `reason_text` (at most 48 bytes). `LOG`: `conn_id`, `source`,
-  `level`, `dropped`, `uptime_ms`, `text` (at most 200 bytes). `EVENT`:
-  `conn_id`, `event` and its data.
+  `level`, `dropped`, `uptime_ms`, `part`, `text` (at most 242 bytes). `EVENT`:
+  `conn_id`, `event` and its data. `LOG_DATA`: `conn_id`, then the log chunk:
+  `area`, `flags` (only bit 0, the end), `generation`, `offset`, `total` and at
+  most 237 data bytes.
 
 `Decoded<M> { header, message, trailer: Option<[u8; 16]> }` holds the raw
 trailer, which is `None` for `DISCOVERY` and `PROBE`. `Header { control_type,

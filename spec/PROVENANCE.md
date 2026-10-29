@@ -13,8 +13,9 @@ re-vendor.
 | `v2/control_golden_vectors.json` | `protocol/v2/control_golden_vectors.json` |
 | `v2/CONFIG_PARAMS.md` | `protocol/v2/CONFIG_PARAMS.md` |
 
-Source commit: `1e47887` (HDL `feature/production-firmware`), the control v2
-amendment of 2026-10-25 with its later clarifications.
+Source commit: `aec1e12` (HDL `feature/production-firmware`): the control v2
+amendment of 2026-10-25 and the second amendment of 2026-10-27 (`LOG` parts,
+stored logs with `LOG_READ` and `LOG_DATA`, the log actions and `TEST_FAULT`).
 
 Relative links inside the copied documents that point outside `protocol/v2/`
 refer to the HDL repository.

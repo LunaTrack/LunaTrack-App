@@ -31,7 +31,7 @@ fn set_logging(pc: &mut Pc, forward: i32, c5_level: i32, ag32_level: i32) {
 /// The text of a `LOG` message, if it is one.
 fn log_text(message: &S2C) -> Option<&str> {
     match message {
-        S2C::Log(line) => Some(&line.text),
+        S2C::Log(line) => std::str::from_utf8(&line.text).ok(),
         _ => None,
     }
 }
@@ -116,7 +116,7 @@ fn log_lines_follow_the_forward_mask_and_level() {
             assert_eq!(line.source, LogSource::C5);
             assert_eq!(line.level, LogLevel::Info);
             assert_eq!(line.dropped, 0);
-            assert_eq!(line.text, "capture started epoch 3");
+            assert_eq!(line.text, b"capture started epoch 3");
         }
         other => panic!("expected LOG, got {other:?}"),
     }

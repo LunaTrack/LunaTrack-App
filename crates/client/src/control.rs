@@ -26,9 +26,9 @@ use std::time::{Duration, Instant};
 
 use protocol::{
     Auth, C2S, CaptureState, ConnKey, ControlType, DATA_FLAG_ENCRYPTED, DataKey, DeviceId, Event,
-    HandshakeMode, HandshakeRequest, LogLine, MAX_NAME_BYTES, Nonce, ReasonCode, RequestKind, S2C,
-    SessionId, SessionKey, SessionRequest, decode_s2c, derive_conn_key, derive_data_key,
-    derive_session_key, encode_c2s, verify_message,
+    HandshakeMode, HandshakeRequest, LogChunk, LogLine, MAX_NAME_BYTES, Nonce, ReasonCode,
+    RequestKind, S2C, SessionId, SessionKey, SessionRequest, decode_s2c, derive_conn_key,
+    derive_data_key, derive_session_key, encode_c2s, verify_message,
 };
 use tokio::net::UdpSocket;
 use tokio::sync::{MutexGuard, mpsc, oneshot};
@@ -217,6 +217,14 @@ pub(crate) enum Unsolicited {
         /// The event.
         event: Event,
     },
+
+    /// A `LOG_DATA` chunk of a stored log the C5 pushes.
+    LogData {
+        /// Connection the chunk belongs to (the current one).
+        conn_id: u32,
+        /// The chunk.
+        chunk: LogChunk,
+    },
 }
 
 /// State shared with the reader task.
@@ -320,6 +328,17 @@ impl Shared {
                     decoded.header.txid,
                     conn_id,
                     Unsolicited::Event { conn_id, event },
+                );
+
+                return;
+            }
+            S2C::LogData { conn_id, chunk } => {
+                self.dispatch_unsolicited(
+                    src,
+                    datagram,
+                    decoded.header.txid,
+                    conn_id,
+                    Unsolicited::LogData { conn_id, chunk },
                 );
 
                 return;

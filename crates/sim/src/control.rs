@@ -40,10 +40,10 @@ use std::time::{Duration, Instant};
 
 use protocol::{
     Auth, C2S, CaptureState, ConnKey, ControlType, DATA_FLAG_ENCRYPTED, DataKey, DeviceId, Event,
-    HandshakeMode, HandshakeRequest, HandshakeResponse, Header, LogLevel, LogLine, LogSource,
-    MAX_LOG_TEXT_BYTES, Nonce, ReasonCode, ReplayVerdict, ReplayWindow, S2C, SessionId,
-    SessionRequest, decode_c2s, derive_conn_key, derive_data_key, derive_session_key, device_param,
-    encode_s2c, verify_handshake, verify_message,
+    HandshakeMode, HandshakeRequest, HandshakeResponse, Header, LOG_PART_MORE, LogLevel, LogLine,
+    LogSource, MAX_LOG_LINE_BYTES, MAX_LOG_PART_BYTES, Nonce, ReasonCode, ReplayVerdict,
+    ReplayWindow, S2C, SessionId, SessionRequest, decode_c2s, derive_conn_key, derive_data_key,
+    derive_session_key, device_param, encode_s2c, verify_handshake, verify_message,
 };
 use rand::SeedableRng;
 use rand::rngs::StdRng;
@@ -147,6 +147,10 @@ pub(crate) struct Server {
     /// Random id of the simulated AG32 boot, changed by `REBOOT_AG32`.
     ag32_boot_id: u32,
 
+    /// Whether `RECORD_NEXT_BOOT` armed a recording; the simulator keeps no
+    /// stored logs, so this only shows in `DEVICE_INFO`.
+    recording_armed: bool,
+
     /// While set and in the future, the simulator ignores all control
     /// traffic and sends no `DISCOVERY` (setup-mode boot).
     silent_until: Option<Instant>,
@@ -196,6 +200,7 @@ impl Server {
                 Duration::from_millis(config.self_test_ms),
             ),
             ag32_boot_id: random_u32(),
+            recording_armed: false,
             silent_until: None,
             session_seen: Vec::new(),
             run_baseline: 0,
@@ -667,17 +672,32 @@ impl Server {
         }
 
         let uptime_ms = u32::try_from(self.started.elapsed().as_millis()).unwrap_or(u32::MAX);
-        let text = truncate_text(text, MAX_LOG_TEXT_BYTES);
-        self.send_unsolicited(|conn_id| {
-            S2C::Log(LogLine {
-                conn_id,
-                source,
-                level,
-                dropped: 0,
-                uptime_ms,
-                text,
-            })
-        });
+        let text = truncate_text(text, MAX_LOG_LINE_BYTES);
+
+        // A line longer than one body goes out in parts, as the C5 sends it.
+        let parts: Vec<&[u8]> = text.as_bytes().chunks(MAX_LOG_PART_BYTES).collect();
+        let parts = if parts.is_empty() {
+            vec![&[][..]]
+        } else {
+            parts
+        };
+        let last = parts.len() - 1;
+
+        for (index, part) in parts.iter().enumerate() {
+            let flags = if index < last { LOG_PART_MORE } else { 0 };
+
+            self.send_unsolicited(|conn_id| {
+                S2C::Log(LogLine {
+                    conn_id,
+                    source,
+                    level,
+                    dropped: 0,
+                    uptime_ms,
+                    part: index as u8 | flags,
+                    text: part.to_vec(),
+                })
+            });
+        }
     }
 
     /// Announces a changed update status to the PC that started the update.

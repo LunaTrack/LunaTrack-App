@@ -18,8 +18,12 @@ pub const MAX_NAME_BYTES: usize = 32;
 pub const MAX_REASON_TEXT_BYTES: usize = 48;
 /// Maximum length of a firmware identity or update `version` string in bytes.
 pub const MAX_IDENTITY_BYTES: usize = 32;
-/// Maximum `LOG` text length in bytes.
-pub const MAX_LOG_TEXT_BYTES: usize = 200;
+/// Maximum text of one `LOG` part in bytes; a longer line comes in parts.
+pub const MAX_LOG_PART_BYTES: usize = 242;
+/// Maximum length of a whole log line in bytes, joined from its parts.
+pub const MAX_LOG_LINE_BYTES: usize = 512;
+/// Maximum record stream bytes in one log chunk (`LOG_READ` result, `LOG_DATA`).
+pub const MAX_LOG_CHUNK_DATA_BYTES: usize = 237;
 
 /// Flag: set on every C5 response.
 pub const FLAG_RESPONSE: u8 = 0x01;
@@ -76,6 +80,9 @@ pub enum ControlType {
     /// `UPDATE_STATUS` request.
     UpdateStatus = 0x0B,
 
+    /// `LOG_READ` request.
+    LogRead = 0x0C,
+
     /// `DISCOVERY` announcement.
     Discovery = 0x20,
 
@@ -102,6 +109,9 @@ pub enum ControlType {
 
     /// Unsolicited `EVENT`.
     Event = 0x84,
+
+    /// Unsolicited `LOG_DATA` chunk of a stored log.
+    LogData = 0x85,
 }
 
 impl TryFrom<u8> for ControlType {
@@ -120,6 +130,7 @@ impl TryFrom<u8> for ControlType {
             0x09 => Self::DeviceAction,
             0x0A => Self::UpdateBegin,
             0x0B => Self::UpdateStatus,
+            0x0C => Self::LogRead,
             0x20 => Self::Discovery,
             0x21 => Self::Handshake,
             0x22 => Self::Ping,
@@ -129,6 +140,7 @@ impl TryFrom<u8> for ControlType {
             0x82 => Self::EpochStarted,
             0x83 => Self::Log,
             0x84 => Self::Event,
+            0x85 => Self::LogData,
             other => return Err(UnknownValue(other)),
         })
     }
@@ -149,6 +161,7 @@ impl ControlType {
             Self::DeviceAction => "DEVICE_ACTION",
             Self::UpdateBegin => "UPDATE_BEGIN",
             Self::UpdateStatus => "UPDATE_STATUS",
+            Self::LogRead => "LOG_READ",
             Self::Discovery => "DISCOVERY",
             Self::Handshake => "HANDSHAKE",
             Self::Ping => "PING",
@@ -158,6 +171,7 @@ impl ControlType {
             Self::EpochStarted => "EPOCH_STARTED",
             Self::Log => "LOG",
             Self::Event => "EVENT",
+            Self::LogData => "LOG_DATA",
         }
     }
 }

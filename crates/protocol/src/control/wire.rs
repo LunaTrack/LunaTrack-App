@@ -55,12 +55,18 @@ impl BodyWriter {
 
     /// Writes a one-byte length prefix followed by the UTF-8 bytes.
     pub(crate) fn string(self, value: &str, max: usize) -> Result<Self, ControlError> {
+        self.short_bytes(value.as_bytes(), max)
+    }
+
+    /// Writes a one-byte length prefix followed by raw bytes, which need not be
+    /// UTF-8 on their own (a `LOG` part may end inside a character).
+    pub(crate) fn short_bytes(self, value: &[u8], max: usize) -> Result<Self, ControlError> {
         let len = u8::try_from(value.len())
             .ok()
             .filter(|&len| usize::from(len) <= max);
 
         match len {
-            Some(len) => Ok(self.u8(len).bytes(value.as_bytes())),
+            Some(len) => Ok(self.u8(len).bytes(value)),
             None => Err(ControlError::StringTooLong {
                 max,
                 actual: value.len(),
@@ -116,6 +122,11 @@ impl<'a> BodyReader<'a> {
 
     /// Reads a one-byte length prefix and that many UTF-8 bytes.
     pub(crate) fn string(&mut self, max: usize) -> Result<String, ControlError> {
+        String::from_utf8(self.short_bytes(max)?).map_err(|_| ControlError::InvalidUtf8)
+    }
+
+    /// Reads a one-byte length prefix and that many raw bytes.
+    pub(crate) fn short_bytes(&mut self, max: usize) -> Result<Vec<u8>, ControlError> {
         let len = usize::from(self.u8()?);
 
         // Check the declared length before allocating or reading.
@@ -125,7 +136,7 @@ impl<'a> BodyReader<'a> {
 
         let mut bytes = vec![0u8; len];
         Self::short(self.0.read_exact(&mut bytes))?;
-        String::from_utf8(bytes).map_err(|_| ControlError::InvalidUtf8)
+        Ok(bytes)
     }
 
     /// Consumes and returns all remaining bytes.

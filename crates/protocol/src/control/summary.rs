@@ -84,6 +84,13 @@ impl fmt::Display for C2S {
                         " bytes={} version={:?}",
                         update.image_bytes, update.version
                     ),
+                    RequestKind::LogRead(read) => write!(
+                        f,
+                        " area={} generation={} offset={}",
+                        read.area.name(),
+                        read.generation,
+                        read.offset
+                    ),
                     _ => Ok(()),
                 }
             }
@@ -171,14 +178,26 @@ impl fmt::Display for S2C {
                 write!(f, " text={reason_text:?}")
             }
 
-            Self::Log(line) => write!(
-                f,
-                "LOG conn={:#010x} source={} level={} text={:?}",
-                line.conn_id,
-                line.source.name(),
-                line.level.name(),
-                line.text
-            ),
+            Self::Log(line) => {
+                write!(
+                    f,
+                    "LOG conn={:#010x} source={} level={}",
+                    line.conn_id,
+                    line.source.name(),
+                    line.level.name()
+                )?;
+
+                // Only a line in parts says which part this is.
+                if line.part != 0 {
+                    write!(
+                        f,
+                        " part={}{}",
+                        line.part_index(),
+                        if line.more_parts() { "+" } else { "" }
+                    )?;
+                }
+                write!(f, " text={:?}", String::from_utf8_lossy(&line.text))
+            }
 
             Self::Event { conn_id, event } => {
                 write!(f, "EVENT conn={conn_id:#010x} event={}", event.name())?;
@@ -187,6 +206,17 @@ impl fmt::Display for S2C {
                 }
                 Ok(())
             }
+
+            Self::LogData { conn_id, chunk } => write!(
+                f,
+                "LOG_DATA conn={conn_id:#010x} area={} generation={} offset={} bytes={} total={}{}",
+                chunk.area.name(),
+                chunk.generation,
+                chunk.offset,
+                chunk.data.len(),
+                chunk.total,
+                if chunk.end { " end" } else { "" }
+            ),
         }
     }
 }
@@ -298,7 +328,8 @@ mod tests {
             level: LogLevel::Info,
             dropped: 0,
             uptime_ms: 1,
-            text: "hi".to_owned(),
+            part: 0,
+            text: b"hi".to_vec(),
         });
         let epoch = S2C::EpochStarted {
             conn_id: 0x1122_3344,

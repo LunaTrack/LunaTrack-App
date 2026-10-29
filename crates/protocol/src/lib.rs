@@ -21,10 +21,12 @@ pub mod sequencer;
 
 pub use control::bodies::{
     CAMERA_CONFIGURED, CAMERA_FAULT, CAMERA_PRESENT, ConfigEntry, ConfigOp, Configure,
-    DeviceAction, DeviceInfo, Event, FaultCode, IMAGE_AG32_PROGRAMMED, IMAGE_PROBE_ACTIVE,
-    IMAGE_ROLLED_BACK, IMAGE_TRIAL, LogLevel, LogLine, LogSource, PARAM_WILDCARD, SessionEntry,
-    SessionList, StatusResult, TARGET_GLOBAL, TARGET_STRING, UpdateBegin, UpdateError, UpdateState,
-    UpdateStatus, UpdateTicket, capture_param, device_param,
+    DeviceAction, DeviceInfo, Event, FaultCode, FaultTest, IMAGE_AG32_PROGRAMMED,
+    IMAGE_PROBE_ACTIVE, IMAGE_ROLLED_BACK, IMAGE_TRIAL, LOG_PART_INDEX, LOG_PART_MORE,
+    LOG_RECORDING_ARMED, LOG_RECORDING_ERASING, LOG_RECORDING_FULL, LOG_RECORDING_NOW,
+    LOG_RECORDING_STORED, LogArea, LogChunk, LogLevel, LogLine, LogRead, LogSource, PARAM_WILDCARD,
+    SessionEntry, SessionList, StatusResult, TARGET_GLOBAL, TARGET_STRING, UpdateBegin,
+    UpdateError, UpdateState, UpdateStatus, UpdateTicket, capture_param, device_param,
 };
 pub use control::codec::{
     Auth, C2S, ControlError, Decoded, HandshakeRequest, HandshakeResponse, Header, RequestKind,
@@ -35,6 +37,7 @@ pub use control::keys::{
     ConnKey, DEVICE_KEY_LEN, DataKey, KeyError, SessionKey, derive_conn_key, derive_data_key,
     derive_session_key, validate_device_key,
 };
+pub use control::records::{LogRecord, RECORD_HEADER_BYTES, parse_records};
 pub use control::replay::{ReplayVerdict, ReplayWindow};
 pub use control::types::*;
 pub use crc::{Crc32, crc32_iso_hdlc};

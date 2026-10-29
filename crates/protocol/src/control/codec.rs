@@ -19,7 +19,7 @@ use std::io::{self, Cursor};
 use byteorder::{LittleEndian, ReadBytesExt, WriteBytesExt};
 use hmac::Mac;
 
-use super::bodies::{Configure, DeviceAction, Event, LogLine, UpdateBegin};
+use super::bodies::{Configure, DeviceAction, Event, LogChunk, LogLine, LogRead, UpdateBegin};
 use super::keys::{ConnKey, new_mac};
 use super::types::{
     CONTROL_HEADER_BYTES, CONTROL_MAGIC, CONTROL_VERSION, CaptureState, ControlType,
@@ -198,6 +198,9 @@ pub enum RequestKind {
 
     /// `UPDATE_STATUS`.
     UpdateStatus,
+
+    /// `LOG_READ`.
+    LogRead(LogRead),
 }
 
 impl RequestKind {
@@ -215,6 +218,7 @@ impl RequestKind {
             Self::DeviceAction(_) => ControlType::DeviceAction,
             Self::UpdateBegin(_) => ControlType::UpdateBegin,
             Self::UpdateStatus => ControlType::UpdateStatus,
+            Self::LogRead(_) => ControlType::LogRead,
         }
     }
 
@@ -357,6 +361,15 @@ pub enum S2C {
         /// The event.
         event: Event,
     },
+
+    /// Unsolicited `LOG_DATA`: a chunk of a stored log the C5 pushes after a
+    /// handshake.
+    LogData {
+        /// Connection id.
+        conn_id: u32,
+        /// The chunk.
+        chunk: LogChunk,
+    },
 }
 
 /// Trailer selection for encoding.
@@ -439,6 +452,7 @@ impl C2S {
                     | RequestKind::ConfigureDevice(configure) => configure.write(body)?,
                     RequestKind::DeviceAction(action) => action.write(body),
                     RequestKind::UpdateBegin(update) => update.write(body)?,
+                    RequestKind::LogRead(read) => read.write(body),
                     RequestKind::Ping
                     | RequestKind::Status
                     | RequestKind::Start
@@ -582,6 +596,13 @@ impl S2C {
                 flags: 0,
                 class: AuthClass::Connection,
                 body: event.write(body.u32(*conn_id))?.into_inner(),
+            },
+
+            Self::LogData { conn_id, chunk } => Frame {
+                control_type: ControlType::LogData,
+                flags: 0,
+                class: AuthClass::Connection,
+                body: chunk.write(body.u32(*conn_id))?.into_inner(),
             },
         })
     }
@@ -815,12 +836,11 @@ fn c2s_rules(control_type: ControlType, flags: u8) -> Result<bool, ControlError>
 
     let (allowed_flags, trailer) = match control_type {
         Status | ConfigureCapture | StartCapture | StopCapture | RestartCapture
-        | ConfigureDevice | DeviceInfo | DeviceAction | UpdateBegin | UpdateStatus | Ping => {
-            (0, true)
-        }
+        | ConfigureDevice | DeviceInfo | DeviceAction | UpdateBegin | UpdateStatus | LogRead
+        | Ping => (0, true),
         Handshake => (FLAG_MODE | FLAG_ENCRYPT_DATA, true),
         Probe => (0, false),
-        Discovery | Ack | Nack | EpochStarted | Log | Event => {
+        Discovery | Ack | Nack | EpochStarted | Log | Event | LogData => {
             return Err(ControlError::WrongDirection(control_type));
         }
     };
@@ -847,9 +867,10 @@ fn s2c_rules(control_type: ControlType, flags: u8) -> Result<bool, ControlError>
         ),
         Ping | Ack | EpochStarted => (flags == FLAG_RESPONSE, true),
         Nack => (flags == FLAG_RESPONSE | FLAG_NACK, true),
-        Log | Event => (flags == 0, true),
+        Log | Event | LogData => (flags == 0, true),
         Status | ConfigureCapture | StartCapture | StopCapture | RestartCapture
-        | ConfigureDevice | DeviceInfo | DeviceAction | UpdateBegin | UpdateStatus | Probe => {
+        | ConfigureDevice | DeviceInfo | DeviceAction | UpdateBegin | UpdateStatus | LogRead
+        | Probe => {
             return Err(ControlError::WrongDirection(control_type));
         }
     };
@@ -940,6 +961,7 @@ pub fn decode_c2s(datagram: &[u8]) -> Result<Decoded<C2S>, ControlError> {
                 ControlType::DeviceAction => RequestKind::DeviceAction(DeviceAction::read(&mut r)?),
                 ControlType::UpdateBegin => RequestKind::UpdateBegin(UpdateBegin::read(&mut r)?),
                 ControlType::UpdateStatus => RequestKind::UpdateStatus,
+                ControlType::LogRead => RequestKind::LogRead(LogRead::read(&mut r)?),
 
                 // `c2s_rules` already rejected every other type; keep this an
                 // error rather than a silent default if the rules ever drift.
@@ -1034,6 +1056,11 @@ pub fn decode_s2c(datagram: &[u8]) -> Result<Decoded<S2C>, ControlError> {
         ControlType::Event => S2C::Event {
             conn_id: r.u32()?,
             event: Event::read(&mut r)?,
+        },
+
+        ControlType::LogData => S2C::LogData {
+            conn_id: r.u32()?,
+            chunk: LogChunk::read(&mut r)?,
         },
 
         // `s2c_rules` already rejected every other type; keep this an error

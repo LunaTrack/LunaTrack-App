@@ -1,6 +1,7 @@
 //! Typed bodies of the amended control v2: configure entries, device actions,
-//! update requests, `LOG` and `EVENT`, and the `ACK` results of `STATUS`,
-//! `DEVICE_INFO`, `LIST_SESSIONS`, `UPDATE_BEGIN` and `UPDATE_STATUS`.
+//! update requests, `LOG`, `EVENT`, `LOG_READ` and the log chunk of `LOG_DATA`,
+//! and the `ACK` results of `STATUS`, `DEVICE_INFO`, `LIST_SESSIONS`,
+//! `UPDATE_BEGIN`, `UPDATE_STATUS` and `LOG_READ`.
 //!
 //! Request tails and unsolicited messages are part of [`C2S`](super::codec::C2S)
 //! and [`S2C`](super::codec::S2C). `ACK` results stay opaque bytes in
@@ -9,8 +10,8 @@
 
 use super::codec::ControlError;
 use super::types::{
-    CaptureState, DeviceId, MAX_IDENTITY_BYTES, MAX_LOG_TEXT_BYTES, MAX_NAME_BYTES, SessionId,
-    UnknownValue,
+    CaptureState, DeviceId, MAX_IDENTITY_BYTES, MAX_LOG_CHUNK_DATA_BYTES, MAX_LOG_PART_BYTES,
+    MAX_NAME_BYTES, SessionId, UnknownValue,
 };
 use super::wire::{BodyReader, BodyWriter};
 
@@ -344,6 +345,31 @@ pub enum DeviceAction {
     /// Remove a session, or every other one when zero.
     RevokeSession(SessionId),
 
+    /// Confirm that the PC holds a pushed log area of this generation, so the
+    /// C5 stops pushing it.
+    LogDelivered {
+        /// The area.
+        area: LogArea,
+        /// Its generation.
+        generation: u32,
+    },
+
+    /// Arm (or disarm) the one-shot flash recording of the next boot.
+    RecordNextBoot {
+        /// `true` arms, `false` disarms.
+        arm: bool,
+    },
+
+    /// Erase the fault history, the recording, the previous boot log and the
+    /// delivered marks; `confirm` must be [`CONFIRM_VALUE`](super::types::CONFIRM_VALUE).
+    ClearLogs {
+        /// Confirmation value.
+        confirm: u32,
+    },
+
+    /// Crash the C5 on purpose to test the fault history; needs `DEBUG_ENABLE`.
+    TestFault(FaultTest),
+
     /// An action number this crate does not know; the C5 answers `UNSUPPORTED`.
     Other {
         /// Action number.
@@ -363,6 +389,10 @@ impl DeviceAction {
             Self::FactoryReset { .. } => 4,
             Self::ListSessions => 5,
             Self::RevokeSession(_) => 6,
+            Self::LogDelivered { .. } => 7,
+            Self::RecordNextBoot { .. } => 8,
+            Self::ClearLogs { .. } => 9,
+            Self::TestFault(_) => 10,
             Self::Other { action, .. } => *action,
         }
     }
@@ -376,6 +406,10 @@ impl DeviceAction {
             Self::FactoryReset { .. } => "FACTORY_RESET",
             Self::ListSessions => "LIST_SESSIONS",
             Self::RevokeSession(_) => "REVOKE_SESSION",
+            Self::LogDelivered { .. } => "LOG_DELIVERED",
+            Self::RecordNextBoot { .. } => "RECORD_NEXT_BOOT",
+            Self::ClearLogs { .. } => "CLEAR_LOGS",
+            Self::TestFault(_) => "TEST_FAULT",
             Self::Other { .. } => "UNKNOWN",
         }
     }
@@ -386,6 +420,10 @@ impl DeviceAction {
         match self {
             Self::FactoryReset { confirm } => w.u32(*confirm),
             Self::RevokeSession(session_id) => w.bytes(&session_id.0),
+            Self::LogDelivered { area, generation } => w.u8(*area as u8).u32(*generation),
+            Self::RecordNextBoot { arm } => w.u8(u8::from(*arm)),
+            Self::ClearLogs { confirm } => w.u32(*confirm),
+            Self::TestFault(kind) => w.u8(*kind as u8),
             Self::Other { args, .. } => w.bytes(args),
             _ => w,
         }
@@ -399,6 +437,13 @@ impl DeviceAction {
             4 => Self::FactoryReset { confirm: r.u32()? },
             5 => Self::ListSessions,
             6 => Self::RevokeSession(SessionId(r.array()?)),
+            7 => Self::LogDelivered {
+                area: read_enum(r, "unknown log area")?,
+                generation: r.u32()?,
+            },
+            8 => Self::RecordNextBoot { arm: r.flag()? },
+            9 => Self::ClearLogs { confirm: r.u32()? },
+            10 => Self::TestFault(read_enum(r, "unknown test fault")?),
 
             // Unknown actions still parse, so the C5 can answer UNSUPPORTED.
             action => Self::Other {
@@ -611,8 +656,25 @@ wire_enum! {
         CaptureLoop = 6 => "capture fault loop",
         /// No Wi-Fi credentials stored.
         NoCredentials = 7 => "no Wi-Fi credentials",
+        /// The last boot ended in a panic.
+        Panic = 8 => "panic",
+        /// The last boot ended in a watchdog reset.
+        Watchdog = 9 => "watchdog reset",
+        /// The last boot ended in a brownout.
+        Brownout = 10 => "brownout",
     }
 }
+
+/// Log flag: a recording is armed for the next boot.
+pub const LOG_RECORDING_ARMED: u8 = 0x01;
+/// Log flag: this boot is being recorded to flash.
+pub const LOG_RECORDING_NOW: u8 = 0x02;
+/// Log flag: a recording of an earlier boot is stored.
+pub const LOG_RECORDING_STORED: u8 = 0x04;
+/// Log flag: the recording area is full.
+pub const LOG_RECORDING_FULL: u8 = 0x08;
+/// Log flag: the recording area is being erased.
+pub const LOG_RECORDING_ERASING: u8 = 0x10;
 
 /// `DEVICE_INFO` result.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -641,6 +703,10 @@ pub struct DeviceInfo {
     pub name: String,
     /// [`IMAGE_TRIAL`], [`IMAGE_ROLLED_BACK`], [`IMAGE_AG32_PROGRAMMED`], [`IMAGE_PROBE_ACTIVE`].
     pub image_flags: u8,
+    /// Number of this C5 boot; it never restarts, so it names the boot's logs.
+    pub boot_number: u32,
+    /// `LOG_RECORDING_*` flags.
+    pub log_flags: u8,
 }
 
 impl DeviceInfo {
@@ -659,6 +725,8 @@ impl DeviceInfo {
             .string(&self.ag32_identity, MAX_IDENTITY_BYTES)?
             .string(&self.name, MAX_NAME_BYTES)?
             .u8(self.image_flags)
+            .u32(self.boot_number)
+            .u8(self.log_flags)
             .into_inner())
     }
 
@@ -678,6 +746,8 @@ impl DeviceInfo {
                 ag32_identity: r.string(MAX_IDENTITY_BYTES)?,
                 name: r.string(MAX_NAME_BYTES)?,
                 image_flags: r.u8()?,
+                boot_number: r.u32()?,
+                log_flags: r.u8()?,
             })
         })
     }
@@ -890,7 +960,14 @@ wire_enum! {
     }
 }
 
-/// `LOG` body.
+/// `part` bit: more parts of the line follow.
+pub const LOG_PART_MORE: u8 = 0x80;
+/// `part` bits: the part index from 0.
+pub const LOG_PART_INDEX: u8 = 0x7F;
+
+/// `LOG` body: one part of a line. A line longer than one body comes as
+/// consecutive parts that repeat the line fields; the client joins the texts
+/// before decoding them as UTF-8.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LogLine {
     /// Connection id.
@@ -903,18 +980,32 @@ pub struct LogLine {
     pub dropped: u16,
     /// Source uptime, milliseconds.
     pub uptime_ms: u32,
-    /// Text without a line terminator, at most 200 bytes.
-    pub text: String,
+    /// [`LOG_PART_INDEX`] and [`LOG_PART_MORE`]; 0 for a line in one part.
+    pub part: u8,
+    /// Text of this part, at most 242 bytes, without a line terminator. Raw
+    /// bytes: a part may end inside a UTF-8 character.
+    pub text: Vec<u8>,
 }
 
 impl LogLine {
+    /// Index of this part, from 0.
+    pub fn part_index(&self) -> u8 {
+        self.part & LOG_PART_INDEX
+    }
+
+    /// Whether more parts of the line follow.
+    pub fn more_parts(&self) -> bool {
+        self.part & LOG_PART_MORE != 0
+    }
+
     pub(crate) fn write(&self, w: BodyWriter) -> Result<BodyWriter, ControlError> {
         w.u32(self.conn_id)
             .u8(self.source as u8)
             .u8(self.level as u8)
             .u16(self.dropped)
             .u32(self.uptime_ms)
-            .string(&self.text, MAX_LOG_TEXT_BYTES)
+            .u8(self.part)
+            .short_bytes(&self.text, MAX_LOG_PART_BYTES)
     }
 
     pub(crate) fn read(r: &mut BodyReader<'_>) -> Result<Self, ControlError> {
@@ -924,7 +1015,129 @@ impl LogLine {
             level: read_enum(r, "unknown log level")?,
             dropped: r.u16()?,
             uptime_ms: r.u32()?,
-            text: r.string(MAX_LOG_TEXT_BYTES)?,
+            part: r.u8()?,
+            text: r.short_bytes(MAX_LOG_PART_BYTES)?,
+        })
+    }
+}
+
+wire_enum! {
+    /// A stored log, as `LOG_READ` and `LOG_DATA` name it.
+    pub enum LogArea {
+        /// The last 32 faults.
+        Faults = 0 => "faults",
+        /// The one-shot flash recording of a boot.
+        Recording = 1 => "recording",
+        /// The log of the boot before this one.
+        PreviousBoot = 2 => "previous boot",
+        /// The log of this boot so far.
+        CurrentBoot = 3 => "this boot",
+    }
+}
+
+wire_enum! {
+    /// What `TEST_FAULT` does.
+    pub enum FaultTest {
+        /// An illegal instruction: a panic.
+        Panic = 0 => "panic",
+        /// Interrupts blocked until the interrupt watchdog resets the C5.
+        Watchdog = 1 => "watchdog",
+    }
+}
+
+/// `LOG_READ` body after `conn_id`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LogRead {
+    /// The area.
+    pub area: LogArea,
+    /// Generation to read, 0 for whatever the area holds now.
+    pub generation: u32,
+    /// Offset in the area's record stream.
+    pub offset: u32,
+}
+
+impl LogRead {
+    pub(crate) fn write(&self, w: BodyWriter) -> BodyWriter {
+        w.u8(self.area as u8).u32(self.generation).u32(self.offset)
+    }
+
+    pub(crate) fn read(r: &mut BodyReader<'_>) -> Result<Self, ControlError> {
+        Ok(Self {
+            area: read_enum(r, "unknown log area")?,
+            generation: r.u32()?,
+            offset: r.u32()?,
+        })
+    }
+}
+
+/// Log chunk `flags` bit: the chunk reaches the end of the area as it is now.
+const LOG_CHUNK_END: u8 = 0x01;
+
+/// Log chunk: the `ACK` result of `LOG_READ` and the body of `LOG_DATA` after
+/// `conn_id`. Its data may end inside a record; the next chunk continues it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LogChunk {
+    /// The area.
+    pub area: LogArea,
+    /// Whether the chunk reaches the end of the area as it is now.
+    pub end: bool,
+    /// Generation of the area.
+    pub generation: u32,
+    /// Offset of the first data byte.
+    pub offset: u32,
+    /// End offset of the area as it is now.
+    pub total: u32,
+    /// Record stream bytes, at most 237.
+    pub data: Vec<u8>,
+}
+
+impl LogChunk {
+    /// Encodes the chunk, as a `LOG_READ` result.
+    pub fn encode(&self) -> Result<Vec<u8>, ControlError> {
+        Ok(self.write(BodyWriter::new())?.into_inner())
+    }
+
+    /// Decodes a `LOG_READ` result.
+    pub fn decode(bytes: &[u8]) -> Result<Self, ControlError> {
+        decode_whole(bytes, Self::read)
+    }
+
+    pub(crate) fn write(&self, w: BodyWriter) -> Result<BodyWriter, ControlError> {
+        if self.data.len() > MAX_LOG_CHUNK_DATA_BYTES {
+            return Err(ControlError::BadBody("log chunk longer than 237 bytes"));
+        }
+        Ok(w.u8(self.area as u8)
+            .u8(if self.end { LOG_CHUNK_END } else { 0 })
+            .u32(self.generation)
+            .u32(self.offset)
+            .u32(self.total)
+            .bytes(&self.data))
+    }
+
+    pub(crate) fn read(r: &mut BodyReader<'_>) -> Result<Self, ControlError> {
+        let area = read_enum(r, "unknown log area")?;
+        let flags = r.u8()?;
+
+        // Only bit 0 is defined.
+        if flags & !LOG_CHUNK_END != 0 {
+            return Err(ControlError::BadBody("invalid log chunk flags"));
+        }
+
+        let generation = r.u32()?;
+        let offset = r.u32()?;
+        let total = r.u32()?;
+        let data = r.rest()?;
+        if data.len() > MAX_LOG_CHUNK_DATA_BYTES {
+            return Err(ControlError::BadBody("log chunk longer than 237 bytes"));
+        }
+
+        Ok(Self {
+            area,
+            end: flags & LOG_CHUNK_END != 0,
+            generation,
+            offset,
+            total,
+            data,
         })
     }
 }

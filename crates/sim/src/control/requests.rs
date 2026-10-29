@@ -5,14 +5,18 @@ use std::time::{Duration, Instant};
 
 use protocol::{
     CAMERA_CONFIGURED, CAMERA_PRESENT, CONFIRM_VALUE, CaptureState, Configure, ControlType,
-    DeviceAction, DeviceInfo, Event, LogLevel, LogSource, ReasonCode, RequestKind, S2C,
-    SessionEntry, SessionId, SessionList, StatusResult, UpdateBegin,
+    DeviceAction, DeviceInfo, Event, LOG_RECORDING_ARMED, LogArea, LogChunk, LogLevel, LogRead,
+    LogSource, ReasonCode, RequestKind, S2C, SessionEntry, SessionId, SessionList, StatusResult,
+    UpdateBegin,
 };
 
 use super::{Pending, Server, nack, next_epoch, random_u32};
 use crate::params::{Domain, NO_DETAIL};
 use crate::shared::lock;
 use crate::update::MAX_IMAGE_BYTES;
+
+/// The boot number the simulator reports: it never restarts its logs.
+const SIM_BOOT_NUMBER: u32 = 1;
 
 /// AG32 identity reported by `DEVICE_INFO`.
 const AG32_IDENTITY: &str = "sim-ag32.00000000";
@@ -127,6 +131,7 @@ impl Server {
                 }
             }
             RequestKind::DeviceInfo => self.on_device_info(txid),
+            RequestKind::LogRead(read) => self.on_log_read(txid, read),
             RequestKind::DeviceAction(action) => self.on_device_action(txid, action, now),
             RequestKind::UpdateBegin(begin) => self.on_update_begin(txid, &begin),
             RequestKind::UpdateStatus => match self.update.status().encode() {
@@ -192,6 +197,12 @@ impl Server {
             ag32_identity: AG32_IDENTITY.to_owned(),
             name: self.params.name().to_owned(),
             image_flags: self.update.image_flags(),
+            boot_number: SIM_BOOT_NUMBER,
+            log_flags: if self.recording_armed {
+                LOG_RECORDING_ARMED
+            } else {
+                0
+            },
         };
 
         match info.encode() {
@@ -360,6 +371,44 @@ impl Server {
         });
     }
 
+    /// `LOG_READ`: every area is empty in the simulator. This boot is
+    /// generation [`SIM_BOOT_NUMBER`], the others hold nothing (generation 0).
+    fn on_log_read(&mut self, txid: u32, read: LogRead) {
+        let held = if read.area == LogArea::CurrentBoot {
+            SIM_BOOT_NUMBER
+        } else {
+            0
+        };
+
+        if read.generation != 0 && read.generation != held {
+            self.refuse(
+                txid,
+                ControlType::LogRead,
+                ReasonCode::InvalidParam,
+                "no such generation",
+            );
+            return;
+        }
+
+        let chunk = LogChunk {
+            area: read.area,
+            end: true,
+            generation: held,
+            offset: read.offset,
+            total: 0,
+            data: Vec::new(),
+        };
+        match chunk.encode() {
+            Ok(result) => self.ack(txid, ControlType::LogRead, result),
+            Err(_) => self.refuse(
+                txid,
+                ControlType::LogRead,
+                ReasonCode::Failed,
+                "encode failed",
+            ),
+        }
+    }
+
     // -----------------------------------------------------------------
     // DEVICE_ACTION
 
@@ -406,6 +455,36 @@ impl Server {
             }
             DeviceAction::ListSessions => self.on_list_sessions(txid, now),
             DeviceAction::RevokeSession(session_id) => self.on_revoke_session(txid, session_id),
+
+            // The simulator keeps no stored logs: nothing is pushed, so
+            // nothing can be confirmed, and recording only sets the flag.
+            DeviceAction::LogDelivered { .. } => {
+                self.refuse(
+                    txid,
+                    TYPE,
+                    ReasonCode::InvalidParam,
+                    "not a current pushed area",
+                );
+            }
+            DeviceAction::RecordNextBoot { arm } => {
+                self.recording_armed = arm;
+                self.ack(txid, TYPE, Vec::new());
+            }
+            DeviceAction::ClearLogs { confirm } => {
+                if confirm != CONFIRM_VALUE {
+                    self.refuse(txid, TYPE, ReasonCode::Denied, "wrong confirmation");
+                } else {
+                    self.ack(txid, TYPE, Vec::new());
+                }
+            }
+            DeviceAction::TestFault(_) => {
+                self.refuse(
+                    txid,
+                    TYPE,
+                    ReasonCode::Unsupported,
+                    "the simulator does not crash",
+                );
+            }
             DeviceAction::Other { .. } => {
                 self.refuse(txid, TYPE, ReasonCode::Unsupported, "unknown action");
             }

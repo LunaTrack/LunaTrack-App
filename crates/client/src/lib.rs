@@ -27,6 +27,7 @@ pub mod session;
 mod firmware;
 mod packets;
 mod receiver;
+mod stored_logs;
 mod supervisor;
 mod util;
 

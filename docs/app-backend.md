@@ -295,20 +295,33 @@ whether the connection is encrypted. `Connection::is_encrypted()` reports it, an
   [`DATA_RECORD.md`](../spec/v2/DATA_RECORD.md#encryption). Section 14, item 15,
   applies.
 
-### 6.7 LOG and EVENT
+### 6.7 LOG, EVENT and LOG_DATA
 
-The C5 sends `LOG` and `EVENT` as unsolicited control datagrams and never expects
+The C5 sends `LOG`, `EVENT` and `LOG_DATA` as unsolicited control datagrams and never expects
 an answer. The control socket accepts one only if its trailer verifies under the
 connection key, it comes from the connection's server, its `conn_id` is the current
 one, and its txid is greater than the last one accepted on that connection. Any
 other copy is dropped without a reply, so a replayed or reordered message does
 nothing.
 
-- **`LOG`.** Each line goes to `tracing` with the target `device`, and to the UI
-  log as `[C5] text` or `[AG32] text`. A line that follows dropped lines gets
-  `(N earlier lines dropped)`. The levels map as follows: error to `Error`,
-  warning to `Warn`, and info and debug to `Info`, because the UI has no debug
-  level.
+- **`LOG`.** A line longer than one datagram comes in parts, which
+  `stored_logs::LineJoiner` joins before the text is decoded as UTF-8; a line
+  with a lost part is shown with `[incomplete]`. Each line goes to `tracing`
+  with the target `device`, and to the UI log as `[C5] text` or `[AG32] text`.
+  A line that follows dropped lines gets `(N earlier lines dropped)`. The
+  levels map as follows: error to `Error`, warning to `Warn`, and info and debug
+  to `Info`, because the UI has no debug level.
+- **`LOG_DATA`.** After a handshake the C5 pushes the stored logs this PC has
+  not confirmed yet: the fault history, the log of a previous boot that died,
+  and a flash recording (the HDL repository's `docs/DIAGNOSTIC_LOGS.md`).
+  `stored_logs::PushCollector` collects the chunks by area and generation.
+  When an area's last chunk arrives, a task reads the lost chunks again with
+  `LOG_READ`, saves the area as `<area>-<generation>.bin` (the record stream)
+  and `.txt` (one line per record) under
+  `state_dir/device-logs/<device id>/`, and, once the area is whole, confirms
+  it with `DEVICE_ACTION` `LOG_DELIVERED`, so the C5 stops pushing it. The UI
+  log names the saved file. An area cut short by the end of the connection is
+  pushed again on the next one.
 - **`EVENT`.** Every event is traced first. Only events of the current connection
   act, and a late event from an older connection is ignored.
   - `CaptureState` updates the capture view as a `PONG` would. The ping loop then
@@ -318,7 +331,8 @@ nothing.
     (`update_status_cached`).
 
 A lost `LOG` or `EVENT` is not retransmitted. The spec recovers the device state
-through `STATUS` and `DEVICE_INFO` instead.
+through `STATUS` and `DEVICE_INFO` instead, and a lost `LOG_DATA` chunk through
+`LOG_READ`.
 
 ### 6.8 Typed requests
 
