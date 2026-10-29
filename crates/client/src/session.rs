@@ -482,8 +482,8 @@ impl Client {
     /// `LIST_SESSIONS` has any).
     ///
     /// After an action that restarts the C5 the connection is marked lost at
-    /// once (see [`reboot`](Self::reboot)); a `REBOOT_AG32` leaves it up but
-    /// stopped.
+    /// once (see [`reboot`](Self::reboot)); a `REBOOT_AG32` leaves a plaintext
+    /// one up but stopped, and an encrypted one lost too.
     pub async fn device_action(&self, action: DeviceAction) -> Result<Vec<u8>, ClientError> {
         let acked = self
             .inner
@@ -502,7 +502,9 @@ impl Client {
     }
 
     /// Resets the AG32 and re-sends the saved capture profile. Capture ends
-    /// stopped; start it again.
+    /// stopped; start it again. On an encrypted connection the device answers
+    /// at once and ends the connection, so the session goes `Offline` and the
+    /// automatic connection reconnects; `AG32_REBOOTED` arrives on the new one.
     pub async fn reboot_ag32(&self) -> Result<(), ClientError> {
         self.device_action(DeviceAction::RebootAg32)
             .await
@@ -1517,10 +1519,25 @@ impl Inner {
                 self.go_offline(generation, "device was reset to factory settings; offline");
             }
 
-            // The AG32 reset stops capture; the connection stays.
+            // The AG32 reset stops capture. A plaintext connection stays; an
+            // encrypted one ends right after the ACK, because the new AG32
+            // boot repeats its epochs under the connection's data key.
             DeviceAction::RebootAg32 => {
                 self.receiver.stop();
-                self.set_connected(generation, CaptureView::Stopped, None);
+
+                let encrypted = lock(&self.session)
+                    .active
+                    .as_ref()
+                    .and_then(|a| a.conn.as_ref())
+                    .is_some_and(|conn| conn.is_encrypted());
+                if encrypted {
+                    self.go_offline(
+                        generation,
+                        "AG32 rebooting; the device ends encrypted connections for it; offline",
+                    );
+                } else {
+                    self.set_connected(generation, CaptureView::Stopped, None);
+                }
             }
 
             // A test fault crashes the C5 200 ms after its answer.

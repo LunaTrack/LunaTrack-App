@@ -382,7 +382,7 @@ firmware must match them or the spec must adopt them.
 | `RESET` with targets | Names the targets in its reply (value 0), since a full expansion would not fit in one datagram. | `reset` |
 | Saved values | They stand in for NVS. `REBOOT` reloads them, so an unsaved `SET` is lost and a saved one survives. | `ParamStore::reboot` |
 | Lowering `DATA_ENCRYPTION` | Needs `CONFIRM`, affects later connections only, and sends a warning `LOG` and `EVENT` `ENCRYPTION_POLICY`. | `on_configure` |
-| Encrypted connection and `REBOOT_AG32` | Survives. The spec ends it. The epoch only grows, so no counter block repeats. | `finish_ag32_reboot` |
+| Encrypted connection and `REBOOT_AG32` | `ACK` at once, then the connection ends and the AG32 reboots without simulated time, as the spec says. No `AG32_REBOOTED` follows, because nobody is connected then. | `on_device_action` |
 | Restart silence | `ENTER_SETUP` and `FACTORY_RESET` stay silent (no `DISCOVERY`, no `PROBE` answers) for `setup_silence_ms`. `REBOOT` does not. | `restart_c5` |
 | `LOG` and `EVENT` txids | One counter per connection from 1, flags 0, attempt 1. Sent once, never cached. | `send_unsolicited` |
 | `UPDATE_PROGRESS` | Sent only to the connection that started the update, on each state change and for each 64 KiB received. | `pump_update_progress` |
@@ -409,11 +409,9 @@ describes in [`CONTROL_UDP.md`](../spec/v2/CONTROL_UDP.md#data-encryption) and
   as the AG32 does it. A record whose CRC is corrupted on purpose (section 7.4)
   therefore still fails the check after the receiver decrypts it.
 - **Counter blocks.** The spec requires the C5 to end an encrypted connection
-  before a counter block would repeat. The simulator does not do that. It keeps
-  the connection through `REBOOT_AG32` (below), its epoch wraps only after 65,535
-  starts, and sequence numbers wrap at 2^32, which no run reaches.
-- **Deviation.** An encrypted connection survives `REBOOT_AG32` in the simulator.
-  The spec says the C5 ends it. The spec or the simulator must change.
+  before a counter block would repeat. The simulator ends it on `REBOOT_AG32`
+  as the spec says; its epoch wraps only after 65,535 starts, and sequence
+  numbers wrap at 2^32, which no run reaches, so it does not end it for those.
 - **Counter.** `SimStats::records_encrypted` counts the records encrypted before
   sending. A duplicate is the same bytes, so it is counted once.
 
@@ -463,7 +461,7 @@ update. The AG32 values are fixed placeholders.
 | Action | Simulator behaviour |
 | --- | --- |
 | `REBOOT` | `ACK`, then the connection ends. The saved settings are reloaded. |
-| `REBOOT_AG32` | Capture stops after the simulated AG32 time, and `ACK` follows. The AG32 boot is announced with `EVENT` `AG32_REBOOTED` and a `LOG` line. The connection stays up (section 6.9). |
+| `REBOOT_AG32` | Plaintext connection: `ACK` at once; capture stops and, after the simulated AG32 time, the AG32 boot is announced with `EVENT` `AG32_REBOOTED` and a `LOG` line. The connection stays up. Encrypted connection: `ACK` at once, then the connection ends (section 6.9). |
 | `ENTER_SETUP` | `ACK`, then the connection ends, and the simulator is silent for `setup_silence_ms`. |
 | `FACTORY_RESET` | Needs `confirm` = `0x4D524643` (`CFRM`), otherwise `DENIED`. Then `ACK`, the connection ends, the session store is cleared and the settings return to their defaults. The device key stays. The simulator is silent for `setup_silence_ms`. |
 | `LIST_SESSIONS` | `ACK` with `total` (u8), then per session its id, `idle_s` (u32) and the `current` flag. The store holds at most `SESSION_CAPACITY` (8). |
@@ -691,8 +689,6 @@ Not tested directly:
   ([`CONTROL_UDP.md`](../spec/v2/CONTROL_UDP.md), implementation status). It must
   implement the same server behaviour as this simulator. The decisions in sections
   6.8 to 6.13 belong in the spec or in the firmware.
-- **Encryption across `REBOOT_AG32`.** The simulator keeps an encrypted connection
-  through this action, and the spec ends it (section 6.9).
 - **Simulated values.** The C5 and AG32 counters, the Wi-Fi fields and most
   parameters have no hardware behind them (sections 6.8 and 6.10). The PC must not
   treat them as measurements.

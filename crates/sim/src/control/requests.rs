@@ -356,7 +356,7 @@ impl Server {
                 self.ack(pending.txid, ControlType::StopCapture, Vec::new());
                 self.send_log(LogSource::C5, LogLevel::Info, "capture stopped");
             }
-            ControlType::DeviceAction => self.finish_ag32_reboot(pending.txid),
+            ControlType::DeviceAction => self.finish_ag32_reboot(),
             request => {
                 let (mut epoch, mut sent) = (0, 0);
                 self.shared.stat(|s| {
@@ -393,8 +393,21 @@ impl Server {
         }
     }
 
-    /// The simulated AG32 is back: new boot id, `ACK`, then the news.
-    fn finish_ag32_reboot(&mut self, txid: u32) {
+    /// The simulated AG32 is back: a new boot id, then the news. The `ACK`
+    /// went out with the request.
+    fn finish_ag32_reboot(&mut self) {
+        let boot_id = self.reboot_ag32_state();
+
+        self.send_log(LogSource::Ag32, LogLevel::Info, "sim AG32 booted");
+        self.send_event(Event::Ag32Rebooted {
+            boot_id,
+            reset_cause: 1,
+        });
+    }
+
+    /// A new simulated AG32 boot: a new boot id, capture stopped, and no
+    /// memory of the cameras it left out. Returns the boot id.
+    fn reboot_ag32_state(&mut self) -> u32 {
         let boot_id = loop {
             let id = random_u32();
             if id != self.ag32_boot_id {
@@ -403,7 +416,6 @@ impl Server {
         };
         self.ag32_boot_id = boot_id;
 
-        // A fresh AG32 has no memory of the cameras it left out.
         self.no_frames_faulted = [false; 3];
         self.no_frames_due = None;
 
@@ -411,12 +423,7 @@ impl Server {
             .stat(|s| s.capture_state = CaptureState::Stopped);
         self.shared.log("AG32 rebooted");
 
-        self.ack(txid, ControlType::DeviceAction, Vec::new());
-        self.send_log(LogSource::Ag32, LogLevel::Info, "sim AG32 booted");
-        self.send_event(Event::Ag32Rebooted {
-            boot_id,
-            reset_cause: 1,
-        });
+        boot_id
     }
 
     /// `LOG_READ`: every area is empty in the simulator. This boot is
@@ -477,7 +484,16 @@ impl Server {
                         ReasonCode::UpdateActive,
                         "update self-test running",
                     );
+                } else if self.conn.as_ref().is_some_and(|c| c.data_key.is_some()) {
+                    // The new AG32 boot would repeat its epochs under the data
+                    // key: answer at once, end the connection, then reboot.
+                    self.ack(txid, TYPE, Vec::new());
+                    self.end_connection("AG32 rebooted", now);
+                    self.reboot_ag32_state();
                 } else {
+                    // Answered at once, as the C5 does; the AG32 boot takes
+                    // the simulated time and is announced with AG32_REBOOTED.
+                    self.ack(txid, TYPE, Vec::new());
                     self.begin_change(txid, TYPE, now);
                 }
             }

@@ -353,7 +353,7 @@ the offending configure entry (`entry N`).
 | `device_info()` | `DEVICE_INFO` | `DeviceInfo` |
 | `device_action(DeviceAction)` | `DEVICE_ACTION` | The result bytes of the action |
 | `reboot()` | `DEVICE_ACTION` `REBOOT` | Unit. The connection is marked lost at once. |
-| `reboot_ag32()` | `DEVICE_ACTION` `REBOOT_AG32` | Unit. The connection stays up, with capture stopped. |
+| `reboot_ag32()` | `DEVICE_ACTION` `REBOOT_AG32` | Unit. The device answers at once and announces the AG32 with `EVENT` `AG32_REBOOTED` once it is up; requests before that get `INVALID_STATE`. A plaintext connection stays up, with capture stopped. An encrypted one ends after the `ACK` (the new AG32 boot would repeat counter blocks under its data key): the session goes `Offline` and the automatic connection reconnects. |
 | `enter_setup()` | `DEVICE_ACTION` `ENTER_SETUP` | Unit |
 | `factory_reset()` | `DEVICE_ACTION` `FACTORY_RESET` | Unit. The device forgets this PC's session, so pairing is needed again. |
 | `list_sessions()` | `DEVICE_ACTION` `LIST_SESSIONS` | `SessionList` |

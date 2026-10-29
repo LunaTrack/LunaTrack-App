@@ -397,7 +397,15 @@ async fn an_ag32_reboot_makes_the_client_forget_the_cameras_that_were_out() {
     })
     .await;
 
+    // The connection is encrypted, so the device ends it after the ACK and
+    // the client reconnects by itself.
     client.reboot_ag32().await.expect("reboot the AG32");
+    wait_for(
+        Duration::from_secs(12),
+        "the automatic reconnection",
+        || is_connected(&client),
+    )
+    .await;
     let epoch = client.start_capture().await.expect("start capture again");
 
     wait_for(LIMIT, "the second warning", || {

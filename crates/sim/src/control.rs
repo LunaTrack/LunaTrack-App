@@ -19,9 +19,11 @@
 //! - Every response carries attempt 1. A duplicate request is answered with
 //!   the cached bytes, so the replay is byte-identical.
 //! - The `DATA_ENCRYPTION` policy is read at the handshake; the connection
-//!   keeps its `data_flags` even if the policy changes later. An encrypted
-//!   connection survives `REBOOT_AG32` (the specification ends it): the
-//!   simulator's epoch counter only grows, so no counter block repeats.
+//!   keeps its `data_flags` even if the policy changes later. `REBOOT_AG32`
+//!   on an encrypted connection answers `ACK` at once and ends the
+//!   connection, as the specification says (the AG32 boot is instant then);
+//!   a plaintext one gets its `ACK` at once too, and `AG32_REBOOTED` after
+//!   the simulated AG32 time.
 //! - `REBOOT`, `ENTER_SETUP` and `FACTORY_RESET` answer `ACK` and then end the
 //!   connection at once, as a restarting C5 would. The first two reload the
 //!   saved settings; the last wipes sessions and settings. The latter two go

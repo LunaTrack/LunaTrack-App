@@ -78,6 +78,20 @@ fn a_silent_camera_is_faulted_and_reported_after_a_start() {
     // The AG32 forgets it with a reboot and finds it again at the next start.
     let reboot = RequestKind::DeviceAction(DeviceAction::RebootAg32);
     assert!(matches!(pc.call(reboot), S2C::Ack { .. }));
+    // The ACK comes at once; the AG32 is back with AG32_REBOOTED.
+    let rebooted = pc
+        .collect_unsolicited(NOTICE)
+        .into_iter()
+        .any(|(_, message)| {
+            matches!(
+                message,
+                S2C::Event {
+                    event: Event::Ag32Rebooted { .. },
+                    ..
+                }
+            )
+        });
+    assert!(rebooted);
     assert_eq!(camera_bytes(&mut pc), [WORKING; 3]);
 
     assert!(matches!(
