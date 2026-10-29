@@ -96,6 +96,11 @@ impl Run {
         let faults = shared.faults();
 
         for stream in 0..STREAMS {
+            // A dead camera has nothing to encode and nothing to send.
+            if !shared.streams[stream] {
+                continue;
+            }
+
             if now >= self.next_frame_at[stream] {
                 self.produce(stream, now, shared);
             }

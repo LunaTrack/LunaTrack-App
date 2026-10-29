@@ -25,10 +25,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use protocol::{
-    CONFIRM_VALUE, CaptureState, Configure, ControlError, DeviceAction, DeviceId, DeviceInfo,
-    Event, LogChunk, LogLevel as DeviceLevel, LogRead, MAX_IDENTITY_BYTES, ReasonCode, RequestKind,
-    SessionId, SessionList, StatusResult, UpdateBegin, UpdateStatus, UpdateTicket,
-    validate_device_key,
+    CAMERA_CONFIGURED, CAMERA_FAULT, CONFIRM_VALUE, CaptureState, Configure, ControlError,
+    DeviceAction, DeviceId, DeviceInfo, Event, LogChunk, LogLevel as DeviceLevel, LogRead,
+    MAX_IDENTITY_BYTES, ReasonCode, RequestKind, SessionId, SessionList, StatusResult, UpdateBegin,
+    UpdateStatus, UpdateTicket, validate_device_key,
 };
 use sha2::{Digest, Sha256};
 use tokio::sync::{MutexGuard, broadcast};
@@ -59,6 +59,9 @@ const EVENT_CAPACITY: usize = 256;
 
 /// How long `disconnect` waits for the C5 to confirm the stop.
 const DISCONNECT_STOP_WAIT: Duration = Duration::from_millis(500);
+
+/// Cameras of the device.
+const CAMERAS: usize = 3;
 
 /// Shortens `ms` to a duration.
 fn ms(value: u64) -> Duration {
@@ -107,6 +110,11 @@ pub(crate) struct SessionData {
     /// It outlives connections, because an update ends with a restart and the
     /// outcome arrives on the next one.
     pub latest_update: Option<UpdateStatus>,
+
+    /// Cameras the device leaves out of capture (faulted, or not set up), as
+    /// far as this connection has learned. The receiver ignores their silence.
+    /// Like the counters, it starts over with every connection.
+    pub cameras_out: [bool; CAMERAS],
 }
 
 /// How a `PONG` compares with the epoch the client follows.
@@ -236,6 +244,7 @@ impl Client {
                 last_restart_reason: None,
                 takeover_noted: false,
                 latest_update: None,
+                cameras_out: [false; CAMERAS],
             }),
             events: broadcast::channel(EVENT_CAPACITY).0,
             published: Mutex::new(Published::default()),
@@ -429,8 +438,12 @@ impl Client {
     /// the AG32, camera flags and Wi-Fi figures.
     pub async fn status(&self) -> Result<StatusResult, ClientError> {
         let acked = self.inner.request_ack(RequestKind::Status).await?;
+        let status = decoded("STATUS", StatusResult::decode(&acked.bytes))?;
 
-        decoded("STATUS", StatusResult::decode(&acked.bytes))
+        self.inner
+            .apply_camera_status(acked.generation, status.cameras);
+
+        Ok(status)
     }
 
     /// Runs a `CONFIGURE_CAPTURE` request (camera and LED parameters) and
@@ -612,6 +625,18 @@ impl Client {
 impl Drop for Client {
     fn drop(&mut self) {
         self.inner.stop_everything();
+    }
+}
+
+/// The name of a camera fault code (`CONTROL_UART.md`).
+fn camera_fault_name(fault: u8) -> &'static str {
+    match fault {
+        1 => "not found",
+        2 => "SCCB timeout",
+        3 => "mux failed",
+        4 => "register verify failed",
+        5 => "no frames",
+        _ => "unknown fault",
     }
 }
 
@@ -1063,6 +1088,7 @@ impl Inner {
             return;
         }
 
+        self.refresh_cameras().await;
         let guard = self.control.lock_state().await;
 
         // The user may have started capture while we waited for the lock.
@@ -1339,6 +1365,11 @@ impl Inner {
             format!("connected to {} at {server}", offer.name),
         );
         self.publish_all();
+
+        // Which cameras are out is known before the first capture starts.
+        let inner = Arc::clone(self);
+        let task = tokio::spawn(async move { inner.refresh_cameras().await });
+        lock(&self.tasks).push(task);
     }
 
     /// Zeroes the per-connection counters: the receiver's and the control
@@ -1351,6 +1382,9 @@ impl Inner {
         session.restarts = 0;
         session.last_restart_reason = None;
         session.rtt_ms = None;
+
+        // The receiver's pipelines were just rebuilt without the mark.
+        session.cameras_out = [false; CAMERAS];
     }
 
     /// Records a failed handshake.
@@ -1708,9 +1742,22 @@ impl Inner {
             Event::Ag32Rebooted {
                 boot_id,
                 reset_cause,
-            } => self.log(
-                LogLevel::Warn,
-                format!("AG32 rebooted (boot id {boot_id:#010x}, reset cause {reset_cause})"),
+            } => {
+                self.log(
+                    LogLevel::Warn,
+                    format!("AG32 rebooted (boot id {boot_id:#010x}, reset cause {reset_cause})"),
+                );
+
+                // Its cameras are brought up again; the next start reads them.
+                self.forget_cameras_out(generation);
+            }
+
+            // The AG32 leaves a faulted camera out of capture, so its stream
+            // is silent by design and must not count as a stall.
+            Event::CameraFault { camera, fault } => self.camera_left_out(
+                generation,
+                usize::from(*camera),
+                &format!("{} (fault {fault})", camera_fault_name(*fault)),
             ),
 
             Event::UpdateProgress(status) => {
@@ -1731,6 +1778,115 @@ impl Inner {
         }
     }
 
+    // ----- cameras -----------------------------------------------------------
+
+    /// Records that the device leaves `camera` out of capture and warns, once
+    /// per connection and camera. `generation` is the connection the news
+    /// belongs to; news of an older one is dropped.
+    fn camera_left_out(&self, generation: u64, camera: usize, why: &str) {
+        if camera >= CAMERAS {
+            return;
+        }
+
+        let newly = {
+            let mut session = lock(&self.session);
+            if session.generation != generation {
+                return;
+            }
+
+            let newly = !session.cameras_out[camera];
+            session.cameras_out[camera] = true;
+            if newly {
+                // Sent under the lock, so masks reach the receiver in order.
+                self.receiver.set_excluded(session.cameras_out);
+            }
+
+            newly
+        };
+
+        if newly {
+            self.log(
+                LogLevel::Warn,
+                format!("camera {camera} left out of capture: {why}"),
+            );
+        }
+    }
+
+    /// Applies the camera bytes of a `STATUS`: a camera that is faulted or not
+    /// configured is left out of capture, the way the AG32 decides it.
+    ///
+    /// While an epoch is followed the answer can only add cameras: a camera
+    /// comes back only with an AG32 reset, and an answer may predate an event
+    /// that already reported one. Otherwise it replaces the set.
+    pub(crate) fn apply_camera_status(&self, generation: u64, cameras: [u8; CAMERAS]) {
+        // All zero means the C5 has no AG32 status yet, not three dead cameras.
+        if cameras == [0; CAMERAS] {
+            return;
+        }
+
+        let mut newly = Vec::new();
+        {
+            let mut session = lock(&self.session);
+            if session.generation != generation {
+                return;
+            }
+
+            let following = matches!(
+                session.state,
+                SessionState::Connected { epoch: Some(_), .. }
+            );
+            let before = session.cameras_out;
+
+            for (camera, status) in cameras.into_iter().enumerate() {
+                let faulted = status & CAMERA_FAULT != 0;
+                let out = faulted || status & CAMERA_CONFIGURED == 0;
+
+                if out && !before[camera] {
+                    newly.push((camera, if faulted { "faulted" } else { "not set up" }));
+                }
+                if out || !following {
+                    session.cameras_out[camera] = out;
+                }
+            }
+
+            if session.cameras_out != before {
+                self.receiver.set_excluded(session.cameras_out);
+            }
+        }
+
+        for (camera, why) in newly {
+            self.log(
+                LogLevel::Warn,
+                format!("camera {camera} left out of capture: {why}"),
+            );
+        }
+    }
+
+    /// Forgets which cameras are left out, for the connection `generation`.
+    fn forget_cameras_out(&self, generation: u64) {
+        let mut session = lock(&self.session);
+        if session.generation != generation {
+            return;
+        }
+
+        if session.cameras_out != [false; CAMERAS] {
+            session.cameras_out = [false; CAMERAS];
+            self.receiver.set_excluded(session.cameras_out);
+        }
+    }
+
+    /// Reads `STATUS` and applies its camera bytes. Best effort: without an
+    /// answer the earlier knowledge stays, and the device decides anyway.
+    pub(crate) async fn refresh_cameras(&self) {
+        match self.request_ack(RequestKind::Status).await {
+            Ok(acked) => match StatusResult::decode(&acked.bytes) {
+                Ok(status) => self.apply_camera_status(acked.generation, status.cameras),
+                Err(error) => tracing::debug!(%error, "STATUS answer not usable for the cameras"),
+            },
+            Err(error) => tracing::debug!(%error, "STATUS for the cameras failed"),
+        }
+    }
+
     // ----- capture ---------------------------------------------------------
 
     /// Sends `START`, `STOP` or `RESTART` and applies the answer.
@@ -1738,6 +1894,12 @@ impl Inner {
     /// Returns the new epoch for `START` and `RESTART`, and 0 for `STOP`.
     async fn change_capture(&self, kind: RequestKind) -> Result<u16, ClientError> {
         let (conn, generation) = self.require_connection(true)?;
+
+        // The device leaves out the cameras it knows to be unusable; learn
+        // which ones before records start to flow.
+        if !matches!(kind, RequestKind::Stop) {
+            self.refresh_cameras().await;
+        }
 
         // One state change at a time; the state may move while we wait.
         let guard = self.control.lock_state().await;

@@ -545,6 +545,70 @@ fn silent_stream_stalls() {
     }
 }
 
+// A silent stream that is marked as left out never stalls the pipeline, the
+// others decode every frame, and the mark survives the next epoch; taking the
+// mark off makes the same silence a stall again.
+#[test]
+fn excluded_silent_stream_never_stalls() {
+    let mut traffic = make_traffic_with(1, 8, 7, uniform_content);
+    let config = PipelineConfig {
+        loss: LossPolicy {
+            stall_ms: 100,
+            ..LossPolicy::default()
+        },
+        ..PipelineConfig::default()
+    };
+
+    // Stream 2 sends nothing at all, like a camera that outputs no frames. The
+    // traffic of the other two outlasts the stall interval, and its frames
+    // are of similar size, so neither of them is slow enough to stall.
+    traffic.wire.retain(|d| d.stream != 2);
+    let mut rig = Rig::new(config, 1);
+    rig.pipeline.set_excluded(2, true);
+
+    rig.feed_all(&traffic.wire);
+
+    assert!(rig.now > 100, "the traffic must outlast the stall rule");
+    assert!(rig.restarts.is_empty(), "{:?}", rig.restarts);
+    assert_exact(&rig.events, &traffic, 0);
+    assert_exact(&rig.events, &traffic, 1);
+
+    // The next epoch keeps the mark, so the same silence is still no fault.
+    let mut second = make_traffic_with(2, 8, 8, uniform_content);
+    second.wire.retain(|d| d.stream != 2);
+    let mark = rig.events.len();
+    rig.pipeline.start_epoch(2, rig.now);
+    rig.feed_all(&second.wire);
+
+    assert!(rig.pipeline.is_excluded(2));
+    assert!(rig.restarts.is_empty(), "{:?}", rig.restarts);
+    assert_exact(&rig.events[mark..], &second, 0);
+    assert_exact(&rig.events[mark..], &second, 1);
+
+    // Back in, the same traffic stalls stream 2.
+    let mut third = make_traffic_with(3, 8, 9, uniform_content);
+    third.wire.retain(|d| d.stream != 2);
+    rig.pipeline.set_excluded(2, false);
+    rig.pipeline.start_epoch(3, rig.now);
+    rig.feed_all(&third.wire);
+
+    assert!(matches!(
+        rig.restarts[..],
+        [(_, RestartReason::Stall { stream: 2, .. })]
+    ));
+}
+
+// A stream id outside 0-2 cannot be excluded and is never reported as excluded.
+#[test]
+fn unknown_stream_is_never_excluded() {
+    let mut pipeline = ReceivePipeline::new(config());
+
+    pipeline.set_excluded(3, true);
+
+    assert!(!pipeline.is_excluded(3));
+    assert!((0..STREAMS).all(|stream| !pipeline.is_excluded(stream)));
+}
+
 // Datagrams of an old epoch are ignored once a new epoch starts, even when
 // interleaved with the new traffic, and the new epoch decodes from sequence 0
 // as if the old one never happened.

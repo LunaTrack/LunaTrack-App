@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use clap::Parser;
 use sim::{
-    DEFAULT_CONTROL_PORT, DEFAULT_DEVICE_ID, FaultConfig, LogSink, SimConfig, SimError, Simulator,
-    UpdateOutcome, generate_key, parse_device_id,
+    CameraBehavior, DEFAULT_CONTROL_PORT, DEFAULT_DEVICE_ID, FaultConfig, LogSink, SimConfig,
+    SimError, Simulator, UpdateOutcome, generate_key, parse_device_id,
 };
 
 /// How often the stats line is printed.
@@ -51,6 +51,17 @@ struct Args {
     /// Frames per second per camera.
     #[arg(long, default_value_t = 30.0)]
     fps: f32,
+
+    /// Make a camera (0 to 2) dead the way the bench board's camera 1 is: it
+    /// answers on SCCB, sends no frames, and the AG32 leaves it out of capture
+    /// 500 ms after a start. May be repeated.
+    #[arg(long, value_name = "CAMERA", value_parser = clap::value_parser!(u8).range(0..=2))]
+    dead_camera: Vec<u8>,
+
+    /// Make a camera (0 to 2) fail its bring-up: faulted from boot and silent,
+    /// which the PC learns only from STATUS. May be repeated.
+    #[arg(long, value_name = "CAMERA", value_parser = clap::value_parser!(u8).range(0..=2))]
+    failed_camera: Vec<u8>,
 
     /// Simulated AG32 latency of START/STOP/RESTART, in milliseconds.
     #[arg(long, default_value_t = 30)]
@@ -126,6 +137,8 @@ fn build_config(args: Args) -> Result<SimConfig, SimError> {
         None => DEFAULT_DEVICE_ID,
     };
 
+    let (dead_cameras, failed_cameras) = (args.dead_camera, args.failed_camera);
+
     let mut config = SimConfig {
         key,
         device_id,
@@ -159,6 +172,13 @@ fn build_config(args: Args) -> Result<SimConfig, SimError> {
 
     if let Some(target) = args.discovery_target {
         config.discovery_target = target;
+    }
+
+    for camera in dead_cameras {
+        config.cameras[usize::from(camera)] = CameraBehavior::NoFrames;
+    }
+    for camera in failed_cameras {
+        config.cameras[usize::from(camera)] = CameraBehavior::BringUpFailed;
     }
 
     Ok(config)

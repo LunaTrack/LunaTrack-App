@@ -317,6 +317,10 @@ async fn recover(inner: &Arc<Inner>, epoch: u16, reason: RestartReason) {
     inner.emit(LogLevel::Warn, format!("restarting capture: {text}"));
     inner.publish_session();
 
+    // A stalled camera may be one the device left out without telling us (a
+    // lost `CAMERA_FAULT` event); the restart then runs without it.
+    inner.refresh_cameras().await;
+
     let mut backoff = RESTART_BACKOFF_START;
     loop {
         let guard = inner.control.lock_state().await;

@@ -4,10 +4,10 @@ mod common;
 
 use std::time::Duration;
 
-use client::{Client, SessionState, StreamStatsView};
+use client::{Client, LogLevel, SessionState, StreamStatsView};
 use codec::reconstruct;
 use common::*;
-use sim::{FaultConfig, SimHandle, synthetic_frame};
+use sim::{CameraBehavior, FaultConfig, SimHandle, synthetic_frame};
 
 const LIMIT: Duration = Duration::from_secs(8);
 
@@ -313,4 +313,102 @@ async fn statistics_are_kept_after_disconnect_and_reset_by_the_next_connection()
         client.stats().streams.iter().all(|s| s.frames_decoded >= 1)
     })
     .await;
+}
+
+/// The stall rule of the default policy is 1 s; 60 frames at the test rate of
+/// 20 frames per second take 3 s, so a stall would have fired by then.
+const FRAMES_PAST_STALL: usize = 60;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_camera_the_device_reports_out_is_no_stall() {
+    // Property: a camera without frames is faulted by the device 500 ms into
+    // the capture and reported; the client warns once and its silence is no
+    // stall, so the epoch stays, nothing restarts and the other cameras keep
+    // delivering.
+    let dir = TempDir::new("deadevent");
+    let (_sim, client) = connected_pair(&dir, |c| c.cameras[1] = CameraBehavior::NoFrames).await;
+    let mut log = FrameLog::new(client.take_frame_receiver().expect("frame receiver"));
+    let mut lines = LogWatch::new(&client);
+
+    let epoch = client.start_capture().await.expect("start capture");
+
+    wait_for(LIMIT, "the warning about camera 1", || {
+        lines.count(
+            LogLevel::Warn,
+            "camera 1 left out of capture: no frames (fault 5)",
+        ) == 1
+    })
+    .await;
+    log.until(LIMIT, "frames long after the stall interval", |l| {
+        l.count_in_epoch(0, epoch) >= FRAMES_PAST_STALL
+            && l.count_in_epoch(2, epoch) >= FRAMES_PAST_STALL
+    })
+    .await;
+
+    assert_eq!(client.stats().control.restarts, 0);
+    assert_eq!(epoch_of(&client), Some(epoch));
+    assert_eq!(log.count(1), 0);
+    assert_eq!(lines.count(LogLevel::Warn, "left out of capture"), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_camera_that_failed_its_bring_up_is_known_from_status() {
+    // Property: a camera that failed at boot is never announced by an event,
+    // yet the client leaves it out of the stall rule from the first capture on,
+    // learning it from STATUS, and warns once.
+    let dir = TempDir::new("deadstatus");
+    let (_sim, client) =
+        connected_pair(&dir, |c| c.cameras[2] = CameraBehavior::BringUpFailed).await;
+    let mut log = FrameLog::new(client.take_frame_receiver().expect("frame receiver"));
+    let mut lines = LogWatch::new(&client);
+
+    let epoch = client.start_capture().await.expect("start capture");
+
+    log.until(LIMIT, "frames long after the stall interval", |l| {
+        l.count_in_epoch(0, epoch) >= FRAMES_PAST_STALL
+            && l.count_in_epoch(1, epoch) >= FRAMES_PAST_STALL
+    })
+    .await;
+
+    assert_eq!(client.stats().control.restarts, 0);
+    assert_eq!(epoch_of(&client), Some(epoch));
+    assert_eq!(log.count(2), 0);
+    assert_eq!(
+        lines.count(LogLevel::Warn, "camera 2 left out of capture: faulted"),
+        1
+    );
+    assert_eq!(lines.count(LogLevel::Warn, "left out of capture"), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_ag32_reboot_makes_the_client_forget_the_cameras_that_were_out() {
+    // Property: the AG32 forgets the cameras it left out when it reboots, so
+    // the client does too; the camera is found silent again at the next
+    // capture, which is warned about a second time and again restarts nothing.
+    let dir = TempDir::new("deadreboot");
+    let (_sim, client) = connected_pair(&dir, |c| c.cameras[1] = CameraBehavior::NoFrames).await;
+    let mut log = FrameLog::new(client.take_frame_receiver().expect("frame receiver"));
+    let mut lines = LogWatch::new(&client);
+    let warning = "camera 1 left out of capture";
+
+    client.start_capture().await.expect("start capture");
+    wait_for(LIMIT, "the first warning", || {
+        lines.count(LogLevel::Warn, warning) == 1
+    })
+    .await;
+
+    client.reboot_ag32().await.expect("reboot the AG32");
+    let epoch = client.start_capture().await.expect("start capture again");
+
+    wait_for(LIMIT, "the second warning", || {
+        lines.count(LogLevel::Warn, warning) == 2
+    })
+    .await;
+    log.until(LIMIT, "frames long after the stall interval", |l| {
+        l.count_in_epoch(0, epoch) >= FRAMES_PAST_STALL
+    })
+    .await;
+
+    assert_eq!(client.stats().control.restarts, 0);
+    assert_eq!(epoch_of(&client), Some(epoch));
 }

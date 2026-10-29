@@ -126,6 +126,9 @@ enum Command {
     StartEpoch(u16),
     Stop,
 
+    /// The cameras left out of capture, which the loss monitors ignore.
+    SetExcluded([bool; STREAMS]),
+
     /// Zero every counter; answered on the channel once nothing is left over.
     ResetStats(Sender<()>),
     Shutdown,
@@ -139,6 +142,9 @@ enum WorkerMsg {
         now_ms: u64,
     },
     Stop,
+
+    /// The camera is left out of capture (or back in): its silence is no fault.
+    Exclude(bool),
 
     /// Forget the pipeline's counters and state; answered when done.
     Reset(Sender<()>),
@@ -332,6 +338,14 @@ impl DataReceiver {
         let _ = self.commands.send(Command::Stop);
     }
 
+    /// Sets which cameras the device leaves out of capture. The loss monitors
+    /// never ask for a restart because of an excluded stream; its records, if
+    /// any arrive, are still decoded. Applies to the epoch running now and to
+    /// the next ones, until [`reset_stats`](Self::reset_stats).
+    pub(crate) fn set_excluded(&self, excluded: [bool; STREAMS]) {
+        let _ = self.commands.send(Command::SetExcluded(excluded));
+    }
+
     /// Zeroes every counter and forgets all decoding state, then returns.
     ///
     /// Counters belong to one connection to a device, so the session layer
@@ -501,6 +515,7 @@ impl ReceiverThread {
                     }
                     Command::StartEpoch(epoch) => self.start_epoch(epoch),
                     Command::Stop => self.stop(),
+                    Command::SetExcluded(excluded) => self.set_excluded(excluded),
                     Command::ResetStats(done) => self.reset_stats(&done),
                     Command::Shutdown => {
                         self.shut_workers();
@@ -782,6 +797,13 @@ impl ReceiverThread {
         }
     }
 
+    /// Tells each worker whether its camera is left out of capture.
+    fn set_excluded(&self, excluded: [bool; STREAMS]) {
+        for (worker, excluded) in self.workers.iter().zip(excluded) {
+            let _ = worker.send(WorkerMsg::Exclude(excluded));
+        }
+    }
+
     /// Starts over with zero counters: a new front, new worker pipelines.
     fn reset_stats(&mut self, done: &Sender<()>) {
         self.stop();
@@ -891,6 +913,8 @@ impl Worker {
                     self.pipeline.stop();
                     self.run = None;
                 }
+
+                WorkerMsg::Exclude(excluded) => self.pipeline.set_excluded(excluded),
 
                 WorkerMsg::Reset(done) => {
                     self.pipeline = StreamPipeline::new(self.stream, self.policy);

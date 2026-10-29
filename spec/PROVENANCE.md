@@ -16,6 +16,9 @@ re-vendor.
 Source commit: `aec1e12` (HDL `feature/production-firmware`): the control v2
 amendment of 2026-10-25 and the second amendment of 2026-10-27 (`LOG` parts,
 stored logs with `LOG_READ` and `LOG_DATA`, the log actions and `TEST_FAULT`).
+`v2/CONTROL_UDP.md` also carries the clarification of 2026-10-30 about cameras
+left out of capture (the `STATUS` camera bytes and `CAMERA_FAULT`), made in the
+HDL repository (`2e1d488`).
 
 Relative links inside the copied documents that point outside `protocol/v2/`
 refer to the HDL repository.

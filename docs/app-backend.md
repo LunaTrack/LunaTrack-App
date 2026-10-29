@@ -111,7 +111,7 @@ The discovery and control read loops are started in `Client::start`. The four su
 | Thread | Owns | Loop |
 | --- | --- | --- |
 | `client-receiver` | The data socket and `ReceiveFront` (the reorder front). | Drains the socket in bursts of at most 512 datagrams, handles `Command`s first, ticks every 5 ms (`front.poll` and worker ticks), handles worker restart reports, sleeps 1 ms when the socket is empty. |
-| `client-decode-0`, `-1`, `-2` | One `StreamPipeline` each (decoder and loss monitor for one camera). | Receives `WorkerMsg` (`Start`, `Stop`, `Event`, `Tick`, `Shutdown`). Writes frames into the shared frame slots. |
+| `client-decode-0`, `-1`, `-2` | One `StreamPipeline` each (decoder and loss monitor for one camera). | Receives `WorkerMsg` (`Start`, `Stop`, `Exclude`, `Reset`, `Event`, `Tick`, `Shutdown`). Writes frames into the shared frame slots. |
 | `client-frames` | The frame slots and the bounded channel to the UI. | Forwards the newest frame per stream, paced (4.4). |
 | `frame-forwarder` (Tauri) | The client's frame receiver. | Packs each frame and sends it to the current subscriber (section 10.4). Lives in `src-tauri/src/frames.rs`. |
 
@@ -327,6 +327,10 @@ nothing.
   - `CaptureState` updates the capture view as a `PONG` would. The ping loop then
     reconciles the epoch (section 6.4).
   - `AG32_REBOOTED` and `ENCRYPTION_POLICY` go to the UI log as warnings.
+    `AG32_REBOOTED` also makes the client forget the cameras it knew to be
+    left out (section 7.6).
+  - `CAMERA_FAULT` marks the camera as left out of capture and warns once
+    (section 7.6).
   - `UPDATE_PROGRESS` replaces the cached update status
     (`update_status_cached`).
 
@@ -435,6 +439,39 @@ A user's `start`, `stop` or `restart` while recovering is serialized behind the 
 The C5 starts sending records of a new epoch right after it answers `START` or `RESTART`. Those records travel on the data socket, and the `EPOCH_STARTED` reply travels on the control socket. Their arrival order is not guaranteed. The front rejects records of an epoch it has not accepted yet (`PushOutcome::OtherEpoch`), so without a remedy the first records would be lost, and the stream would not start at sequence 0.
 
 `keep_early` therefore stores each `OtherEpoch` record, with its epoch and arrival time. The store holds at most 256 records (the oldest is dropped first). `replay_early` runs on `start_epoch`. It feeds in the records of the new epoch that are at most 1 s old, in arrival order, and drops the rest. The store also fills while the receiver is stopped, so records of old epochs can be present. Replay ignores them.
+
+### 7.6 Cameras the device leaves out
+
+The AG32 leaves a camera out of capture when it failed its bring-up or later
+reported a fault (`NO_FRAMES` is the usual one: the camera answers on SCCB but
+sends no frames, as camera 1 of the bench board does). That stream is silent by
+design, so its silence must not trip the stall rule of 7.4. The session keeps
+`cameras_out`, three flags per connection, and passes them to the receiver
+(`DataReceiver::set_excluded`), which tells each worker (`WorkerMsg::Exclude`).
+`StreamPipeline::check` of an excluded stream returns `None`, whatever its
+monitor sees. The flag is not part of an epoch, so a restart keeps it. A frame
+that does arrive from an excluded camera is still decoded.
+
+Where the flags come from:
+
+- `EVENT` `CAMERA_FAULT` marks its camera and logs one `Warn` line, for example
+  `camera 1 left out of capture: no frames (fault 5)`.
+- The camera bytes of `STATUS` (spec: bit 0 present, bit 1 configured, bit 2
+  fault) mark every camera that is faulted or not configured, which is how the
+  AG32 itself decides, and log `camera N left out of capture: faulted` or
+  `not set up`. An all-zero answer is ignored: it means the C5 has no AG32
+  status yet. While an epoch is followed an answer can only add cameras, since
+  a camera comes back only with an AG32 reset and an answer may predate an
+  event; otherwise it replaces the set.
+- The client reads `STATUS` for this when a connection is made, before every
+  `START` and `RESTART` (`change_capture` and `reconcile_restart`), and before
+  the restarts of `recover`. So a lost `EVENT` costs nothing. The public
+  `status()` applies its answer the same way. A failed read leaves the earlier
+  knowledge in place.
+
+A camera is warned about once per connection. The flags start over with every
+connection (`reset_stats`) and with `AG32_REBOOTED`; the next `START` finds the
+camera again. The UI shows no warning yet except the log line.
 
 ## 8. Data plane
 
@@ -812,10 +849,10 @@ Counted from the sources (`#[test]` and `#[tokio::test]`).
 | `crates/client/src/error.rs` (unit) | 1 | A `NACK` with a configure entry index says `entry N`. |
 | `crates/client/tests/pairing.rs` | 8 | Discovery lists the simulator. Probe finds a quiet one. Silent devices expire. Pairing stores a derived session, never the key. Wrong key gives `BAD_PROOF` and stores nothing. Short key refused locally. A restarted client resumes with the stored session, and disconnect stops auto-reconnect. Forget removes the entry. |
 | `crates/client/tests/liveness.rs` | 6 | A silent device goes offline and reconnects by itself. A second client takes over, and the first does not steal it back. A second instance sharing the discovery port and state directory is not taken over by auto-connect but can take over with a manual connect. Resting clients send no probe the C5 would drop, and none while the device broadcasts. Simultaneous state changes never meet `BUSY`. Junk datagrams on the control socket are ignored. |
-| `crates/client/tests/capture.rs` | 7 | Statistics are kept after a disconnect and reset by the next connection. Frames of all streams equal the reference reconstruction, and stop with capture. Sustained loss causes a restart, and frames resume. Isolated loss does not restart. Foreign datagrams are counted and ignored. A running device without a known epoch gets a restart. A stopped device ends the followed epoch. |
+| `crates/client/tests/capture.rs` | 10 | Statistics are kept after a disconnect and reset by the next connection. Frames of all streams equal the reference reconstruction, and stop with capture. Sustained loss causes a restart, and frames resume. Isolated loss does not restart. Foreign datagrams are counted and ignored. A running device without a known epoch gets a restart. A stopped device ends the followed epoch. A camera the device reports out (`CAMERA_FAULT`) or shows faulted in `STATUS` is warned about once and causes no stall restart, and the client forgets it after an AG32 reboot. |
 | `crates/client/tests/e2e.rs` | 6 | M7 gaps, through a recording relay between client and simulator: replayed genuine replies change nothing, a replayed handshake accept does not hijack a new handshake, wrong-tag replies are ignored, mixed isolated faults cost no restart, a restarted simulator is reconnected with the stored session (capture needs an explicit start), repeated sustained loss restarts at a bounded rate. See [e2e.md](e2e.md). |
 | `crates/client/tests/soak.rs` | 1 (ignored) | Long run with low isolated faults; run on demand (`SOAK_SECS`). |
-| **client total** | **46** (+1 ignored) | |
+| **client total** | **49** (+1 ignored) | |
 | `src-tauri/tests/commands.rs` | 5 | Device id validation. Errors serialize as bare strings. Status bytes are hex. Commands answer through a mock app. A failed startup is reported. |
 | `src-tauri/tests/frames.rs` | 3 | Packed frame layout and offsets. Header size keeps pixels word-aligned. Frames stop after `unsubscribe` and resume after a new `subscribe`. |
 | `src-tauri/tests/sim.rs` | 2 | Only with `--features embedded-sim` (`#![cfg(feature = "embedded-sim")]`). Loopback target for an unspecified address. Missing fault fields default to zero. |

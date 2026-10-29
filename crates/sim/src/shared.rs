@@ -133,6 +133,10 @@ pub(crate) struct Shared {
     pub data: Mutex<DataCtl>,
     pub shutdown: AtomicBool,
     pub log: Option<LogSink>,
+
+    /// Whether each camera sends records. A camera that does not never
+    /// produces a frame.
+    pub streams: [bool; 3],
 }
 
 /// Locks a mutex, ignoring poisoning: the guarded data are plain counters and
@@ -143,13 +147,14 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl Shared {
     /// Creates the shared state.
-    pub fn new(faults: FaultConfig, log: Option<LogSink>) -> Self {
+    pub fn new(faults: FaultConfig, streams: [bool; 3], log: Option<LogSink>) -> Self {
         Self {
             stats: Mutex::new(SimStats::default()),
             faults: Mutex::new(faults.sanitized()),
             data: Mutex::new(DataCtl::default()),
             shutdown: AtomicBool::new(false),
             log,
+            streams,
         }
     }
 

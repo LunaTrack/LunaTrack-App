@@ -4,13 +4,14 @@
 use std::time::{Duration, Instant};
 
 use protocol::{
-    CAMERA_CONFIGURED, CAMERA_PRESENT, CONFIRM_VALUE, CaptureState, Configure, ControlType,
-    DeviceAction, DeviceInfo, Event, LOG_RECORDING_ARMED, LogArea, LogChunk, LogLevel, LogRead,
-    LogSource, ReasonCode, RequestKind, S2C, SessionEntry, SessionId, SessionList, StatusResult,
-    UpdateBegin,
+    CAMERA_CONFIGURED, CAMERA_FAULT, CAMERA_PRESENT, CONFIRM_VALUE, CaptureState, Configure,
+    ControlType, DeviceAction, DeviceInfo, Event, LOG_RECORDING_ARMED, LogArea, LogChunk, LogLevel,
+    LogRead, LogSource, ReasonCode, RequestKind, S2C, SessionEntry, SessionId, SessionList,
+    StatusResult, UpdateBegin,
 };
 
-use super::{Pending, Server, nack, next_epoch, random_u32};
+use super::{FAULT_NO_FRAMES, NO_FRAMES_DELAY, Pending, Server, nack, next_epoch, random_u32};
+use crate::config::CameraBehavior;
 use crate::params::{Domain, NO_DETAIL};
 use crate::shared::lock;
 use crate::update::MAX_IMAGE_BYTES;
@@ -172,7 +173,7 @@ impl Server {
             ag32_crc_errors: 0,
             ag32_dma_errors: 0,
             ag32_control_errors: 0,
-            cameras: [CAMERA_PRESENT | CAMERA_CONFIGURED; 3],
+            cameras: self.camera_status(),
             rssi_dbm: RSSI_DBM,
             channel: WIFI_CHANNEL,
             phy: PHY_HE20,
@@ -180,6 +181,42 @@ impl Server {
         };
 
         self.ack(txid, ControlType::Status, status.encode());
+    }
+
+    /// The camera bytes of `STATUS`, as the AG32 reports them.
+    fn camera_status(&self) -> [u8; 3] {
+        let working = CAMERA_PRESENT | CAMERA_CONFIGURED;
+
+        std::array::from_fn(|camera| match self.cameras[camera] {
+            CameraBehavior::Working => working,
+            CameraBehavior::BringUpFailed => CAMERA_FAULT,
+            CameraBehavior::NoFrames if self.no_frames_faulted[camera] => working | CAMERA_FAULT,
+            CameraBehavior::NoFrames => working,
+        })
+    }
+
+    /// The AG32 looks at the cameras a moment after a start: a silent one that
+    /// answered on SCCB is faulted and reported, and stays out until the AG32
+    /// reboots.
+    pub(super) fn check_cameras(&mut self, now: Instant) {
+        if !self.no_frames_due.is_some_and(|due| due <= now) {
+            return;
+        }
+        self.no_frames_due = None;
+
+        for camera in 0..self.cameras.len() {
+            if self.cameras[camera] != CameraBehavior::NoFrames || self.no_frames_faulted[camera] {
+                continue;
+            }
+
+            self.no_frames_faulted[camera] = true;
+            self.shared
+                .log(&format!("camera {camera} delivered no frames; left out"));
+            self.send_event(Event::CameraFault {
+                camera: camera as u8,
+                fault: FAULT_NO_FRAMES,
+            });
+        }
     }
 
     /// `DEVICE_INFO`.
@@ -330,6 +367,13 @@ impl Server {
                 });
                 self.run_baseline = sent;
                 self.shared.set_run(Some((epoch, data_addr)), data_key);
+
+                // Silent cameras are noticed once, a moment after the start.
+                let silent = (0..self.cameras.len()).any(|camera| {
+                    self.cameras[camera] == CameraBehavior::NoFrames
+                        && !self.no_frames_faulted[camera]
+                });
+                self.no_frames_due = silent.then(|| Instant::now() + NO_FRAMES_DELAY);
                 self.shared.log(&format!("capture started, epoch {epoch}"));
 
                 self.reply_session(
@@ -358,6 +402,10 @@ impl Server {
             }
         };
         self.ag32_boot_id = boot_id;
+
+        // A fresh AG32 has no memory of the cameras it left out.
+        self.no_frames_faulted = [false; 3];
+        self.no_frames_due = None;
 
         self.shared
             .stat(|s| s.capture_state = CaptureState::Stopped);

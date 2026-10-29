@@ -6,8 +6,9 @@
 //! - `STATUS` answers the 62-byte result of the specification with real
 //!   capture state, epoch and `data_flags`. `forwarded` counts the records the
 //!   simulator sent since the last `START_CAPTURE` or `RESTART_CAPTURE`; the C5
-//!   and AG32 error counters are 0, the cameras read present and configured,
-//!   and the Wi-Fi fields are fixed (-50 dBm, channel 36, HE20).
+//!   and AG32 error counters are 0, the cameras read present and configured
+//!   (unless [`CameraBehavior`] makes one dead), and the Wi-Fi fields are fixed
+//!   (-50 dBm, channel 36, HE20).
 //! - `START_CAPTURE` while capture is running behaves like `RESTART_CAPTURE`
 //!   (a new epoch).
 //! - While a state change is pending the capture state reads `STARTING` or
@@ -48,7 +49,7 @@ use protocol::{
 use rand::SeedableRng;
 use rand::rngs::StdRng;
 
-use crate::config::{SimConfig, chance, secure_fill};
+use crate::config::{CameraBehavior, SimConfig, chance, secure_fill};
 use crate::params::{NO_DETAIL, ParamStore};
 use crate::shared::Shared;
 use crate::store::SessionStore;
@@ -84,6 +85,13 @@ const PROBE_SOURCES: usize = 64;
 
 /// Attempt number of every response.
 const RESPONSE_ATTEMPT: u8 = 1;
+
+/// How long after a start the AG32 waits for the cameras' first chunk before
+/// it leaves the silent ones out.
+const NO_FRAMES_DELAY: Duration = Duration::from_millis(500);
+
+/// Camera fault code `NO_FRAMES` (`CONTROL_UART.md`).
+const FAULT_NO_FRAMES: u8 = 5;
 
 /// A `c5_nonce` this server issued.
 struct Issued {
@@ -147,6 +155,15 @@ pub(crate) struct Server {
     /// Random id of the simulated AG32 boot, changed by `REBOOT_AG32`.
     ag32_boot_id: u32,
 
+    /// How each camera behaves.
+    cameras: [CameraBehavior; 3],
+
+    /// Silent cameras the AG32 has faulted since its boot.
+    no_frames_faulted: [bool; 3],
+
+    /// When the AG32 checks the cameras of the capture it just started.
+    no_frames_due: Option<Instant>,
+
     /// Whether `RECORD_NEXT_BOOT` armed a recording; the simulator keeps no
     /// stored logs, so this only shows in `DEVICE_INFO`.
     recording_armed: bool,
@@ -200,6 +217,9 @@ impl Server {
                 Duration::from_millis(config.self_test_ms),
             ),
             ag32_boot_id: random_u32(),
+            cameras: config.cameras,
+            no_frames_faulted: [false; 3],
+            no_frames_due: None,
             recording_armed: false,
             silent_until: None,
             session_seen: Vec::new(),
@@ -238,6 +258,7 @@ impl Server {
     /// Runs everything that depends on time.
     fn tick(&mut self, now: Instant) {
         self.finish_pending(now);
+        self.check_cameras(now);
         self.update.tick(now);
         self.pump_update_progress();
 
@@ -734,6 +755,7 @@ impl Server {
         }
 
         self.shared.set_run(None, None);
+        self.no_frames_due = None;
         self.shared.stat(|s| {
             s.connected = false;
             s.capture_state = CaptureState::Stopped;
@@ -813,7 +835,7 @@ mod tests {
     fn handshake_cache_is_bounded() {
         let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
         let config = SimConfig::default();
-        let shared = Arc::new(Shared::new(config.faults, None));
+        let shared = Arc::new(Shared::new(config.faults, [true; 3], None));
         let store = SessionStore::open(None).unwrap();
         let mut server = Server::new(&config, socket, shared, store);
 

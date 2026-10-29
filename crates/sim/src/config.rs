@@ -141,6 +141,35 @@ pub enum UpdateOutcome {
     Rollback,
 }
 
+/// How a simulated camera behaves, as the AG32 of the device sees it.
+///
+/// A camera that streams nothing is left out of capture: its `STATUS` byte
+/// carries the fault bit, and no record of its stream is ever sent.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CameraBehavior {
+    /// Streams frames.
+    #[default]
+    Working,
+
+    /// Failed its bring-up at boot: faulted from the start, absent and not
+    /// configured. The device tells nobody, since that was before any PC
+    /// connected, so the PC only learns it from `STATUS`.
+    BringUpFailed,
+
+    /// Answers on SCCB but outputs no frames, like the dead module of the
+    /// bench board. It reads present and configured until the AG32 notices at
+    /// a start (500 ms after it), faults it with `NO_FRAMES` (fault 5) and
+    /// sends a `CAMERA_FAULT` event. It stays out until the AG32 reboots.
+    NoFrames,
+}
+
+impl CameraBehavior {
+    /// Whether the camera sends records at all.
+    pub(crate) fn streams(self) -> bool {
+        self == Self::Working
+    }
+}
+
 /// Everything the simulator needs to start.
 #[derive(Clone, Debug)]
 pub struct SimConfig {
@@ -167,6 +196,9 @@ pub struct SimConfig {
 
     /// Frames per second per camera.
     pub fps: f32,
+
+    /// How each of the three cameras behaves.
+    pub cameras: [CameraBehavior; 3],
 
     /// Simulated AG32 latency of START/STOP/RESTART.
     pub command_delay_ms: u64,
@@ -216,6 +248,7 @@ impl Default for SimConfig {
             discovery_interval_ms: 1000,
             session_store: None,
             fps: 30.0,
+            cameras: [CameraBehavior::default(); 3],
             command_delay_ms: 30,
             idle_timeout_ms: 5000,
             data_encryption: 1,
