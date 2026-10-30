@@ -77,6 +77,12 @@ pub struct ClientConfig {
     /// Name announced to the C5 in the handshake (truncated to 32 bytes).
     pub pc_name: String,
 
+    /// Asks the device for encrypted data records in every handshake. On by
+    /// default; a device whose `DATA_ENCRYPTION` is off then answers plaintext
+    /// and the connection is refused
+    /// ([`ClientError::EncryptionNotEnabled`](crate::error::ClientError::EncryptionNotEnabled)).
+    pub encrypt_data: bool,
+
     /// Interval between `PING`s.
     pub ping_interval_ms: u64,
 
@@ -106,6 +112,7 @@ impl Default for ClientConfig {
             control_bind: (Ipv4Addr::UNSPECIFIED, 0).into(),
             data_bind: (Ipv4Addr::UNSPECIFIED, 0).into(),
             pc_name: default_pc_name(),
+            encrypt_data: true,
             ping_interval_ms: 1000,
             offline_after_missed_pings: 3,
             pipeline: PipelineConfig::default(),

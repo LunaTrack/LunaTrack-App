@@ -22,6 +22,9 @@ pub const DEFAULT_DEVICE_ID: DeviceId = DeviceId([b'S', b'I', b'M', 0xC5, 0x00, 
 /// run should use a key from [`generate_key`].
 pub const DEFAULT_TEST_KEY: &str = "SIMTESTKEYABCDEFGHJKMNPQRS";
 
+/// Firmware identity the simulated C5 reports until an update replaces it.
+pub const DEFAULT_FIRMWARE: &str = "sim-0.1.0.00000000";
+
 /// Alphabet of generated keys (RFC 4648 base32, 5 bits per character).
 const KEY_ALPHABET: &[u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 
@@ -31,7 +34,7 @@ const KEY_CHARS: usize = 26;
 /// Simulator failures.
 #[derive(Debug, thiserror::Error)]
 pub enum SimError {
-    /// The device key length is outside 16..=64 bytes.
+    /// The device key length is outside 16..=63 bytes.
     #[error("invalid device key: {0}")]
     Key(#[from] KeyError),
 
@@ -127,10 +130,50 @@ pub(crate) fn chance(rng: &mut StdRng, rate: f64) -> bool {
     rate > 0.0 && rng.random_bool(rate)
 }
 
+/// How the simulated C5 judges the self-test of an updated image.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum UpdateOutcome {
+    /// The new image passes its self-test and becomes the running identity.
+    #[default]
+    Confirm,
+
+    /// The self-test fails with a capture regression and the old identity stays.
+    Rollback,
+}
+
+/// How a simulated camera behaves, as the AG32 of the device sees it.
+///
+/// A camera that streams nothing is left out of capture: its `STATUS` byte
+/// carries the fault bit, and no record of its stream is ever sent.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CameraBehavior {
+    /// Streams frames.
+    #[default]
+    Working,
+
+    /// Failed its bring-up at boot: faulted from the start, absent and not
+    /// configured. The device tells nobody, since that was before any PC
+    /// connected, so the PC only learns it from `STATUS`.
+    BringUpFailed,
+
+    /// Answers on SCCB but outputs no frames, like the dead module of the
+    /// bench board. It reads present and configured until the AG32 notices at
+    /// a start (500 ms after it), faults it with `NO_FRAMES` (fault 5) and
+    /// sends a `CAMERA_FAULT` event. It stays out until the AG32 reboots.
+    NoFrames,
+}
+
+impl CameraBehavior {
+    /// Whether the camera sends records at all.
+    pub(crate) fn streams(self) -> bool {
+        self == Self::Working
+    }
+}
+
 /// Everything the simulator needs to start.
 #[derive(Clone, Debug)]
 pub struct SimConfig {
-    /// Device key (16..=64 bytes).
+    /// Device key (16..=63 bytes).
     pub key: String,
 
     /// Stable device id announced in `DISCOVERY`.
@@ -154,11 +197,29 @@ pub struct SimConfig {
     /// Frames per second per camera.
     pub fps: f32,
 
+    /// How each of the three cameras behaves.
+    pub cameras: [CameraBehavior; 3],
+
     /// Simulated AG32 latency of START/STOP/RESTART.
     pub command_delay_ms: u64,
 
     /// Connection ends after this long without a verified session packet.
     pub idle_timeout_ms: u64,
+
+    /// Boot value of the device setting `DATA_ENCRYPTION`: 0 off, 1 allowed,
+    /// 2 required. A factory reset returns it to the specification default 1.
+    pub data_encryption: u8,
+
+    /// How long the simulator stays silent after `ENTER_SETUP` or
+    /// `FACTORY_RESET` (no `DISCOVERY`, no `PROBE` answers), standing in for
+    /// the setup-mode boot.
+    pub setup_silence_ms: u64,
+
+    /// How long an updated image runs its self-test after `REBOOT`.
+    pub self_test_ms: u64,
+
+    /// What the self-test of an updated image decides.
+    pub update_outcome: UpdateOutcome,
 
     /// Initial fault injection.
     pub faults: FaultConfig,
@@ -187,8 +248,13 @@ impl Default for SimConfig {
             discovery_interval_ms: 1000,
             session_store: None,
             fps: 30.0,
+            cameras: [CameraBehavior::default(); 3],
             command_delay_ms: 30,
             idle_timeout_ms: 5000,
+            data_encryption: 1,
+            setup_silence_ms: 3000,
+            self_test_ms: 1000,
+            update_outcome: UpdateOutcome::default(),
             faults: FaultConfig::default(),
             seed: 1,
             log: None,
@@ -212,6 +278,9 @@ impl SimConfig {
         }
         if self.idle_timeout_ms == 0 {
             return Err(SimError::Config("idle timeout must be nonzero"));
+        }
+        if self.data_encryption > 2 {
+            return Err(SimError::Config("data encryption policy must be 0, 1 or 2"));
         }
 
         Ok(())

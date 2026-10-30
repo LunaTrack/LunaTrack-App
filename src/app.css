@@ -97,6 +97,8 @@
 
     --header-h: 80px;
     --dock-clearance: 88px;
+    /* Space between the header and the page content */
+    --page-top: var(--s-6);
     /* Distance of all content from the window edge */
     --gutter: var(--s-8);
     --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
@@ -195,6 +197,47 @@ textarea {
     *::after {
         animation-duration: 0s !important;
         transition-duration: 0s !important;
+    }
+}
+
+/*
+ * Collapsible content grows and shrinks to its measured height (bits-ui sets the variable and waits for the
+ * animation before it removes the content). Overflow is clipped only while it runs, so focus rings and the
+ * value bubbles of a range bar are not cut off when the content is at rest.
+ */
+[data-collapsible-content][data-state='open'] {
+    animation: lt-expand 180ms var(--ease);
+}
+
+[data-collapsible-content][data-state='closed'] {
+    animation: lt-collapse 150ms var(--ease);
+}
+
+@keyframes lt-expand {
+    from {
+        height: 0;
+        opacity: 0;
+        overflow: hidden;
+    }
+
+    to {
+        height: var(--bits-collapsible-content-height);
+        opacity: 1;
+        overflow: hidden;
+    }
+}
+
+@keyframes lt-collapse {
+    from {
+        height: var(--bits-collapsible-content-height);
+        opacity: 1;
+        overflow: hidden;
+    }
+
+    to {
+        height: 0;
+        opacity: 0;
+        overflow: hidden;
     }
 }
 

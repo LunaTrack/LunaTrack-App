@@ -21,9 +21,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
-use client::{Client, ClientConfig, FrameUpdate, SessionState, Timing, format_device_id};
+use client::{
+    Client, ClientConfig, ClientEvent, FrameUpdate, LogLevel, LogLine, SessionState, Timing,
+    format_device_id,
+};
 use protocol::DeviceId;
 use sim::{SimConfig, SimHandle, Simulator};
+use tokio::sync::broadcast::error::TryRecvError;
 
 /// Counter that keeps scratch directories unique inside the process.
 static UNIQUE: AtomicU64 = AtomicU64::new(1);
@@ -260,6 +264,43 @@ impl FrameLog {
 
         self.pump();
         assert!(condition(self), "timed out waiting for {what}");
+    }
+}
+
+/// The client's log lines, collected so a test can look for one.
+pub struct LogWatch {
+    receiver: tokio::sync::broadcast::Receiver<ClientEvent>,
+    pub lines: Vec<LogLine>,
+}
+
+impl LogWatch {
+    /// Starts listening; earlier lines are not replayed.
+    pub fn new(client: &Client) -> Self {
+        Self {
+            receiver: client.subscribe(),
+            lines: Vec::new(),
+        }
+    }
+
+    /// Moves everything queued into `lines`.
+    pub fn pump(&mut self) {
+        loop {
+            match self.receiver.try_recv() {
+                Ok(ClientEvent::Log(line)) => self.lines.push(line),
+                Ok(_) | Err(TryRecvError::Lagged(_)) => {}
+                Err(TryRecvError::Empty | TryRecvError::Closed) => break,
+            }
+        }
+    }
+
+    /// Lines of `level` that contain `text`.
+    pub fn count(&mut self, level: LogLevel, text: &str) -> usize {
+        self.pump();
+
+        self.lines
+            .iter()
+            .filter(|line| line.level == level && line.message.contains(text))
+            .count()
     }
 }
 

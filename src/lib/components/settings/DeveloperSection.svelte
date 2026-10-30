@@ -1,6 +1,7 @@
 <script lang="ts">
     import { m } from '$lib/paraglide/messages'
     import { app } from '$lib/state/app.svelte'
+    import CalibrationEngineGroup from './CalibrationEngineGroup.svelte'
     import DeviceStatusGroup from './DeviceStatusGroup.svelte'
     import FaultsGroup from './FaultsGroup.svelte'
     import LogGroup from './LogGroup.svelte'
@@ -19,6 +20,7 @@
 {/if}
 
 <StatsGroup />
+<CalibrationEngineGroup />
 <DeviceStatusGroup />
 <LogGroup />
 

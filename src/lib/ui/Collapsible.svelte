@@ -7,17 +7,23 @@
         open?: boolean
         /** The always visible part, next to the chevron. */
         title: Snippet
+        /** Controls at the end of the heading row, outside the toggle so they can be clicked on their own. */
+        aside?: Snippet
         children: Snippet
     }
 
-    let { open = $bindable(false), title, children }: Props = $props()
+    let { open = $bindable(false), title, aside, children }: Props = $props()
 </script>
 
 <Collapsible.Root bind:open>
-    <Collapsible.Trigger class="lt-collapsible-trigger">
-        <ChevronRight size="1em" class="chevron" aria-hidden="true" />
-        {@render title()}
-    </Collapsible.Trigger>
+    <div class="head">
+        <Collapsible.Trigger class="lt-collapsible-trigger">
+            <ChevronRight size="1em" class="chevron" aria-hidden="true" />
+            {@render title()}
+        </Collapsible.Trigger>
+
+        {@render aside?.()}
+    </div>
 
     <Collapsible.Content class="lt-collapsible-content">
         {@render children()}
@@ -25,6 +31,13 @@
 </Collapsible.Root>
 
 <style>
+    .head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: var(--s-3);
+    }
+
     :global(.lt-collapsible-trigger) {
         display: flex;
         align-items: center;

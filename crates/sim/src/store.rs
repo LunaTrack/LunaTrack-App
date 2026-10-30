@@ -106,6 +106,36 @@ impl SessionStore {
         (id, self.save())
     }
 
+    /// The stored ids, least recently used first.
+    pub fn ids(&self) -> &[SessionId] {
+        &self.ids
+    }
+
+    /// Removes `id`; the flag tells whether it was stored.
+    pub fn remove(&mut self, id: &SessionId) -> std::io::Result<bool> {
+        let Some(pos) = self.ids.iter().position(|stored| stored == id) else {
+            return Ok(false);
+        };
+        self.ids.remove(pos);
+
+        self.save().map(|()| true)
+    }
+
+    /// Removes every id except `keep` and returns how many were removed.
+    pub fn remove_others(&mut self, keep: &SessionId) -> std::io::Result<usize> {
+        let before = self.ids.len();
+        self.ids.retain(|stored| stored == keep);
+
+        self.save().map(|()| before - self.ids.len())
+    }
+
+    /// Removes every id (a factory reset).
+    pub fn clear(&mut self) -> std::io::Result<()> {
+        self.ids.clear();
+
+        self.save()
+    }
+
     /// Marks `id` as most recently used.
     pub fn touch(&mut self, id: &SessionId) -> std::io::Result<()> {
         if let Some(pos) = self.ids.iter().position(|stored| stored == id) {
@@ -179,6 +209,22 @@ mod tests {
         assert!(store.contains(&first));
         assert!(!store.contains(&second));
         assert_eq!(store.len(), SESSION_CAPACITY);
+    }
+
+    // Property: removal drops one id or every id but the kept one, and clear
+    // empties the store.
+    #[test]
+    fn removal_keeps_only_what_is_asked() {
+        let mut store = SessionStore::open(None).unwrap();
+        let (a, b, c) = (store.issue().0, store.issue().0, store.issue().0);
+
+        assert!(store.remove(&a).unwrap());
+        assert!(!store.remove(&a).unwrap());
+        assert_eq!(store.remove_others(&c).unwrap(), 1);
+        assert!(store.contains(&c) && !store.contains(&b));
+
+        store.clear().unwrap();
+        assert!(store.is_empty());
     }
 
     // Property: hex parsing accepts exactly 16 hex digits.

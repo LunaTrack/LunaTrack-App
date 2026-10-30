@@ -82,12 +82,16 @@
 </header>
 
 <style>
+    /* One soft level of depth, so the header reads as separate from content that scrolls below it */
     header {
+        position: relative;
+        z-index: 10;
         display: flex;
         align-items: center;
         gap: var(--s-4);
         height: var(--header-h);
         padding-left: var(--gutter);
+        box-shadow: 0 6px 16px -10px color-mix(in oklab, black 70%, transparent);
     }
 
     /* Offsets tuned by eye: the mark's crescent sits off-centre in its square, and Gmarket Sans rides high */
@@ -116,7 +120,7 @@
         justify-content: space-between;
         align-items: flex-end;
         align-self: stretch;
-        padding-bottom: 3px;
+        padding-bottom: 7px;
     }
 
     /* Caption buttons keep the usual Windows size in the top corner, whatever the header height */

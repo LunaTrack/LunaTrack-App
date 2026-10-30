@@ -19,7 +19,8 @@ const device = (patch: Partial<DeviceView> = {}): DeviceView => ({
 const session = (state: SessionState, deviceId: string | null = 'a1'): SessionView => ({
     state,
     deviceId,
-    deviceName: 'LunaTrack C5'
+    deviceName: 'LunaTrack C5',
+    encrypted: false
 })
 
 const running: SessionState = { kind: 'connected', capture: 'running', epoch: 7 }
@@ -169,7 +170,7 @@ describe('sessionSummary', () => {
 
     // Property: the device list supplies the name when the session has none.
     it('falls back to the device list for the name', () => {
-        const view: SessionView = { state: { kind: 'idle' }, deviceId: 'a1', deviceName: null }
+        const view: SessionView = { state: { kind: 'idle' }, deviceId: 'a1', deviceName: null, encrypted: false }
 
         expect(sessionSummary(view, [device({ name: 'Desk C5' })], []).name).toBe('Desk C5')
     })

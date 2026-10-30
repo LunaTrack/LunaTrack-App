@@ -14,6 +14,6 @@
         display: grid;
         align-content: start;
         gap: var(--s-5);
-        padding: var(--s-2) var(--gutter) var(--dock-clearance);
+        padding: var(--page-top) var(--gutter) var(--dock-clearance);
     }
 </style>

@@ -9,13 +9,21 @@ pub const CONTROL_VERSION: u8 = 2;
 /// Header size in bytes.
 pub const CONTROL_HEADER_BYTES: usize = 12;
 /// Maximum body size in bytes.
-pub const MAX_BODY_BYTES: usize = 96;
+pub const MAX_BODY_BYTES: usize = 256;
 /// Trailer size in bytes.
 pub const TRAILER_BYTES: usize = 16;
 /// Maximum `name` / `pc_name` length in bytes.
 pub const MAX_NAME_BYTES: usize = 32;
 /// Maximum `reason_text` length in bytes.
 pub const MAX_REASON_TEXT_BYTES: usize = 48;
+/// Maximum length of a firmware identity or update `version` string in bytes.
+pub const MAX_IDENTITY_BYTES: usize = 32;
+/// Maximum text of one `LOG` part in bytes; a longer line comes in parts.
+pub const MAX_LOG_PART_BYTES: usize = 242;
+/// Maximum length of a whole log line in bytes, joined from its parts.
+pub const MAX_LOG_LINE_BYTES: usize = 512;
+/// Maximum record stream bytes in one log chunk (`LOG_READ` result, `LOG_DATA`).
+pub const MAX_LOG_CHUNK_DATA_BYTES: usize = 237;
 
 /// Flag: set on every C5 response.
 pub const FLAG_RESPONSE: u8 = 0x01;
@@ -23,6 +31,15 @@ pub const FLAG_RESPONSE: u8 = 0x01;
 pub const FLAG_NACK: u8 = 0x02;
 /// Flag: `HANDSHAKE` request uses session mode.
 pub const FLAG_MODE: u8 = 0x04;
+/// Flag: `HANDSHAKE` request asks for encrypted data records.
+pub const FLAG_ENCRYPT_DATA: u8 = 0x08;
+
+/// `data_flags` bit: the data records of this connection are encrypted.
+pub const DATA_FLAG_ENCRYPTED: u8 = 0x01;
+
+/// Confirmation value of `FACTORY_RESET` and of the `CONFIRM` configure entry:
+/// the ASCII bytes `CFRM` read as a little-endian u32.
+pub const CONFIRM_VALUE: u32 = 0x4D52_4643;
 
 /// A numeric value that does not map to an enum variant.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -48,6 +65,24 @@ pub enum ControlType {
     /// `RESTART_CAPTURE` request.
     RestartCapture = 0x06,
 
+    /// `CONFIGURE_DEVICE` request.
+    ConfigureDevice = 0x07,
+
+    /// `DEVICE_INFO` request.
+    DeviceInfo = 0x08,
+
+    /// `DEVICE_ACTION` request.
+    DeviceAction = 0x09,
+
+    /// `UPDATE_BEGIN` request.
+    UpdateBegin = 0x0A,
+
+    /// `UPDATE_STATUS` request.
+    UpdateStatus = 0x0B,
+
+    /// `LOG_READ` request.
+    LogRead = 0x0C,
+
     /// `DISCOVERY` announcement.
     Discovery = 0x20,
 
@@ -68,6 +103,15 @@ pub enum ControlType {
 
     /// `EPOCH_STARTED` response.
     EpochStarted = 0x82,
+
+    /// Unsolicited `LOG` line.
+    Log = 0x83,
+
+    /// Unsolicited `EVENT`.
+    Event = 0x84,
+
+    /// Unsolicited `LOG_DATA` chunk of a stored log.
+    LogData = 0x85,
 }
 
 impl TryFrom<u8> for ControlType {
@@ -81,6 +125,12 @@ impl TryFrom<u8> for ControlType {
             0x04 => Self::StartCapture,
             0x05 => Self::StopCapture,
             0x06 => Self::RestartCapture,
+            0x07 => Self::ConfigureDevice,
+            0x08 => Self::DeviceInfo,
+            0x09 => Self::DeviceAction,
+            0x0A => Self::UpdateBegin,
+            0x0B => Self::UpdateStatus,
+            0x0C => Self::LogRead,
             0x20 => Self::Discovery,
             0x21 => Self::Handshake,
             0x22 => Self::Ping,
@@ -88,6 +138,9 @@ impl TryFrom<u8> for ControlType {
             0x80 => Self::Ack,
             0x81 => Self::Nack,
             0x82 => Self::EpochStarted,
+            0x83 => Self::Log,
+            0x84 => Self::Event,
+            0x85 => Self::LogData,
             other => return Err(UnknownValue(other)),
         })
     }
@@ -103,6 +156,12 @@ impl ControlType {
             Self::StartCapture => "START",
             Self::StopCapture => "STOP",
             Self::RestartCapture => "RESTART",
+            Self::ConfigureDevice => "CONFIGURE_DEVICE",
+            Self::DeviceInfo => "DEVICE_INFO",
+            Self::DeviceAction => "DEVICE_ACTION",
+            Self::UpdateBegin => "UPDATE_BEGIN",
+            Self::UpdateStatus => "UPDATE_STATUS",
+            Self::LogRead => "LOG_READ",
             Self::Discovery => "DISCOVERY",
             Self::Handshake => "HANDSHAKE",
             Self::Ping => "PING",
@@ -110,6 +169,9 @@ impl ControlType {
             Self::Ack => "ACK",
             Self::Nack => "NACK",
             Self::EpochStarted => "EPOCH_STARTED",
+            Self::Log => "LOG",
+            Self::Event => "EVENT",
+            Self::LogData => "LOG_DATA",
         }
     }
 }
@@ -144,6 +206,18 @@ pub enum ReasonCode {
 
     /// The AG32 did not answer.
     Timeout = 8,
+
+    /// Not allowed in the current capture or update state.
+    InvalidState = 9,
+
+    /// Bad parameter, value or argument.
+    InvalidParam = 10,
+
+    /// Needs `DEBUG_ENABLE` or a confirmation.
+    Denied = 11,
+
+    /// An update is in progress.
+    UpdateActive = 12,
 }
 
 impl TryFrom<u8> for ReasonCode {
@@ -160,6 +234,10 @@ impl TryFrom<u8> for ReasonCode {
             6 => Self::Busy,
             7 => Self::Failed,
             8 => Self::Timeout,
+            9 => Self::InvalidState,
+            10 => Self::InvalidParam,
+            11 => Self::Denied,
+            12 => Self::UpdateActive,
             other => return Err(UnknownValue(other)),
         })
     }
@@ -178,11 +256,15 @@ impl ReasonCode {
             Self::Busy => "BUSY",
             Self::Failed => "FAILED",
             Self::Timeout => "TIMEOUT",
+            Self::InvalidState => "INVALID_STATE",
+            Self::InvalidParam => "INVALID_PARAM",
+            Self::Denied => "DENIED",
+            Self::UpdateActive => "UPDATE_ACTIVE",
         }
     }
 }
 
-/// MCU capture state reported in `PONG`.
+/// MCU capture state reported in `PONG`, `STATUS` and `EVENT`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(u8)]
 pub enum CaptureState {

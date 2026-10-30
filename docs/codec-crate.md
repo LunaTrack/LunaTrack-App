@@ -397,7 +397,7 @@ Sequencer semantics are in [section 7 of the protocol notes](protocol-crate.md#7
 | --- | --- |
 | `ReceiveFront` | Parses datagrams and runs the protocol sequencer for all three cameras. Its `push_datagram` and `poll` return `SequencerEvent`s, and it has `start_epoch`, `stop`, `epoch` and `stats`. It is `Send`. |
 | `event_stream(&SequencerEvent) -> u8` | The camera a sequencer event belongs to, for routing |
-| `StreamPipeline` | Decodes and monitors one camera. `new(stream, LossPolicy)`, `start(now_ms)`, `stop()`, `handle(SequencerEvent, now_ms, &mut Vec<PipelineEvent>)`, `check(now_ms) -> Option<RestartReason>` and `stats()`. It is `Send`. |
+| `StreamPipeline` | Decodes and monitors one camera. `new(stream, LossPolicy)`, `start(now_ms)`, `stop()`, `handle(SequencerEvent, now_ms, &mut Vec<PipelineEvent>)`, `check(now_ms) -> Option<RestartReason>`, `stats()` and `set_excluded(bool)`. It is `Send`. A camera marked excluded (the device left it out of capture) never returns a restart reason from `check`; the mark survives `start` and `stop`. `ReceivePipeline` has `set_excluded(stream, bool)` and `is_excluded(stream)` for the same. |
 
 `StreamPipeline::handle` ignores an event of another stream, so the router may
 be simple. `StreamPipeline::stats` leaves the `sequencer` field at zero, because

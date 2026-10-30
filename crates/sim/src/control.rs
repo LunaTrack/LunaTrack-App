@@ -1,18 +1,38 @@
 //! Control thread: the server side of `CONTROL_UDP.md` (discovery, handshake,
-//! session requests, liveness).
+//! session requests, liveness, `LOG` and `EVENT`).
 //!
-//! Decisions that the spec leaves open:
+//! Decisions that the specification leaves open:
 //!
-//! - `STATUS` answers `ACK` with five sim-specific result bytes:
-//!   `capture_state` (u8), `capture_epoch` (u16, little-endian), the number of
-//!   cameras (u8, always 3) and the frame rate rounded to an integer (u8,
-//!   saturating).
+//! - `STATUS` answers the 62-byte result of the specification with real
+//!   capture state, epoch and `data_flags`. `forwarded` counts the records the
+//!   simulator sent since the last `START_CAPTURE` or `RESTART_CAPTURE`; the C5
+//!   and AG32 error counters are 0, the cameras read present and configured
+//!   (unless [`CameraBehavior`] makes one dead), and the Wi-Fi fields are fixed
+//!   (-50 dBm, channel 36, HE20).
 //! - `START_CAPTURE` while capture is running behaves like `RESTART_CAPTURE`
 //!   (a new epoch).
 //! - While a state change is pending the capture state reads `STARTING` or
-//!   `STOPPING` and no data is sent.
+//!   `STOPPING` and no data is sent. Only `START_CAPTURE`, `STOP_CAPTURE`,
+//!   `RESTART_CAPTURE` and `REBOOT_AG32` take simulated AG32 time; every
+//!   other request is answered at once, but a second state-changing request
+//!   during a pending one still gets `BUSY`.
 //! - Every response carries attempt 1. A duplicate request is answered with
 //!   the cached bytes, so the replay is byte-identical.
+//! - The `DATA_ENCRYPTION` policy is read at the handshake; the connection
+//!   keeps its `data_flags` even if the policy changes later. `REBOOT_AG32`
+//!   on an encrypted connection answers `ACK` at once and ends the
+//!   connection, as the specification says (the AG32 boot is instant then);
+//!   a plaintext one gets its `ACK` at once too, and `AG32_REBOOTED` after
+//!   the simulated AG32 time.
+//! - `REBOOT`, `ENTER_SETUP` and `FACTORY_RESET` answer `ACK` and then end the
+//!   connection at once, as a restarting C5 would. The first two reload the
+//!   saved settings; the last wipes sessions and settings. The latter two go
+//!   silent for `setup_silence_ms`.
+//! - `LOG` and `EVENT` use a per-connection txid counter from 1, flags 0 and
+//!   attempt 1, and are sent once without caching. The fault setting
+//!   `drop_control_reply_rate` loses them like any other control datagram.
+
+mod requests;
 
 use std::collections::{HashMap, VecDeque};
 use std::net::{SocketAddr, UdpSocket};
@@ -22,17 +42,20 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use protocol::{
-    Auth, C2S, CaptureState, ConnKey, ControlType, DeviceId, HandshakeMode, HandshakeRequest,
-    HandshakeResponse, Header, Nonce, ReasonCode, ReplayVerdict, ReplayWindow, RequestKind, S2C,
-    SessionId, SessionRequest, decode_c2s, derive_conn_key, derive_session_key, encode_s2c,
-    verify_handshake, verify_message,
+    Auth, C2S, CaptureState, ConnKey, ControlType, DATA_FLAG_ENCRYPTED, DataKey, DeviceId, Event,
+    HandshakeMode, HandshakeRequest, HandshakeResponse, Header, LOG_PART_MORE, LogLevel, LogLine,
+    LogSource, MAX_LOG_LINE_BYTES, MAX_LOG_PART_BYTES, Nonce, ReasonCode, ReplayVerdict,
+    ReplayWindow, S2C, SessionId, SessionRequest, decode_c2s, derive_conn_key, derive_data_key,
+    derive_session_key, device_param, encode_s2c, verify_handshake, verify_message,
 };
 use rand::SeedableRng;
 use rand::rngs::StdRng;
 
-use crate::config::{SimConfig, chance, secure_fill};
-use crate::shared::{Shared, lock};
+use crate::config::{CameraBehavior, SimConfig, chance, secure_fill};
+use crate::params::{NO_DETAIL, ParamStore};
+use crate::shared::Shared;
 use crate::store::SessionStore;
+use crate::update::UpdateCtl;
 
 /// Largest datagram we accept; the protocol maximum is 12 + 96 + 16.
 const RX_BUFFER: usize = 2048;
@@ -65,6 +88,13 @@ const PROBE_SOURCES: usize = 64;
 /// Attempt number of every response.
 const RESPONSE_ATTEMPT: u8 = 1;
 
+/// How long after a start the AG32 waits for the cameras' first chunk before
+/// it leaves the silent ones out.
+const NO_FRAMES_DELAY: Duration = Duration::from_millis(500);
+
+/// Camera fault code `NO_FRAMES` (`CONTROL_UART.md`).
+const FAULT_NO_FRAMES: u8 = 5;
+
 /// A `c5_nonce` this server issued.
 struct Issued {
     nonce: Nonce,
@@ -78,7 +108,8 @@ struct HandshakeCacheEntry {
     bytes: Vec<u8>,
 }
 
-/// A state-changing request waiting for the simulated AG32.
+/// A state-changing request waiting for the simulated AG32: `START_CAPTURE`,
+/// `STOP_CAPTURE`, `RESTART_CAPTURE` or `DEVICE_ACTION` (`REBOOT_AG32`).
 struct Pending {
     txid: u32,
     request: ControlType,
@@ -89,8 +120,18 @@ struct Pending {
 struct Conn {
     id: u32,
     key: ConnKey,
+    session_id: SessionId,
     endpoint: SocketAddr,
     data_addr: SocketAddr,
+
+    /// `data_flags` of the accepted handshake; fixed for the connection.
+    data_flags: u8,
+
+    /// Key of the encrypted records, when `data_flags` says so.
+    data_key: Option<DataKey>,
+
+    /// Last txid of `LOG` and `EVENT`; the next one is this plus one.
+    unsolicited_txid: u32,
     replay: ReplayWindow,
     cache: HashMap<u32, (Instant, Vec<u8>)>,
     last_verified: Instant,
@@ -101,15 +142,43 @@ struct Conn {
 pub(crate) struct Server {
     key: String,
     device_id: DeviceId,
-    name: String,
+    started: Instant,
     discovery_target: SocketAddr,
     discovery_interval: Duration,
     command_delay: Duration,
     idle_timeout: Duration,
-    fps: u8,
+    setup_silence: Duration,
     socket: UdpSocket,
     shared: Arc<Shared>,
     store: SessionStore,
+    params: ParamStore,
+    update: UpdateCtl,
+
+    /// Random id of the simulated AG32 boot, changed by `REBOOT_AG32`.
+    ag32_boot_id: u32,
+
+    /// How each camera behaves.
+    cameras: [CameraBehavior; 3],
+
+    /// Silent cameras the AG32 has faulted since its boot.
+    no_frames_faulted: [bool; 3],
+
+    /// When the AG32 checks the cameras of the capture it just started.
+    no_frames_due: Option<Instant>,
+
+    /// Whether `RECORD_NEXT_BOOT` armed a recording; the simulator keeps no
+    /// stored logs, so this only shows in `DEVICE_INFO`.
+    recording_armed: bool,
+
+    /// While set and in the future, the simulator ignores all control
+    /// traffic and sends no `DISCOVERY` (setup-mode boot).
+    silent_until: Option<Instant>,
+
+    /// When each stored session last shook hands; loaded ones count from start.
+    session_seen: Vec<(SessionId, Instant)>,
+
+    /// Records sent when the current run started, for `STATUS` `forwarded`.
+    run_baseline: u64,
     issued: VecDeque<Issued>,
     discovery_txid: u32,
     next_discovery: Instant,
@@ -135,15 +204,28 @@ impl Server {
         Self {
             key: config.key.clone(),
             device_id: config.device_id,
-            name: config.name.clone(),
+            started: Instant::now(),
             discovery_target: config.discovery_target,
             discovery_interval: Duration::from_millis(config.discovery_interval_ms),
             command_delay: Duration::from_millis(config.command_delay_ms),
             idle_timeout: Duration::from_millis(config.idle_timeout_ms),
-            fps: config.fps.round().clamp(0.0, 255.0) as u8,
+            setup_silence: Duration::from_millis(config.setup_silence_ms),
             socket,
             shared,
             store,
+            params: ParamStore::new(&config.name, config.data_encryption),
+            update: UpdateCtl::new(
+                config.update_outcome,
+                Duration::from_millis(config.self_test_ms),
+            ),
+            ag32_boot_id: random_u32(),
+            cameras: config.cameras,
+            no_frames_faulted: [false; 3],
+            no_frames_due: None,
+            recording_armed: false,
+            silent_until: None,
+            session_seen: Vec::new(),
+            run_baseline: 0,
             issued: VecDeque::new(),
             discovery_txid: 0,
             next_discovery: Instant::now(),
@@ -178,6 +260,9 @@ impl Server {
     /// Runs everything that depends on time.
     fn tick(&mut self, now: Instant) {
         self.finish_pending(now);
+        self.check_cameras(now);
+        self.update.tick(now);
+        self.pump_update_progress();
 
         // Liveness: any verified session packet refreshes the connection.
         let idle = self
@@ -188,7 +273,18 @@ impl Server {
             self.end_connection("idle timeout", now);
         }
 
-        if self.conn.is_none() && now >= self.next_discovery {
+        // The setup-mode boot is over once its silence has passed.
+        if self.silent_until.is_some_and(|until| now >= until) {
+            self.silent_until = None;
+        }
+
+        // DISCOVERY_ENABLE 0 stops the broadcasts only; PROBE still works.
+        let broadcasting = self.params.device_value(device_param::DISCOVERY_ENABLE) != 0;
+        if self.conn.is_none()
+            && broadcasting
+            && self.silent_until.is_none()
+            && now >= self.next_discovery
+        {
             self.next_discovery = now + self.discovery_interval;
             self.send_discovery(self.discovery_target, false);
         }
@@ -221,7 +317,9 @@ impl Server {
 
     /// Validates (steps 1 to 4) and routes one datagram.
     fn on_datagram(&mut self, datagram: &[u8], src: SocketAddr, now: Instant) {
-        if self.shared.faults().silent {
+        // A device in its setup-mode boot hears nothing, like a silent one.
+        let booting = self.silent_until.is_some_and(|until| now < until);
+        if self.shared.faults().silent || booting {
             self.drop_packet();
             return;
         }
@@ -265,7 +363,7 @@ impl Server {
             device_id: self.device_id,
             nonce,
             active: self.conn.is_some(),
-            name: self.name.clone(),
+            name: self.params.name().to_owned(),
         };
 
         if let Ok(bytes) = encode_s2c(&message, RESPONSE_ATTEMPT, self.discovery_txid, Auth::None) {
@@ -362,6 +460,7 @@ impl Server {
                 reason,
                 session_id: SessionId::default(),
                 conn_id: 0,
+                data_flags: 0,
                 reason_text: text.to_owned(),
             };
             server.reply_handshake(header.txid, request.pc_nonce, response, None, src, now);
@@ -424,14 +523,26 @@ impl Server {
                 .log(&format!("session store write failed: {error}"));
         }
 
+        // `LIST_SESSIONS` reports the time since this handshake.
+        self.session_seen.retain(|(id, _)| *id != session_id);
+        self.session_seen.push((session_id, now));
+
         let session_key = derive_session_key(self.key.as_bytes(), &self.device_id, &session_id);
         let conn_key = derive_conn_key(&session_key, &request.c5_nonce, &request.pc_nonce);
 
+        // Data encryption follows the policy in effect now; a later change of
+        // the policy does not touch this connection.
+        let encrypted = match self.params.device_value(device_param::DATA_ENCRYPTION) {
+            0 => false,
+            1 => request.encrypt_data,
+            _ => true,
+        };
+        let data_flags = if encrypted { DATA_FLAG_ENCRYPTED } else { 0 };
+        let data_key = encrypted.then(|| derive_data_key(&conn_key));
+
         // A zero conn_id means "none", so draw until it is nonzero.
         let conn_id = loop {
-            let mut raw = [0u8; 4];
-            secure_fill(&mut raw);
-            let id = u32::from_le_bytes(raw);
+            let id = random_u32();
             if id != 0 {
                 break id;
             }
@@ -440,8 +551,12 @@ impl Server {
         self.conn = Some(Conn {
             id: conn_id,
             key: conn_key.clone(),
+            session_id,
             endpoint: src,
             data_addr: SocketAddr::new(src.ip(), request.data_port),
+            data_flags,
+            data_key,
+            unsolicited_txid: 0,
             replay: ReplayWindow::new(),
             cache: HashMap::new(),
             last_verified: now,
@@ -453,8 +568,10 @@ impl Server {
             s.handshakes_accepted += 1;
         });
         self.shared.log(&format!(
-            "connected: {src} ({}), data port {}",
-            request.pc_name, request.data_port
+            "connected: {src} ({}), data port {}, {}",
+            request.pc_name,
+            request.data_port,
+            if encrypted { "encrypted" } else { "plaintext" }
         ));
 
         let response = HandshakeResponse {
@@ -462,6 +579,7 @@ impl Server {
             reason: ReasonCode::Ok,
             session_id,
             conn_id,
+            data_flags,
             reason_text: "ok".to_owned(),
         };
         self.reply_handshake(
@@ -517,143 +635,12 @@ impl Server {
         }
     }
 
-    /// Executes a new, verified request.
-    fn handle_request(&mut self, txid: u32, kind: RequestKind, now: Instant) {
-        let Some(conn) = self.conn.as_mut() else {
-            return;
-        };
-        let conn_id = conn.id;
-        let busy = conn.pending.is_some();
-        self.shared.stat(|s| s.requests_handled += 1);
-
-        let (capture_state, epoch) = {
-            let stats = lock(&self.shared.stats);
-            (stats.capture_state, stats.epoch)
-        };
-
-        let nack = |request_type, reason, text: &str| S2C::Nack {
-            conn_id,
-            request_type,
-            reason,
-            reason_text: text.to_owned(),
-        };
-
-        let reply = match kind {
-            RequestKind::Ping => Some(S2C::Pong {
-                conn_id,
-                capture_state,
-                epoch,
-            }),
-            RequestKind::Status => {
-                let [epoch_lo, epoch_hi] = epoch.to_le_bytes();
-
-                Some(S2C::Ack {
-                    conn_id,
-                    request_type: ControlType::Status,
-                    result: vec![capture_state as u8, epoch_lo, epoch_hi, 3, self.fps],
-                })
-            }
-            RequestKind::Configure(_) => Some(nack(
-                ControlType::ConfigureCapture,
-                ReasonCode::Unsupported,
-                "configure not supported",
-            )),
-            RequestKind::Start => self.begin_change(txid, ControlType::StartCapture, busy, now),
-            RequestKind::Stop => self.begin_change(txid, ControlType::StopCapture, busy, now),
-            RequestKind::Restart => self.begin_change(txid, ControlType::RestartCapture, busy, now),
-        };
-
-        if let Some(message) = reply {
-            self.reply_session(txid, &message);
-        }
-    }
-
-    /// Starts a state change, or returns the `BUSY` refusal.
-    fn begin_change(
-        &mut self,
-        txid: u32,
-        request: ControlType,
-        busy: bool,
-        now: Instant,
-    ) -> Option<S2C> {
-        let conn = self.conn.as_mut()?;
-
-        if busy {
-            return Some(S2C::Nack {
-                conn_id: conn.id,
-                request_type: request,
-                reason: ReasonCode::Busy,
-                reason_text: "another change is pending".to_owned(),
-            });
-        }
-
-        conn.pending = Some(Pending {
-            txid,
-            request,
-            due: now + self.command_delay,
-        });
-
-        // Forwarding stops while the "AG32" works.
-        let state = if request == ControlType::StopCapture {
-            CaptureState::Stopping
-        } else {
-            CaptureState::Starting
-        };
-        self.shared.stat(|s| s.capture_state = state);
-        self.shared.set_run(None);
-
-        None
-    }
-
-    /// Completes a pending state change once its delay has elapsed.
-    fn finish_pending(&mut self, now: Instant) {
-        let Some(conn) = self.conn.as_mut() else {
-            return;
-        };
-        if !conn.pending.as_ref().is_some_and(|p| p.due <= now) {
-            return;
-        }
-        let Some(pending) = conn.pending.take() else {
-            return;
-        };
-        let (conn_id, data_addr) = (conn.id, conn.data_addr);
-
-        let message = if pending.request == ControlType::StopCapture {
-            self.shared
-                .stat(|s| s.capture_state = CaptureState::Stopped);
-            self.shared.log("capture stopped");
-
-            S2C::Ack {
-                conn_id,
-                request_type: ControlType::StopCapture,
-                result: Vec::new(),
-            }
-        } else {
-            let mut epoch = 0;
-            self.shared.stat(|s| {
-                s.epoch = next_epoch(s.epoch);
-                s.capture_state = CaptureState::Running;
-                epoch = s.epoch;
-            });
-            self.shared.set_run(Some((epoch, data_addr)));
-            self.shared.log(&format!("capture started, epoch {epoch}"));
-
-            S2C::EpochStarted {
-                conn_id,
-                request_type: pending.request,
-                epoch,
-            }
-        };
-
-        self.reply_session(pending.txid, &message);
-    }
-
     /// Encodes, caches and sends a session response to the PC endpoint.
     fn reply_session(&mut self, txid: u32, message: &S2C) {
         let Some(conn) = self.conn.as_mut() else {
             return;
         };
-        let Ok(bytes) = encode_s2c(message, RESPONSE_ATTEMPT, txid, Auth::Conn(&conn.key)) else {
+        let Some(bytes) = encode_reply(message, txid, conn.id, &conn.key) else {
             return;
         };
 
@@ -664,6 +651,87 @@ impl Server {
 
         let endpoint = conn.endpoint;
         self.transmit(&bytes, endpoint);
+    }
+
+    // -----------------------------------------------------------------
+    // Unsolicited messages
+
+    /// Sends one `LOG` or `EVENT`: next txid of the connection, flags 0,
+    /// attempt 1, signed with the connection key, not cached.
+    fn send_unsolicited(&mut self, build: impl FnOnce(u32) -> S2C) {
+        let Some(conn) = self.conn.as_mut() else {
+            return;
+        };
+
+        // The counter starts at 1 and skips 0 if it ever wraps.
+        conn.unsolicited_txid = conn.unsolicited_txid.wrapping_add(1).max(1);
+        let message = build(conn.id);
+
+        let auth = Auth::Conn(&conn.key);
+        let Ok(bytes) = encode_s2c(&message, RESPONSE_ATTEMPT, conn.unsolicited_txid, auth) else {
+            return;
+        };
+
+        let endpoint = conn.endpoint;
+        self.transmit(&bytes, endpoint);
+    }
+
+    /// Sends an `EVENT` to the connected PC.
+    fn send_event(&mut self, event: Event) {
+        self.send_unsolicited(|conn_id| S2C::Event { conn_id, event });
+    }
+
+    /// Sends a `LOG` line if its source is forwarded at this level.
+    fn send_log(&mut self, source: LogSource, level: LogLevel, text: &str) {
+        let (bit, level_param) = match source {
+            LogSource::C5 => (0b01, device_param::LOG_LEVEL_C5),
+            LogSource::Ag32 => (0b10, device_param::LOG_LEVEL_AG32),
+        };
+
+        let forwarded = self.params.device_value(device_param::LOG_FORWARD) & bit != 0;
+        let kept = (level as i32) <= self.params.device_value(level_param);
+        if !forwarded || !kept {
+            return;
+        }
+
+        let uptime_ms = u32::try_from(self.started.elapsed().as_millis()).unwrap_or(u32::MAX);
+        let text = truncate_text(text, MAX_LOG_LINE_BYTES);
+
+        // A line longer than one body goes out in parts, as the C5 sends it.
+        let parts: Vec<&[u8]> = text.as_bytes().chunks(MAX_LOG_PART_BYTES).collect();
+        let parts = if parts.is_empty() {
+            vec![&[][..]]
+        } else {
+            parts
+        };
+        let last = parts.len() - 1;
+
+        for (index, part) in parts.iter().enumerate() {
+            let flags = if index < last { LOG_PART_MORE } else { 0 };
+
+            self.send_unsolicited(|conn_id| {
+                S2C::Log(LogLine {
+                    conn_id,
+                    source,
+                    level,
+                    dropped: 0,
+                    uptime_ms,
+                    part: index as u8 | flags,
+                    text: part.to_vec(),
+                })
+            });
+        }
+    }
+
+    /// Announces a changed update status to the PC that started the update.
+    fn pump_update_progress(&mut self) {
+        let Some(conn_id) = self.conn.as_ref().map(|conn| conn.id) else {
+            return;
+        };
+
+        if let Some(status) = self.update.take_progress(conn_id) {
+            self.send_event(Event::UpdateProgress(status));
+        }
     }
 
     /// Sends a response, unless the fault settings say to lose it.
@@ -688,7 +756,8 @@ impl Server {
             return;
         }
 
-        self.shared.set_run(None);
+        self.shared.set_run(None, None);
+        self.no_frames_due = None;
         self.shared.stat(|s| {
             s.connected = false;
             s.capture_state = CaptureState::Stopped;
@@ -701,6 +770,63 @@ impl Server {
     }
 }
 
+/// A random `u32` from the OS-seeded CSPRNG.
+fn random_u32() -> u32 {
+    let mut raw = [0u8; 4];
+    secure_fill(&mut raw);
+
+    u32::from_le_bytes(raw)
+}
+
+/// Builds a `NACK` with the given reason and `detail` ([`NO_DETAIL`] when no
+/// configure entry is meant).
+fn nack(
+    conn_id: u32,
+    request_type: ControlType,
+    reason: ReasonCode,
+    detail: u8,
+    text: &str,
+) -> S2C {
+    S2C::Nack {
+        conn_id,
+        request_type,
+        reason,
+        detail,
+        reason_text: text.to_owned(),
+    }
+}
+
+/// Encodes a session response. An `ACK` whose result does not fit a datagram
+/// is replaced by `NACK FAILED`, so the PC never waits for a lost answer.
+fn encode_reply(message: &S2C, txid: u32, conn_id: u32, key: &ConnKey) -> Option<Vec<u8>> {
+    if let Ok(bytes) = encode_s2c(message, RESPONSE_ATTEMPT, txid, Auth::Conn(key)) {
+        return Some(bytes);
+    }
+
+    let S2C::Ack { request_type, .. } = message else {
+        return None;
+    };
+    let fallback = nack(
+        conn_id,
+        *request_type,
+        ReasonCode::Failed,
+        NO_DETAIL,
+        "reply too large",
+    );
+
+    encode_s2c(&fallback, RESPONSE_ATTEMPT, txid, Auth::Conn(key)).ok()
+}
+
+/// `text` cut to at most `limit` bytes on a character boundary.
+fn truncate_text(text: &str, limit: usize) -> String {
+    let mut end = text.len().min(limit);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+
+    text.get(..end).unwrap_or_default().to_owned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -711,7 +837,7 @@ mod tests {
     fn handshake_cache_is_bounded() {
         let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
         let config = SimConfig::default();
-        let shared = Arc::new(Shared::new(config.faults, None));
+        let shared = Arc::new(Shared::new(config.faults, [true; 3], None));
         let store = SessionStore::open(None).unwrap();
         let mut server = Server::new(&config, socket, shared, store);
 
@@ -730,6 +856,7 @@ mod tests {
                 session_id: SessionId::default(),
                 data_port: 1,
                 pc_name: String::new(),
+                encrypt_data: false,
             };
             let bytes = protocol::encode_c2s(
                 &C2S::Handshake(request),
@@ -753,5 +880,14 @@ mod tests {
         assert_eq!(next_epoch(1), 2);
         assert_eq!(next_epoch(0xFFFE), 0xFFFF);
         assert_eq!(next_epoch(0xFFFF), 1);
+    }
+
+    // Property: log text is cut on a character boundary at the byte limit.
+    #[test]
+    fn log_text_is_cut_on_a_character_boundary() {
+        assert_eq!(truncate_text("abc", 10), "abc");
+        assert_eq!(truncate_text("abcdef", 4), "abcd");
+        // The two-byte character does not fit in 2 bytes after "a".
+        assert_eq!(truncate_text("a\u{e9}", 2), "a");
     }
 }

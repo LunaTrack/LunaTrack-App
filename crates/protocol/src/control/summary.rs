@@ -10,8 +10,14 @@
 
 use std::fmt;
 
+use super::bodies::{Configure, DeviceAction, Event};
 use super::codec::{C2S, RequestKind, S2C};
-use super::types::HandshakeMode;
+use super::types::{DATA_FLAG_ENCRYPTED, HandshakeMode};
+
+/// Writes ` op=SET entries=3` for a configure body.
+fn configure(f: &mut fmt::Formatter<'_>, body: &Configure) -> fmt::Result {
+    write!(f, " op={} entries={}", body.op.name(), body.entries.len())
+}
 
 impl fmt::Display for C2S {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -43,26 +49,50 @@ impl fmt::Display for C2S {
                     request.device_id.short(),
                     request.data_port,
                     request.pc_name
-                )
+                )?;
+
+                // Plain requests are the common case; only the request for
+                // encryption is worth a word.
+                if request.encrypt_data {
+                    f.write_str(" encrypt")?;
+                }
+                Ok(())
             }
 
             Self::Session(request) => {
-                let name = match &request.kind {
-                    RequestKind::Ping => "PING",
-                    RequestKind::Status => "STATUS",
-                    RequestKind::Configure(_) => "CONFIGURE",
-                    RequestKind::Start => "START",
-                    RequestKind::Stop => "STOP",
-                    RequestKind::Restart => "RESTART",
-                };
-                write!(f, "{name} conn={:#010x}", request.conn_id)?;
+                write!(
+                    f,
+                    "{} conn={:#010x}",
+                    request.kind.control_type().name(),
+                    request.conn_id
+                )?;
 
-                // The configuration body is opaque; only its size is shown.
-                if let RequestKind::Configure(body) = &request.kind {
-                    write!(f, " config_len={}", body.len())?;
+                // The tail of each kind in a few words; values stay out.
+                match &request.kind {
+                    RequestKind::ConfigureCapture(body) | RequestKind::ConfigureDevice(body) => {
+                        configure(f, body)
+                    }
+                    RequestKind::DeviceAction(action) => {
+                        write!(f, " action={}", action.name())?;
+                        if let DeviceAction::Other { action, .. } = action {
+                            write!(f, "({action})")?;
+                        }
+                        Ok(())
+                    }
+                    RequestKind::UpdateBegin(update) => write!(
+                        f,
+                        " bytes={} version={:?}",
+                        update.image_bytes, update.version
+                    ),
+                    RequestKind::LogRead(read) => write!(
+                        f,
+                        " area={} generation={} offset={}",
+                        read.area.name(),
+                        read.generation,
+                        read.offset
+                    ),
+                    _ => Ok(()),
                 }
-
-                Ok(())
             }
         }
     }
@@ -84,9 +114,10 @@ impl fmt::Display for S2C {
 
             Self::Handshake(response) if response.accepted => write!(
                 f,
-                "HANDSHAKE accepted session={} conn={:#010x}",
+                "HANDSHAKE accepted session={} conn={:#010x} encrypted={}",
                 response.session_id.short(),
-                response.conn_id
+                response.conn_id,
+                response.data_flags & DATA_FLAG_ENCRYPTED != 0
             ),
 
             Self::Handshake(response) => write!(
@@ -130,12 +161,61 @@ impl fmt::Display for S2C {
                 conn_id,
                 request_type,
                 reason,
+                detail,
                 reason_text,
-            } => write!(
+            } => {
+                write!(
+                    f,
+                    "NACK req={} conn={conn_id:#010x} reason={}",
+                    request_type.name(),
+                    reason.name()
+                )?;
+
+                // 0xFF means "no entry"; anything else names the bad entry.
+                if *detail != 0xFF {
+                    write!(f, " entry={detail}")?;
+                }
+                write!(f, " text={reason_text:?}")
+            }
+
+            Self::Log(line) => {
+                write!(
+                    f,
+                    "LOG conn={:#010x} source={} level={}",
+                    line.conn_id,
+                    line.source.name(),
+                    line.level.name()
+                )?;
+
+                // Only a line in parts says which part this is.
+                if line.part != 0 {
+                    write!(
+                        f,
+                        " part={}{}",
+                        line.part_index(),
+                        if line.more_parts() { "+" } else { "" }
+                    )?;
+                }
+                write!(f, " text={:?}", String::from_utf8_lossy(&line.text))
+            }
+
+            Self::Event { conn_id, event } => {
+                write!(f, "EVENT conn={conn_id:#010x} event={}", event.name())?;
+                if let Event::Other { event, .. } = event {
+                    write!(f, "({event})")?;
+                }
+                Ok(())
+            }
+
+            Self::LogData { conn_id, chunk } => write!(
                 f,
-                "NACK req={} conn={conn_id:#010x} reason={} text={reason_text:?}",
-                request_type.name(),
-                reason.name()
+                "LOG_DATA conn={conn_id:#010x} area={} generation={} offset={} bytes={} total={}{}",
+                chunk.area.name(),
+                chunk.generation,
+                chunk.offset,
+                chunk.data.len(),
+                chunk.total,
+                if chunk.end { " end" } else { "" }
             ),
         }
     }
@@ -143,6 +223,7 @@ impl fmt::Display for S2C {
 
 #[cfg(test)]
 mod tests {
+    use super::super::bodies::{ConfigEntry, ConfigOp, LogLevel, LogLine, LogSource};
     use super::super::codec::{HandshakeRequest, HandshakeResponse, SessionRequest};
     use super::super::types::{CaptureState, ControlType, DeviceId, Nonce, ReasonCode, SessionId};
     use super::*;
@@ -159,6 +240,7 @@ mod tests {
             session_id: SESSION,
             data_port: 50123,
             pc_name: "lab pc".to_owned(),
+            encrypt_data: mode == HandshakeMode::Session,
         })
     }
 
@@ -172,7 +254,10 @@ mod tests {
         });
         let configure = C2S::Session(SessionRequest {
             conn_id: 1,
-            kind: RequestKind::Configure(vec![0; 5]),
+            kind: RequestKind::ConfigureCapture(Configure {
+                op: ConfigOp::Set,
+                entries: vec![ConfigEntry::numeric(0x11, 0, 1)],
+            }),
         });
         let any = C2S::Probe {
             device_filter: DeviceId::default(),
@@ -183,7 +268,7 @@ mod tests {
 
         assert_eq!(
             handshake(HandshakeMode::Session).to_string(),
-            "HANDSHAKE mode=session session=a1a2..a7a8 device=0102..0708 data_port=50123 name=\"lab pc\""
+            "HANDSHAKE mode=session session=a1a2..a7a8 device=0102..0708 data_port=50123 name=\"lab pc\" encrypt"
         );
         assert_eq!(
             handshake(HandshakeMode::Key).to_string(),
@@ -192,7 +277,7 @@ mod tests {
         assert_eq!(restart.to_string(), "RESTART conn=0x11223344");
         assert_eq!(
             configure.to_string(),
-            "CONFIGURE conn=0x00000001 config_len=5"
+            "CONFIGURE conn=0x00000001 op=SET entries=1"
         );
         assert_eq!(any.to_string(), "PROBE filter=any");
         assert_eq!(one.to_string(), "PROBE filter=0102..0708");
@@ -207,6 +292,7 @@ mod tests {
             reason: ReasonCode::Ok,
             session_id: SESSION,
             conn_id: 0xdead_beef,
+            data_flags: DATA_FLAG_ENCRYPTED,
             reason_text: String::new(),
         });
         let rejected = S2C::Handshake(HandshakeResponse {
@@ -214,6 +300,7 @@ mod tests {
             reason: ReasonCode::BadProof,
             session_id: SessionId::default(),
             conn_id: 0,
+            data_flags: 0,
             reason_text: "bad\nproof".to_owned(),
         });
         let pong = S2C::Pong {
@@ -225,8 +312,25 @@ mod tests {
             conn_id: 0x1122_3344,
             request_type: ControlType::StartCapture,
             reason: ReasonCode::Busy,
+            detail: 0xFF,
             reason_text: "busy".to_owned(),
         };
+        let invalid = S2C::Nack {
+            conn_id: 0x1122_3344,
+            request_type: ControlType::ConfigureCapture,
+            reason: ReasonCode::InvalidParam,
+            detail: 2,
+            reason_text: "range".to_owned(),
+        };
+        let log = S2C::Log(LogLine {
+            conn_id: 0x1122_3344,
+            source: LogSource::Ag32,
+            level: LogLevel::Info,
+            dropped: 0,
+            uptime_ms: 1,
+            part: 0,
+            text: b"hi".to_vec(),
+        });
         let epoch = S2C::EpochStarted {
             conn_id: 0x1122_3344,
             request_type: ControlType::RestartCapture,
@@ -246,7 +350,7 @@ mod tests {
 
         assert_eq!(
             accepted.to_string(),
-            "HANDSHAKE accepted session=a1a2..a7a8 conn=0xdeadbeef"
+            "HANDSHAKE accepted session=a1a2..a7a8 conn=0xdeadbeef encrypted=true"
         );
         assert_eq!(
             rejected.to_string(),
@@ -259,6 +363,14 @@ mod tests {
         assert_eq!(
             nack.to_string(),
             "NACK req=START conn=0x11223344 reason=BUSY text=\"busy\""
+        );
+        assert_eq!(
+            invalid.to_string(),
+            "NACK req=CONFIGURE conn=0x11223344 reason=INVALID_PARAM entry=2 text=\"range\""
+        );
+        assert_eq!(
+            log.to_string(),
+            "LOG conn=0x11223344 source=AG32 level=info text=\"hi\""
         );
         assert_eq!(
             epoch.to_string(),

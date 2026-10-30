@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use codec::{CHUNK_BYTES, StreamEncoder};
 use protocol::data::{HEADER_BYTES, PAYLOAD_BYTES, RECORD_BYTES, STREAM_COUNT};
-use protocol::encode_record;
+use protocol::{DataKey, encode_record, encrypt_record};
 use rand::rngs::StdRng;
 use rand::{RngExt, SeedableRng};
 
@@ -50,6 +50,7 @@ type Held = Box<[u8; RECORD_BYTES]>;
 struct Run {
     epoch: u16,
     dest: SocketAddr,
+    key: Option<DataKey>,
     socket: UdpSocket,
     encoders: [StreamEncoder; STREAMS],
     next_seq: [u32; STREAMS],
@@ -62,7 +63,13 @@ struct Run {
 
 impl Run {
     /// Starts a run whose first frames leave staggered across one interval.
-    fn new(epoch: u16, dest: SocketAddr, interval: Duration, now: Instant) -> Option<Self> {
+    fn new(
+        epoch: u16,
+        dest: SocketAddr,
+        key: Option<DataKey>,
+        interval: Duration,
+        now: Instant,
+    ) -> Option<Self> {
         let local: SocketAddr = match dest {
             SocketAddr::V4(_) => (Ipv4Addr::UNSPECIFIED, 0).into(),
             SocketAddr::V6(_) => (std::net::Ipv6Addr::UNSPECIFIED, 0).into(),
@@ -72,6 +79,7 @@ impl Run {
         Some(Self {
             epoch,
             dest,
+            key,
             socket,
             encoders: std::array::from_fn(|_| StreamEncoder::new()),
             next_seq: [0; STREAMS],
@@ -88,6 +96,11 @@ impl Run {
         let faults = shared.faults();
 
         for stream in 0..STREAMS {
+            // A dead camera has nothing to encode and nothing to send.
+            if !shared.streams[stream] {
+                continue;
+            }
+
             if now >= self.next_frame_at[stream] {
                 self.produce(stream, now, shared);
             }
@@ -166,7 +179,15 @@ impl Run {
             &payload,
         ));
 
-        // A flip after encoding leaves the stored CRC stale.
+        // Encryption comes first: the CRC was computed over the plaintext with
+        // flags zero, exactly as the AG32 does, and the C5 only encrypts.
+        if let Some(key) = &self.key {
+            encrypt_record(&mut wire, key);
+            shared.stat(|s| s.records_encrypted += 1);
+        }
+
+        // A flip after encoding leaves the stored CRC stale (on an encrypted
+        // record the receiver decrypts it first, so the CRC check still fails).
         if chance(rng, faults.crc_corrupt_rate) {
             flip_bit(&mut wire[HEADER_BYTES..], rng);
             shared.stat(|s| s.records_crc_corrupted += 1);
@@ -220,7 +241,7 @@ pub(crate) fn run(shared: Arc<Shared>, fps: f32, seed: u64) {
     let mut current: Option<Run> = None;
 
     while !shared.shutdown.load(Ordering::Relaxed) {
-        let ctl = *lock(&shared.data);
+        let ctl = lock(&shared.data).clone();
 
         // A new generation means START, RESTART, STOP or connection end:
         // everything queued belongs to the old run and is discarded.
@@ -231,7 +252,7 @@ pub(crate) fn run(shared: Arc<Shared>, fps: f32, seed: u64) {
             }
 
             current = ctl.run.and_then(|(epoch, dest)| {
-                let run = Run::new(epoch, dest, interval, Instant::now());
+                let run = Run::new(epoch, dest, ctl.key.clone(), interval, Instant::now());
                 if run.is_none() {
                     shared.stat(|s| s.data_bind_errors += 1);
                     shared.log("data socket bind failed; capture runs without data");

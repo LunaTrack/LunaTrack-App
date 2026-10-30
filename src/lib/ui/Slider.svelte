@@ -70,17 +70,27 @@
 {/if}
 
 <style>
+    /* The root is a tall, invisible grab zone; the slim visible track is drawn in its middle */
     :global(.lt-slider) {
-        --thumb: 14px;
+        --thumb: 1rem;
+        --track: 4px;
 
         position: relative;
         display: block;
         width: 100%;
-        height: 4px;
-        margin-block: var(--s-3);
-        border-radius: var(--r-pill);
-        background: var(--void);
+        height: 1.75rem;
+        margin-block: var(--s-1);
         touch-action: none;
+
+        &::before {
+            content: '';
+            position: absolute;
+            inset-inline: 0;
+            top: calc(50% - var(--track) / 2);
+            height: var(--track);
+            border-radius: var(--r-pill);
+            background: var(--void);
+        }
 
         &[data-disabled] {
             opacity: 0.4;
@@ -88,8 +98,10 @@
     }
 
     :global(.lt-slider-range) {
-        height: 100%;
-        border-radius: inherit;
+        position: absolute;
+        top: calc(50% - var(--track) / 2);
+        height: var(--track);
+        border-radius: var(--r-pill);
         background: var(--moon);
     }
 
@@ -101,6 +113,14 @@
         border-radius: 50%;
         background: var(--ink);
         transition: scale 120ms var(--ease);
+
+        /* A larger invisible target around the small visible thumb */
+        &::before {
+            content: '';
+            position: absolute;
+            inset: -0.5rem;
+            border-radius: 50%;
+        }
 
         &:hover,
         &[data-active] {

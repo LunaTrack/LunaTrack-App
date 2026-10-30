@@ -8,13 +8,14 @@ description = "PC-side networking core of facial_v2: discovery, pairing, control
 [dependencies]
 protocol = { path = "../protocol" }
 codec = { path = "../codec" }
-tokio = { version = "1.53", features = ["rt-multi-thread", "net", "time", "sync", "macros"] }
+tokio = { version = "1.53", features = ["rt-multi-thread", "net", "time", "sync", "macros", "io-util"] }
 socket2 = "0.6"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rand = "0.10"
 thiserror = "2"
 tracing = "0.1"
+sha2 = "0.11"
 
 [dev-dependencies]
 sim = { path = "../sim" }

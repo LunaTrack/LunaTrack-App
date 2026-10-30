@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use client::Client;
 
+use crate::calibration::CalibrationService;
 use crate::frames::FrameHub;
 use crate::settings::UiSettings;
 
@@ -27,6 +28,9 @@ pub struct AppState {
 
     /// Display preferences, persisted as `ui_settings.json` in `state_dir`.
     settings: Mutex<UiSettings>,
+
+    /// Calibration files, engine and jobs; memory-only without a state dir.
+    calibration: CalibrationService,
 
     /// The simulator started by `start_embedded_sim`.
     #[cfg(feature = "embedded-sim")]
@@ -58,12 +62,16 @@ impl AppState {
             UiSettings::load(&state_dir)
         };
 
+        // An empty `state_dir` makes the service keep everything in memory.
+        let calibration = CalibrationService::new(&state_dir);
+
         Self {
             client: Mutex::new(client),
             startup_error,
             frames,
             state_dir,
             settings: Mutex::new(settings),
+            calibration,
             #[cfg(feature = "embedded-sim")]
             sim: Mutex::new(None),
         }
@@ -81,6 +89,11 @@ impl AppState {
     /// Directory for the app's persistent state.
     pub fn state_dir(&self) -> &Path {
         &self.state_dir
+    }
+
+    /// The calibration service.
+    pub fn calibration(&self) -> &CalibrationService {
+        &self.calibration
     }
 
     /// The current display preferences.

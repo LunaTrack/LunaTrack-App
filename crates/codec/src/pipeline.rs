@@ -183,6 +183,10 @@ pub struct StreamPipeline {
     monitor: StreamLossMonitor,
     totals: Totals,
 
+    /// The camera is left out of capture, so its silence is no fault. It is not
+    /// part of the epoch: [`start`](Self::start) keeps it.
+    excluded: bool,
+
     /// Reused buffer for the decoder output.
     scratch: Vec<DecodeEvent>,
 }
@@ -195,8 +199,23 @@ impl StreamPipeline {
             decoder: StreamDecoder::new(),
             monitor: StreamLossMonitor::new(stream, policy),
             totals: Totals::default(),
+            excluded: false,
             scratch: Vec::new(),
         }
+    }
+
+    /// Marks the camera as left out of capture (or back in).
+    ///
+    /// An excluded stream never asks for a restart, whatever its loss monitor
+    /// sees; frames that do arrive are still decoded. The mark survives
+    /// [`start`](Self::start) and [`stop`](Self::stop).
+    pub fn set_excluded(&mut self, excluded: bool) {
+        self.excluded = excluded;
+    }
+
+    /// Whether the camera is left out of capture.
+    pub fn is_excluded(&self) -> bool {
+        self.excluded
     }
 
     /// Epoch start: syncs the decoder at a frame start and arms the monitor.
@@ -242,8 +261,13 @@ impl StreamPipeline {
 
     /// Checks the loss policy at `now_ms`.
     ///
-    /// The caller stops the whole pipeline when this returns a reason.
+    /// The caller stops the whole pipeline when this returns a reason. An
+    /// excluded stream never returns one.
     pub fn check(&mut self, now_ms: u64) -> Option<RestartReason> {
+        if self.excluded {
+            return None;
+        }
+
         self.monitor.check(now_ms)
     }
 
@@ -334,6 +358,22 @@ impl ReceivePipeline {
     /// The accepted epoch, if any.
     pub fn epoch(&self) -> Option<u16> {
         self.front.epoch()
+    }
+
+    /// Marks camera `stream` as left out of capture (or back in), see
+    /// [`StreamPipeline::set_excluded`]. An id outside 0-2 is ignored.
+    pub fn set_excluded(&mut self, stream: u8, excluded: bool) {
+        if let Some(pipeline) = self.streams.get_mut(usize::from(stream)) {
+            pipeline.set_excluded(excluded);
+        }
+    }
+
+    /// Whether camera `stream` is left out of capture; false for an id outside
+    /// 0-2.
+    pub fn is_excluded(&self, stream: u8) -> bool {
+        self.streams
+            .get(usize::from(stream))
+            .is_some_and(StreamPipeline::is_excluded)
     }
 
     /// Handles one UDP datagram from the paired C5.
