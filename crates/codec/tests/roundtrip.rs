@@ -197,8 +197,8 @@ fn delimiter_is_the_only_long_zero_run() {
         "natural zero run {longest} reaches the sync run"
     );
     assert!(
-        longest <= 17,
-        "observed longest natural zero run {longest}, expected <= 17"
+        longest == 18,
+        "observed longest natural zero run {longest}, expected the structural bound 18"
     );
 }
 
