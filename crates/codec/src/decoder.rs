@@ -4,14 +4,14 @@ use std::fmt;
 
 use crate::model::{
     DELIMITER_FIRST_WORD, DELIMITER_SECOND_WORD, ESCAPE_BITS, ESCAPE_MIN, FRAME_PIXELS, K,
-    Q_THRESH, SYNC_ZERO_RUN, predict, reconstruct_pixel, unzigzag,
+    MAX_ZIGZAG, Q_THRESH, SYNC_ZERO_RUN, predict, reconstruct_pixel, unzigzag,
 };
 
 /// Number of bits after the nine leading zeros of an escape word.
 const ESCAPE_VALUE_BITS: u8 = (ESCAPE_BITS - Q_THRESH) as u8;
 
-/// Fewest bits a frame can take: one Rice codeword of `K + 1` bits per pixel plus
-/// the delimiter.
+/// Fewest bits a frame can take: one codeword of `K + 1` bits per pixel (a
+/// codeword is at least its terminating one) plus the delimiter.
 const MIN_FRAME_BITS: u64 = FRAME_PIXELS as u64 * (K as u64 + 1) + 2 * ESCAPE_BITS as u64;
 
 /// Number of recent decoded frame lengths the loss estimate looks at.
@@ -94,7 +94,9 @@ enum State {
     /// Counting the leading zeros of a codeword.
     Unary { zeros: u32 },
 
-    /// Reading the remainder bits after the terminating one.
+    /// Reading the remainder bits after the terminating one. Only entered when
+    /// `K > 0`; with `K == 0` a codeword ends at its one, so this state is
+    /// unreachable.
     Remainder {
         quotient: u32,
         bits: u32,
@@ -338,11 +340,17 @@ impl StreamDecoder {
 
             State::Unary { zeros } => {
                 if bit == 1 {
-                    self.state = State::Remainder {
-                        quotient: zeros,
-                        bits: 0,
-                        value: 0,
-                    };
+                    // With K == 0 the zero count is the whole zigzag value, so no
+                    // remainder bits follow the one.
+                    if K == 0 {
+                        self.finish_pixel(zeros);
+                    } else {
+                        self.state = State::Remainder {
+                            quotient: zeros,
+                            bits: 0,
+                            value: 0,
+                        };
+                    }
                 } else if zeros + 1 == Q_THRESH {
                     self.state = State::Escape { bits: 0, value: 0 };
                 } else {
@@ -379,8 +387,9 @@ impl StreamDecoder {
                 } else if value == 0 {
                     // Nine zeros and seven zeros: the first delimiter word.
                     self.state = State::DelimiterTail { bits: 0, value: 0 };
-                } else if value < ESCAPE_MIN {
-                    // Escapes only carry zigzag values that cannot be Rice coded.
+                } else if !(ESCAPE_MIN..=MAX_ZIGZAG).contains(&value) {
+                    // Escapes carry only zigzag values that cannot be Rice coded
+                    // and that some residual can produce.
                     self.discard(DiscardReason::BadEscape);
                 } else {
                     self.finish_pixel(value);

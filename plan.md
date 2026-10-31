@@ -34,9 +34,9 @@ Existing contracts (hdl repo, which remains the protocol authority):
 
 - `protocol/v2/DATA_RECORD.md` + `golden_vectors.json`: 18 B LE header plus a 1400 B payload, with CRC-32/ISO-HDLC. **This is unchanged.**
 - `protocol/v1/CONTROL_UDP.md`: v1 control. It stays frozen, and control v2 replaces it.
-- `docs/SHARED_IMAGE_CODEC.md` + `logic/sim/verilator/codec_reference.hpp`. The constants are NEAR=3, K=1 and FRAME_SIZE=224:
-    - MED predictor, quantizer `q = sign(r)·floor((|r|+3)/7)`, zigzag mapping
-    - Rice K=1 with a 16-bit escape at quotient ≥ 9
+- `docs/SHARED_IMAGE_CODEC.md` + `logic/sim/verilator/codec_reference.hpp`. The constants are NEAR=3, K=0 and FRAME_SIZE=224:
+    - MED predictor, nu3357 non-uniform quantizer (bins |q| = 0, 1, 2 for residual magnitude 0-1, 2-4, 5-9, then floor((|r|+11)/7); offsets 0, 3, 7, then 7|q|-8; max error 3), zigzag mapping
+    - Rice K=0 (z zeros and a one) with a 16-bit escape at zigzag ≥ 9
     - frame delimiter `0x0000,0x0001`
     - halfwords are rebuilt from `[lo,hi]` and read from bit 15 down; streams run continuously across records
 - Control types (`src/include/transport/transport_types.hpp`): STATUS 02, CONFIGURE 03, START 04, STOP 05, RESTART 06, ACK 80, NACK 81, EPOCH_STARTED 82.

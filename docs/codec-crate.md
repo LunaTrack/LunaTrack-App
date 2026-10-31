@@ -57,11 +57,11 @@ from `poll`.
 | `FRAME_SIZE` | 224 | Width and height. The camera must output this size. |
 | `FRAME_PIXELS` | 50 176 | `FRAME_SIZE` squared |
 | `NEAR` | 3 | Maximum absolute reconstruction error |
-| `NEAR_DENOM` | 7 | Quantizer step, `2 * NEAR + 1` |
 | `SQ_SIZE` | 7 | Signed width of the quantized residual; used only to derive `Q_THRESH` |
-| `K` | 1 | Rice parameter: low bits after the unary part. Asserted `>= 1`. |
-| `Q_THRESH` | 9 | `16 - SQ_SIZE`. Quotients below this are Rice coded. |
-| `ESCAPE_MIN` | 18 | `Q_THRESH << K`, the smallest escape-coded zigzag value (crate-private) |
+| `K` | 0 | Rice parameter: low bits after the unary part. With 0 a codeword has no remainder bits. |
+| `Q_THRESH` | 9 | `16 - SQ_SIZE`. Zigzag values below this are Rice coded. |
+| `ESCAPE_MIN` | 9 | `Q_THRESH << K`, the smallest escape-coded zigzag value (crate-private) |
+| `MAX_ZIGZAG` | 76 | Largest zigzag value a valid encoder produces, from `\|q\| = 38` (crate-private) |
 | `ESCAPE_BITS` | 16 | Width of the escape word and of each delimiter word |
 | `DELIMITER_FIRST_WORD` | `0x0000` | First delimiter word |
 | `DELIMITER_SECOND_WORD` | `0x0001` | Second delimiter word |
@@ -79,21 +79,34 @@ the encoder are ported from them.
   if `c <= min(a, b)` predict `max(a, b)`; otherwise `a + b - c`. The first pixel
   predicts 128, the first row uses its left neighbour and the first column its
   upper one.
-- **Quantizer**, [`quantize`](../crates/codec/src/model.rs). `q = sign(r) *
-  ((|r| + NEAR) / NEAR_DENOM)` with `r = x - p`. The reconstruction is
-  `clamp(p + q * NEAR_DENOM, 0, 255)`. Prediction uses reconstructed neighbours,
-  so the error stays within `NEAR` and does not accumulate.
+- **Quantizer**, [`quantize`](../crates/codec/src/model.rs). With `r = x - p`
+  and `m = |r|`, the magnitude `|q|` is given by these bins:
+
+  | `\|q\|` | Residual magnitude `m` | Reconstruction offset |
+  | --- | --- | --- |
+  | 0 | 0 to 1 | 0 |
+  | 1 | 2 to 4 | 3 |
+  | 2 | 5 to 9 | 7 |
+  | 3 or more | `7 * \|q\| - 11` to `7 * \|q\| - 5` | `7 * \|q\| - 8` |
+
+  The sign of `q` is the sign of `r`, and `q` is 0 for `m <= 1`. Above 9 the
+  magnitude is `(m + 11) / 7` in integer division, so `|q| <= 38`. The
+  reconstruction is `clamp(p + sign(q) * offset(|q|), 0, 255)`. Each offset sits
+  at the middle of its bin, so the error is at most 1 for `|q| <= 1`, at most 2
+  for `|q| = 2` and at most `NEAR` (3) otherwise. Prediction uses reconstructed
+  neighbours, so the error does not accumulate.
 - **Zigzag**: `0, -1, 1, -2, ...` maps to `0, 1, 2, 3, ...`.
-- **Rice code** for zigzag `z` with quotient `q = z >> K` when `q < 9`: `q`
-  zeros, a one, then the `K` low bits. For `K = 1` that is `q + 2` bits.
-- **Escape code** when `q >= 9` (so `z >= 18`): the 16-bit word `z`. Since
-  `|r| <= 255`, `|q| <= 36` and `z <= 72`, the word has nine leading zeros.
-  A Rice code never starts with nine zeros, so the escape is unambiguous.
+- **Rice code** for zigzag `z` when `z < 9`: `z` zeros and a one, which is
+  `z + 1` bits. With `K = 0` there are no remainder bits.
+- **Escape code** when `z >= 9`: the 16-bit word `z`. Since `|r| <= 255`,
+  `|q| <= 38` and `z <= 76`, the word has at least nine leading zeros (zigzag 9
+  has twelve). A Rice code has at most eight zeros before its one, so the escape
+  is unambiguous.
 - **Delimiter** after every frame: `0x0000` then `0x0001`, 32 bits. Frames are
   never padded.
 
-Zigzag values 1 to 17 are never escape coded, and the decoder treats an escape
-value in that range as malformed.
+Zigzag values 0 to 8 are never escape coded, and the decoder treats an escape
+value below 9 or above 76 as malformed.
 
 ### Bit order and alignment
 
@@ -110,8 +123,10 @@ Chunk boundaries are halfword aligned and independent of frame boundaries.
 
 The delimiter is 16 zeros, then 15 zeros and a one: 31 zeros and a one. The
 decoder assumes that no run of 31 or more zeros followed by a one occurs in
-frame data. The `SYNC_ZERO_RUN` doc comment says the longest natural run is 17
-bits. That is an observation on the test corpus, not a proof (see section 9).
+frame data. The `SYNC_ZERO_RUN` doc comment says the longest natural run is 18
+bits: up to 6 zeros at the end of an escape's value bits, then the 12 leading
+zeros of escape 9. The bound follows from the codeword structure, and section 9
+checks it on the test corpus.
 
 ## 4. Encoder
 
@@ -138,7 +153,7 @@ helper `encode_stream` appends a filler frame to flush the last real delimiter.
 | State | Fields | Meaning |
 | --- | --- | --- |
 | `Unary` | `zeros` | Counting leading zeros of a codeword |
-| `Remainder` | `quotient`, `bits`, `value` | Reading the `K` low bits after the one |
+| `Remainder` | `quotient`, `bits`, `value` | Reading the `K` low bits after the one. Not entered with `K = 0`. |
 | `Escape` | `bits`, `value` | Reading the 7 value bits after nine zeros |
 | `DelimiterTail` | `bits`, `value` | Reading the 16-bit second delimiter word |
 | `Hunt` | none | Skipping bits until a delimiter ends |
@@ -146,13 +161,11 @@ helper `encode_stream` appends a filler frame to flush the last real delimiter.
 ```mermaid
 stateDiagram-v2
     [*] --> Unary
-    Unary --> Remainder: one after q zeros (q < 9)
+    Unary --> Unary: one after z zeros (z < 9), pixel decoded
     Unary --> Escape: 9th zero
-    Remainder --> Unary: pixel decoded
-    Remainder --> Hunt: pixel past 224 x 224 (TooManyPixels)
     Escape --> DelimiterTail: 7 bits are 0
-    Escape --> Unary: 7 bits >= 18, pixel decoded
-    Escape --> Hunt: 7 bits in 1..17 (BadEscape)
+    Escape --> Unary: 7 bits in 9..76, pixel decoded
+    Escape --> Hunt: 7 bits in 1..8 or 77..127 (BadEscape)
     Escape --> Hunt: pixel past 224 x 224 (TooManyPixels)
     DelimiterTail --> Unary: 0x0001, full frame (Frame)
     DelimiterTail --> Unary: 0x0001, short frame (EarlyDelimiter)
@@ -180,7 +193,7 @@ frame emits `Frame` with a copy of the buffer. A short frame emits
 | `TooManyPixels` | A codeword completes with 50 176 pixels already decoded (the 50 177th) | At the next delimiter | Hunt |
 | `EarlyDelimiter` | A delimiter completes with `pos` below 50 176 | Immediately | Stays synced |
 | `BadDelimiter` | The 16 bits after `0x0000` are not `0x0001` | At the next delimiter | Hunt |
-| `BadEscape` | The 7-bit escape value is in `1..=17` | At the next delimiter | Hunt |
+| `BadEscape` | The 7-bit escape value is in `1..=8` or `77..=127` | At the next delimiter | Hunt |
 
 `EarlyDelimiter` is the only discard that keeps sync, because the delimiter is
 a valid frame start. Test `early_delimiter_keeps_sync` checks this. The others
@@ -205,8 +218,8 @@ The number of frames is estimated as `frames = max(1, min(by_length, by_gap))`:
   last 8 decoded frames, delimiter included. The decoder keeps their bit lengths
   in a ring of 8.
 - `by_gap = 1 + lost_bits / MIN_FRAME_BITS`. `MIN_FRAME_BITS` is 50 176 x (K + 1)
-  + 2 x 16 = 100 384 bits: the fewest bits a frame can take, one 2-bit codeword
-  per pixel for `K = 1` plus the 32-bit delimiter. A gap of `lost_bits` cannot
+  + 2 x 16 = 50 208 bits: the fewest bits a frame can take, one 1-bit codeword
+  per pixel for `K = 0` plus the 32-bit delimiter. A gap of `lost_bits` cannot
   hold more than `lost_bits / MIN_FRAME_BITS` whole frames, so it cannot touch
   more than one frame beyond that.
 
@@ -243,8 +256,8 @@ Uniqueness is checked by `delimiter_is_the_only_long_zero_run` in
 [roundtrip.rs](../crates/codec/tests/roundtrip.rs). It encodes 17 frames of mixed
 content and scans the bits. It asserts that the delimiter count matches the
 frame count (or one more, for the filler), that the longest natural zero run is
-below 31 and at most 17. The observed maximum is 17 bits. The argument is
-empirical; no bound was derived from the codeword structure.
+below 31 and exactly 18, the bound derived from the codeword structure (the
+corpus contains an escape of zigzag 64 followed by the escape of zigzag 9).
 
 ### `mark_loss`
 
@@ -595,7 +608,7 @@ start.
 
 ## 9. Tests
 
-There are 53 `#[test]` functions: 52 run by default and one is `#[ignore]`.
+There are 67 `#[test]` functions: 66 run by default and one is `#[ignore]`.
 [`common/mod.rs`](../crates/codec/tests/common/mod.rs) holds helpers and no tests.
 
 ### [roundtrip.rs](../crates/codec/tests/roundtrip.rs): 9 tests
@@ -609,10 +622,10 @@ There are 53 `#[test]` functions: 52 run by default and one is `#[ignore]`.
 | `piece_size_does_not_change_output` | Piece sizes 2 to 2802 give identical events |
 | `split_at_halfword_offsets_is_equivalent` | Two pushes at many halfword offsets give identical events |
 | `delimiter_straddling_chunk_boundary_decodes` | Piece sizes 2, 4, 6, 8 with varied bit alignment |
-| `delimiter_is_the_only_long_zero_run` | Delimiter count; longest natural zero run below 31 and at most 17 |
+| `delimiter_is_the_only_long_zero_run` | Delimiter count; longest natural zero run below 31 and at most 18 |
 | `frame_pixel_count_is_exact` | One frame decodes as `Frame`, not `EarlyDelimiter` |
 
-### [recovery.rs](../crates/codec/tests/recovery.rs): 17 tests
+### [recovery.rs](../crates/codec/tests/recovery.rs): 18 tests
 
 | Test | Covers |
 | --- | --- |
@@ -620,7 +633,8 @@ There are 53 `#[test]` functions: 52 run by default and one is `#[ignore]`.
 | `loss_at_frame_start_is_reported_at_resync` | `mark_loss` at a frame start emits nothing; one `Loss` at the next delimiter |
 | `loss_mid_frame_is_reported_once_at_resync` | One `Loss` at resync; a second loss while hunting adds to the span, not to the events |
 | `hunting_skips_garbage_then_decodes_next_frame` | Hunting skips a whole frame and syncs on the next |
-| `bad_escape_value_is_discarded` | Escape value 5: `BadEscape` at resync, then recovery |
+| `bad_escape_value_is_discarded` | Escape value 5 (below 9): `BadEscape` at resync, then recovery |
+| `escape_value_above_max_zigzag_is_discarded` | Escape values 77, 100 and 127: `BadEscape` at resync, then recovery |
 | `missing_second_delimiter_word_is_discarded` | `0x0000` then `0x0002`: `BadDelimiter` at resync, then recovery |
 | `too_many_pixels_is_discarded` | 50 177 codewords: `TooManyPixels` at resync, then recovery |
 | `early_delimiter_keeps_sync` | 100 pixels then a delimiter: `EarlyDelimiter` at once, next frame decodes |
@@ -633,6 +647,29 @@ There are 53 `#[test]` functions: 52 run by default and one is `#[ignore]`.
 | `loss_before_any_frame_is_one_frame` | Before any frame has decoded, even a huge gap is one frame |
 | `encoder_chunks_feed_decoder` | Encoder chunks and pending tail feed the decoder |
 | `one_chunk_loss_in_a_noisy_frame_is_one_frame_with_mixed_content` | Smooth and noisy frames alternate; one lost chunk in a noisy frame is still one frame |
+
+### [k0.rs](../crates/codec/tests/k0.rs): 2 tests
+
+| Test | Covers |
+| --- | --- |
+| `constant_frame_is_one_bit_per_pixel_then_delimiter` | A constant 128 frame is 50 176 one bits, then `0x0000 0x0001`, and decodes to 128 |
+| `smallest_escape_is_the_first_codeword` | Pixel 0 of 102 gives zigzag 9: the first 16 bits are `0000000000001001` and the frame decodes |
+
+### [golden.rs](../crates/codec/tests/golden.rs): 3 tests
+
+The golden vectors are copied from the hdl repository to
+[tests/data](../crates/codec/tests/data/codec_golden_vectors.json). The two
+frames (`ramp` and `noise`, from the LCG) are checked against their input and
+reconstruction SHA-256 digests. Encoding both gives the golden bit count and the
+digests of the complete halfwords. A stream of three frames decodes back to the
+reconstructions of the first two.
+
+### Unit tests
+
+[model.rs](../crates/codec/src/model.rs) checks every residual magnitude 0 to 255
+against the bins, every pixel and predictor pair against the error bounds and
+the sign rule, the clamp cases and the zigzag round trip. [encoder.rs](../crates/codec/src/encoder.rs)
+checks the codeword table for `q` from -5 to 5, and 38.
 
 ### [monitor.rs](../crates/codec/tests/monitor.rs): 12 tests
 

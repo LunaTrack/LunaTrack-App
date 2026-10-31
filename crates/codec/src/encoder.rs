@@ -133,3 +133,58 @@ impl StreamEncoder {
         self.acc_bits = bits;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The codeword of residual `q` as a string of '0' and '1', MSB first.
+    fn codeword(q: i32) -> String {
+        let mut encoder = StreamEncoder::new();
+        encoder.put_residual(q);
+
+        // Complete halfwords are stored little-endian, the rest is in `acc`.
+        let mut bits = String::new();
+        for pair in encoder.out.as_chunks::<2>().0 {
+            let half = u16::from_le_bytes(*pair);
+            bits.extend(
+                (0..16)
+                    .rev()
+                    .map(|s| if (half >> s) & 1 == 1 { '1' } else { '0' }),
+            );
+        }
+        bits.extend((0..encoder.acc_bits).rev().map(|s| {
+            if (encoder.acc >> s) & 1 == 1 {
+                '1'
+            } else {
+                '0'
+            }
+        }));
+
+        bits
+    }
+
+    // The codeword table of the reference model, with K = 0: z zeros and a one
+    // below the escape threshold, the 16-bit zigzag value above it.
+    #[test]
+    fn codewords_match_the_reference_table() {
+        let table = [
+            (-5, "0000000000001001"),
+            (-4, "00000001"),
+            (-3, "000001"),
+            (-2, "0001"),
+            (-1, "01"),
+            (0, "1"),
+            (1, "001"),
+            (2, "00001"),
+            (3, "0000001"),
+            (4, "000000001"),
+            (5, "0000000000001010"),
+            (38, "0000000001001100"),
+        ];
+
+        for (q, bits) in table {
+            assert_eq!(codeword(q), bits, "residual q = {q}");
+        }
+    }
+}

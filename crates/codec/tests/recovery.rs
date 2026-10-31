@@ -157,8 +157,8 @@ fn hunting_skips_garbage_then_decodes_next_frame() {
     assert_eq!(got[0], expected(&frames)[1]);
 }
 
-// An escape word whose value is 1..=17 is invalid; the frame is discarded and
-// the decoder recovers on the following frame.
+// An escape word whose value is 1..=8 is invalid (those values are Rice coded);
+// the frame is discarded and the decoder recovers on the following frame.
 #[test]
 fn bad_escape_value_is_discarded() {
     let mut prefix = Vec::new();
@@ -169,6 +169,21 @@ fn bad_escape_value_is_discarded() {
     let events = decode_prefixed(&prefix, &frames);
 
     assert_discard_then_frame(&events, DiscardReason::BadEscape, &frames[1]);
+}
+
+// Escape values above the largest zigzag value (76) are invalid as well, for
+// every value up to the 7-bit maximum.
+#[test]
+fn escape_value_above_max_zigzag_is_discarded() {
+    for value in [77, 100, 127] {
+        let mut prefix = Vec::new();
+        push_bits(&mut prefix, value, ESCAPE_BITS);
+
+        let frames = [random(5), smooth_noise(6)];
+        let events = decode_prefixed(&prefix, &frames);
+
+        assert_discard_then_frame(&events, DiscardReason::BadEscape, &frames[1]);
+    }
 }
 
 // The first delimiter word without the second is discarded, then the decoder
@@ -206,8 +221,9 @@ fn too_many_pixels_is_discarded() {
 #[test]
 fn early_delimiter_keeps_sync() {
     let mut prefix = Vec::new();
+    // 100 zero residuals, each a single one bit with K = 0.
     for _ in 0..100 {
-        push_bits(&mut prefix, 0b10, 2);
+        push_bits(&mut prefix, 1, 1);
     }
     push_bits(&mut prefix, 0, ESCAPE_BITS);
     push_bits(&mut prefix, 1, ESCAPE_BITS);

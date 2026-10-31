@@ -32,7 +32,7 @@ pub use decoder::{DecodeEvent, DiscardReason, Frame, StreamDecoder};
 pub use encoder::{StreamEncoder, reconstruct};
 pub use model::{
     CHUNK_BYTES, DELIMITER_FIRST_WORD, DELIMITER_SECOND_WORD, ESCAPE_BITS, FRAME_PIXELS,
-    FRAME_SIZE, K, NEAR, NEAR_DENOM, Q_THRESH, SQ_SIZE, SYNC_ZERO_RUN,
+    FRAME_SIZE, K, NEAR, Q_THRESH, SQ_SIZE, SYNC_ZERO_RUN,
 };
 pub use monitor::{LossPolicy, RestartReason, StreamLossMonitor};
 pub use pipeline::{
