@@ -21,7 +21,7 @@ pub mod sequencer;
 
 pub use control::bodies::{
     CAMERA_CONFIGURED, CAMERA_FAULT, CAMERA_PRESENT, ConfigEntry, ConfigOp, Configure,
-    DeviceAction, DeviceInfo, Event, FaultCode, FaultTest, IMAGE_AG32_PROGRAMMED,
+    DeviceAction, DeviceInfo, EndingReason, Event, FaultCode, FaultTest, IMAGE_AG32_PROGRAMMED,
     IMAGE_PROBE_ACTIVE, IMAGE_ROLLED_BACK, IMAGE_TRIAL, LOG_PART_INDEX, LOG_PART_MORE,
     LOG_RECORDING_ARMED, LOG_RECORDING_ERASING, LOG_RECORDING_FULL, LOG_RECORDING_NOW,
     LOG_RECORDING_STORED, LogArea, LogChunk, LogLevel, LogLine, LogRead, LogSource, PARAM_WILDCARD,

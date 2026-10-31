@@ -1,6 +1,6 @@
 <script lang="ts">
     import Info from '@lucide/svelte/icons/info'
-    import { connect, disconnect, forget, setAutoConnect } from '$lib/api/commands'
+    import { connect, disconnect, forget, isInUseError, setAutoConnect } from '$lib/api/commands'
     import type { DeviceView } from '$lib/api/types'
     import { m } from '$lib/paraglide/messages'
     import { getLocale } from '$lib/paraglide/runtime'
@@ -11,6 +11,7 @@
     import { formatRelative, lastSeenMs, primaryAction } from './devices'
     import ForgetDialog from './ForgetDialog.svelte'
     import PairDialog from './PairDialog.svelte'
+    import TakeoverDialog from './TakeoverDialog.svelte'
 
     interface Props {
         device: DeviceView
@@ -28,6 +29,7 @@
 
     let pairOpen = $state(false)
     let forgetOpen = $state(false)
+    let takeoverOpen = $state(false)
 
     // Bumped when saving the switch failed, to rebuild it from the real value.
     let switchReset = $state(0)
@@ -40,6 +42,14 @@
         if (session?.deviceId !== device.deviceId || session.state.kind !== 'connected') return null
 
         return session.state.epoch
+    })
+
+    // Set when another PC took this device over, or this device's session was connected from elsewhere.
+    const takenOver = $derived.by(() => {
+        const session = client.session
+        if (session?.deviceId !== device.deviceId || session.state.kind !== 'takenOver') return null
+
+        return session.state
     })
 
     const seen = $derived(lastSeenMs(device, now))
@@ -57,6 +67,18 @@
 
         if (!done) switchReset += 1
     }
+
+    // Never takes over at first: that also succeeds when this client's own session is what holds the device. Only an
+    // IN_USE refusal turns into the takeover question; any other failure (wrong session, timeout) shows as is.
+    async function connectDevice() {
+        await action.run(() => connect(device.deviceId))
+
+        // The refusal is what names the holder, so the dialog reads device.inUseBy reactively once it arrives.
+        if (isInUseError(action.error)) {
+            action.error = null
+            takeoverOpen = true
+        }
+    }
 </script>
 
 <Panel>
@@ -66,7 +88,12 @@
             <Badge tone={status.tone}>{statusLabel(status.kind)}</Badge>
         </header>
 
-        {#if heldElsewhere}
+        {#if takenOver}
+            <p class="notice">
+                <Info size="1.1em" aria-hidden="true" />
+                {takenOver.by !== null ? m.devices_notice_taken_over({ holder: takenOver.by }) : m.devices_notice_replaced()}
+            </p>
+        {:else if heldElsewhere}
             <p class="notice"><Info size="1.1em" aria-hidden="true" />{m.devices_notice_other_pc()}</p>
         {:else if status.kind === 'reconnecting'}
             <p class="notice"><Info size="1.1em" aria-hidden="true" />{m.devices_notice_reconnecting()}</p>
@@ -80,12 +107,7 @@
             {:else if primary === 'pair'}
                 <Button variant="primary" onclick={() => (pairOpen = true)}>{m.devices_pair()}</Button>
             {:else}
-                <Button
-                    variant="primary"
-                    busy={action.pending}
-                    disabled={!device.discovered}
-                    onclick={() => action.run(() => connect(device.deviceId))}
-                >
+                <Button variant="primary" busy={action.pending} disabled={!device.discovered} onclick={connectDevice}>
                     {m.devices_connect()}
                 </Button>
             {/if}
@@ -98,6 +120,11 @@
         <dl>
             <dt>{m.devices_detail_status()}</dt>
             <dd>{statusLabel(status.kind)}</dd>
+
+            {#if device.inUseBy !== null}
+                <dt>{m.devices_detail_used_by()}</dt>
+                <dd>{device.inUseBy}</dd>
+            {/if}
 
             <dt>{m.devices_detail_address()}</dt>
             <dd class="num">{device.addr ?? m.devices_detail_none()}</dd>
@@ -168,9 +195,16 @@
     </div>
 </Panel>
 
-<PairDialog bind:open={pairOpen} deviceId={device.deviceId} deviceName={device.name} />
+<PairDialog bind:open={pairOpen} deviceId={device.deviceId} deviceName={device.name} holder={device.inUseBy} />
 
 <ForgetDialog bind:open={forgetOpen} deviceName={device.name} onconfirm={() => action.run(() => forget(device.deviceId))} />
+
+<TakeoverDialog
+    bind:open={takeoverOpen}
+    deviceName={device.name}
+    holder={device.inUseBy}
+    onconfirm={() => action.run(() => connect(device.deviceId, true))}
+/>
 
 <style>
     .stack {

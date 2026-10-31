@@ -135,20 +135,31 @@ pub async fn probe(state: State<'_, AppState>) -> CommandResult<()> {
     Ok(state.client()?.probe().await?)
 }
 
-/// Pairs with a device using its key and connects.
+/// Pairs with a device using its key and connects. `takeover` ends another
+/// PC's connection; the UI sets it only after the user confirms.
 #[tauri::command]
-pub async fn pair(state: State<'_, AppState>, device_id: String, key: String) -> CommandResult<()> {
+pub async fn pair(
+    state: State<'_, AppState>,
+    device_id: String,
+    key: String,
+    takeover: bool,
+) -> CommandResult<()> {
     let id = parse_id(&device_id)?;
 
-    Ok(state.client()?.pair(id, key).await?)
+    Ok(state.client()?.pair(id, key, takeover).await?)
 }
 
-/// Connects to a paired device with its stored session.
+/// Connects to a paired device with its stored session. `takeover` ends
+/// another PC's connection; the UI sets it only after the user confirms.
 #[tauri::command]
-pub async fn connect(state: State<'_, AppState>, device_id: String) -> CommandResult<()> {
+pub async fn connect(
+    state: State<'_, AppState>,
+    device_id: String,
+    takeover: bool,
+) -> CommandResult<()> {
     let id = parse_id(&device_id)?;
 
-    Ok(state.client()?.connect(id).await?)
+    Ok(state.client()?.connect(id, takeover).await?)
 }
 
 /// Ends the current connection.

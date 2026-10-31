@@ -73,7 +73,10 @@ async fn soak_with_low_isolated_faults() {
         sees_sim(&client)
     })
     .await;
-    client.pair(sim_id(), KEY.to_owned()).await.expect("pair");
+    client
+        .pair(sim_id(), KEY.to_owned(), false)
+        .await
+        .expect("pair");
     let frames = client.take_frame_receiver().expect("frame receiver");
 
     // Bit flips are left out on purpose: with a repaired CRC they can yield

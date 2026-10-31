@@ -24,8 +24,8 @@ use super::keys::{ConnKey, new_mac};
 use super::types::{
     CONTROL_HEADER_BYTES, CONTROL_MAGIC, CONTROL_VERSION, CaptureState, ControlType,
     DATA_FLAG_ENCRYPTED, DeviceId, FLAG_ENCRYPT_DATA, FLAG_MODE, FLAG_NACK, FLAG_RESPONSE,
-    HandshakeMode, MAX_BODY_BYTES, MAX_NAME_BYTES, MAX_REASON_TEXT_BYTES, Nonce, ReasonCode,
-    SessionId, TRAILER_BYTES,
+    FLAG_TAKEOVER, HandshakeMode, MAX_BODY_BYTES, MAX_NAME_BYTES, MAX_REASON_TEXT_BYTES, Nonce,
+    ReasonCode, SessionId, TRAILER_BYTES,
 };
 use super::wire::{BodyReader, BodyWriter, infallible};
 
@@ -161,6 +161,9 @@ pub struct HandshakeRequest {
 
     /// Asks for encrypted data records (the `ENCRYPT_DATA` flag).
     pub encrypt_data: bool,
+
+    /// Ends another PC's connection (the `TAKEOVER` flag).
+    pub takeover: bool,
 }
 
 /// Session request payload after the `conn_id`.
@@ -201,6 +204,9 @@ pub enum RequestKind {
 
     /// `LOG_READ`.
     LogRead(LogRead),
+
+    /// `DISCONNECT`.
+    Disconnect,
 }
 
 impl RequestKind {
@@ -219,6 +225,7 @@ impl RequestKind {
             Self::UpdateBegin(_) => ControlType::UpdateBegin,
             Self::UpdateStatus => ControlType::UpdateStatus,
             Self::LogRead(_) => ControlType::LogRead,
+            Self::Disconnect => ControlType::Disconnect,
         }
     }
 
@@ -432,7 +439,7 @@ impl C2S {
                     FLAG_ENCRYPT_DATA
                 } else {
                     0
-                },
+                } | if req.takeover { FLAG_TAKEOVER } else { 0 },
                 class: AuthClass::HandshakeRequest,
                 body: body
                     .bytes(&req.device_id.0)
@@ -459,7 +466,8 @@ impl C2S {
                     | RequestKind::Stop
                     | RequestKind::Restart
                     | RequestKind::DeviceInfo
-                    | RequestKind::UpdateStatus => body,
+                    | RequestKind::UpdateStatus
+                    | RequestKind::Disconnect => body,
                 };
 
                 Frame {
@@ -837,8 +845,8 @@ fn c2s_rules(control_type: ControlType, flags: u8) -> Result<bool, ControlError>
     let (allowed_flags, trailer) = match control_type {
         Status | ConfigureCapture | StartCapture | StopCapture | RestartCapture
         | ConfigureDevice | DeviceInfo | DeviceAction | UpdateBegin | UpdateStatus | LogRead
-        | Ping => (0, true),
-        Handshake => (FLAG_MODE | FLAG_ENCRYPT_DATA, true),
+        | Disconnect | Ping => (0, true),
+        Handshake => (FLAG_MODE | FLAG_ENCRYPT_DATA | FLAG_TAKEOVER, true),
         Probe => (0, false),
         Discovery | Ack | Nack | EpochStarted | Log | Event | LogData => {
             return Err(ControlError::WrongDirection(control_type));
@@ -870,7 +878,7 @@ fn s2c_rules(control_type: ControlType, flags: u8) -> Result<bool, ControlError>
         Log | Event | LogData => (flags == 0, true),
         Status | ConfigureCapture | StartCapture | StopCapture | RestartCapture
         | ConfigureDevice | DeviceInfo | DeviceAction | UpdateBegin | UpdateStatus | LogRead
-        | Probe => {
+        | Disconnect | Probe => {
             return Err(ControlError::WrongDirection(control_type));
         }
     };
@@ -939,6 +947,7 @@ pub fn decode_c2s(datagram: &[u8]) -> Result<Decoded<C2S>, ControlError> {
                 data_port,
                 pc_name,
                 encrypt_data: header.flags & FLAG_ENCRYPT_DATA != 0,
+                takeover: header.flags & FLAG_TAKEOVER != 0,
             })
         }
 
@@ -962,6 +971,7 @@ pub fn decode_c2s(datagram: &[u8]) -> Result<Decoded<C2S>, ControlError> {
                 ControlType::UpdateBegin => RequestKind::UpdateBegin(UpdateBegin::read(&mut r)?),
                 ControlType::UpdateStatus => RequestKind::UpdateStatus,
                 ControlType::LogRead => RequestKind::LogRead(LogRead::read(&mut r)?),
+                ControlType::Disconnect => RequestKind::Disconnect,
 
                 // `c2s_rules` already rejected every other type; keep this an
                 // error rather than a silent default if the rules ever drift.

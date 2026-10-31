@@ -1,7 +1,7 @@
 <script lang="ts">
     import Eye from '@lucide/svelte/icons/eye'
     import EyeOff from '@lucide/svelte/icons/eye-off'
-    import { pair } from '$lib/api/commands'
+    import { isInUseError, pair } from '$lib/api/commands'
     import { m } from '$lib/paraglide/messages'
     import { Action } from '$lib/state/action.svelte'
     import { Button, Dialog, Field, TextInput } from '$lib/ui'
@@ -10,9 +10,11 @@
         open: boolean
         deviceId: string
         deviceName: string
+        /** The PC holding the device, if the refusal named it (unverified). */
+        holder: string | null
     }
 
-    let { open = $bindable(), deviceId, deviceName }: Props = $props()
+    let { open = $bindable(), deviceId, deviceName, holder }: Props = $props()
 
     const action = new Action()
 
@@ -20,12 +22,17 @@
     let revealed = $state(false)
     let input = $state<HTMLInputElement>()
 
-    // Every opening starts clean: no leftover key or error from the last attempt.
+    // Set after an IN_USE refusal (another PC holds the device); the next submit, with the key typed again, takes the
+    // device over. It stays set until the dialog closes, since the key is cleared after every attempt.
+    let confirming = $state(false)
+
+    // Every opening starts clean: no leftover key, error or takeover question from the last attempt.
     $effect(() => {
         if (!open) return
 
         key = ''
         revealed = false
+        confirming = false
         action.error = null
     })
 
@@ -38,18 +45,30 @@
         event.preventDefault()
 
         const secret = key
+        const takeover = confirming
 
         // The secret is cleared whatever the outcome, so it does not linger in memory; the user retypes it on failure.
         key = ''
 
         const done = await action.run(async () => {
-            await pair(deviceId, secret)
+            await pair(deviceId, secret, takeover)
 
             return true
         })
 
-        if (done) open = false
-        else input?.focus()
+        if (done) {
+            open = false
+
+            return
+        }
+
+        // Only the IN_USE refusal turns into the takeover question; a wrong key or a timeout shows as is.
+        if (isInUseError(action.error)) {
+            action.error = null
+            confirming = true
+        }
+
+        input?.focus()
     }
 </script>
 
@@ -85,11 +104,15 @@
         </Field>
     </form>
 
+    {#if confirming}
+        <p class="confirm">{holder === null ? m.devices_takeover_body() : m.devices_takeover_body_named({ holder })}</p>
+    {/if}
+
     {#snippet actions()}
         <Button variant="quiet" onclick={() => (open = false)}>{m.common_cancel()}</Button>
 
         <Button type="submit" form="pair-form" variant="primary" busy={action.pending} disabled={key.length === 0}>
-            {m.devices_pair_submit()}
+            {confirming ? m.devices_takeover_confirm() : m.devices_pair_submit()}
         </Button>
     {/snippet}
 </Dialog>
@@ -99,6 +122,11 @@
         display: flex;
         gap: var(--s-2);
         width: 100%;
+    }
+
+    .confirm {
+        color: var(--ink-dim);
+        font-size: var(--fs-sm);
     }
 
     .reveal {

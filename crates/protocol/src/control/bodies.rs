@@ -1142,6 +1142,29 @@ impl LogChunk {
     }
 }
 
+wire_enum! {
+    /// Why the C5 ends a connection (`CONNECTION_ENDING`).
+    pub enum EndingReason {
+        /// Another PC's handshake set `TAKEOVER`; the event names it.
+        TakenOver = 1 => "TAKEN_OVER",
+        /// The C5 restarts after a restarting `DEVICE_ACTION`.
+        Restart = 2 => "RESTART",
+        /// An encrypted connection must not go on under its data key.
+        Rekey = 3 => "REKEY",
+        /// 5 s without a verified session packet.
+        Idle = 4 => "IDLE",
+        /// A handshake with this connection's session from another endpoint.
+        Replaced = 5 => "REPLACED",
+    }
+}
+
+impl EndingReason {
+    /// Maps a wire value, treating an unknown one like `IDLE` as the spec says.
+    pub fn from_wire(value: u8) -> Self {
+        Self::try_from(value).unwrap_or(Self::Idle)
+    }
+}
+
 /// `EVENT` payload after `conn_id`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
@@ -1194,6 +1217,14 @@ pub enum Event {
         new: u8,
     },
 
+    /// 8: the C5 is ending this connection.
+    ConnectionEnding {
+        /// Raw reason; see [`EndingReason`]. An unknown value is handled like `IDLE`.
+        reason: u8,
+        /// The new PC's name for `TAKEN_OVER`, empty otherwise.
+        pc_name: String,
+    },
+
     /// An event number this crate does not know, kept for logging.
     Other {
         /// Event number.
@@ -1214,6 +1245,7 @@ impl Event {
             Self::ConfigChanged { .. } => 5,
             Self::UpdateProgress(_) => 6,
             Self::EncryptionPolicy { .. } => 7,
+            Self::ConnectionEnding { .. } => 8,
             Self::Other { event, .. } => *event,
         }
     }
@@ -1228,6 +1260,7 @@ impl Event {
             Self::ConfigChanged { .. } => "CONFIG_CHANGED",
             Self::UpdateProgress(_) => "UPDATE_PROGRESS",
             Self::EncryptionPolicy { .. } => "ENCRYPTION_POLICY",
+            Self::ConnectionEnding { .. } => "CONNECTION_ENDING",
             Self::Other { .. } => "UNKNOWN",
         }
     }
@@ -1246,6 +1279,9 @@ impl Event {
             Self::ConfigChanged { domain } => w.u8(*domain),
             Self::UpdateProgress(status) => status.write(w)?,
             Self::EncryptionPolicy { previous, new } => w.u8(*previous).u8(*new),
+            Self::ConnectionEnding { reason, pc_name } => {
+                w.u8(*reason).string(pc_name, MAX_NAME_BYTES)?
+            }
             Self::Other { data, .. } => w.bytes(data),
         })
     }
@@ -1273,6 +1309,10 @@ impl Event {
             7 => Self::EncryptionPolicy {
                 previous: r.u8()?,
                 new: r.u8()?,
+            },
+            8 => Self::ConnectionEnding {
+                reason: r.u8()?,
+                pc_name: r.string(MAX_NAME_BYTES)?,
             },
 
             // A newer C5 may send events this PC does not know; keep them.

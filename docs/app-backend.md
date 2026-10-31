@@ -177,6 +177,7 @@ The control and session state use `std::sync::Mutex` values that are never held 
 1. Each registry entry becomes a view with `paired = true`, `discovered = false`, `addr` from `last_addr`, and `lastSeenUnixMs` from the registry.
 2. Each discovered device overlays its entry, or creates one with `paired = false` and `autoConnect = false`. Its `name`, `addr`, `active` and `discovered` replace the registry values. `lastSeenUnixMs` is the wall-clock time of the last `DISCOVERY`.
 3. The device id of the session, when the state is `Connected` or `Recovering`, sets `connected = true` and `active = true`. `needsPairing` comes from the session's set.
+4. `inUseBy` is the holder named by the device's last `IN_USE` refusal (`SessionData.in_use`), shown only while the device is `active` and not connected to this client, so a stale name needs no clearing. A successful connection removes the entry.
 
 `Offline` is not `connected`. A recovering device still counts as connected.
 
@@ -213,7 +214,7 @@ The control and session state use `std::sync::Mutex` values that are never held 
 
 - `auto_connect` is a registry flag per device. Only registry devices with the flag set are candidates for automatic connection. `set_auto_connect` changes it and saves. A new pairing takes the flag from the existing entry, or `true`.
 - `needs_pairing` is a session set (not persisted). A session handshake that fails with `BAD_PROOF` or `UNKNOWN_SESSION` adds the device. Such a rejection is unauthenticated, so the code keeps the stored session and only flags the device. The set is cleared on a successful connection or on `forget`. While the flag is set, automatic connection skips the device. The user must pair again with the key.
-- `suppressed` is also a session set (not persisted). `disconnect` adds the device, so there is no automatic reconnect. `connect` removes it.
+- `suppressed` is also a session set (not persisted). `disconnect` and a `CONNECTION_ENDING` of `TAKEN_OVER` or `REPLACED` add the device, so there is no automatic reconnect. `connect` removes it.
 
 ## 6. Control client
 
@@ -225,7 +226,8 @@ The control and session state use `std::sync::Mutex` values that are never held 
 - **Key mode** (pairing): the secret is the device key, the session id is the default (zero), and the packet is authenticated with the key.
 - **Session mode** (reconnect): the secret is the stored session key, and the session id is the stored one.
 - Replies are accepted only from the source address of the handshake's server. The txid must be `1`.
-- A rejection (`accepted = false`) is returned as `ClientError::Rejected`. It carries no tag, so the caller treats it as advisory.
+- A rejection (`accepted = false`) is returned as `ClientError::Rejected`. It carries no tag, so the caller treats it as advisory. `Inner::handshake` turns an `IN_USE` rejection into `ClientError::InUse { holder }`, whose holder is the reject's `reason_text` (the holder's `pc_name`).
+- **Takeover.** `pair` and `connect` take `takeover: bool`, which sets the handshake's `TAKEOVER` flag. Only the user sets it, after confirming; automatic connection never does. Without it a device held by another PC answers `IN_USE` (the C5 decides this only after the proof verifies, and the refusal spends the nonce, so the forced retry takes a fresh one). The same session reclaiming its own connection needs no flag.
 - An accept needs `conn_id != 0`. In key mode the C5 must issue a non-zero session id, and the session key is derived from the device key, the device id and that session id. In session mode the C5 must echo the stored session id, and the stored key is reused.
 - The connection key is derived from the session key, the C5 nonce and the PC nonce. The accept is trusted only if `verify_message` passes under that key. Anything else is ignored, and the wait continues.
 - On success the connection is installed. Installing a connection fails every pending request of the old one.
@@ -266,11 +268,11 @@ The control and session state use `std::sync::Mutex` values that are never held 
 
 `disconnect_locked` (called by `disconnect`, `forget` of the active device):
 
-1. If the state is `Connected` or `Recovering`, it sends `STOP` under the state lock. The wait is at most 500 ms, and a failure is ignored.
+1. If the state is `Connected` or `Recovering`, it sends `DISCONNECT` and waits at most 300 ms (`DISCONNECT_WAIT`) for its `ACK`. The C5 stops capture, ends the connection and broadcasts again at once. `DISCONNECT` is not state-changing, so it takes no state lock: the C5 answers it even while a change is pending, and waiting for that change could use up the whole wait. A retransmission would find the connection gone, so a missing `ACK` is only logged, and the connection counts as ended anyway.
 2. `teardown` aborts the ping task, stops the receiver, clears the receiver's peer, and closes the control connection.
 3. The device goes into `suppressed` (no automatic reconnect). The active device is cleared. The state becomes `idle_state()`, which is `Discovered` or `Idle` depending on the discovery table.
 
-The protocol has no message that ends a session. The C5 learns of the departure only from silence. The comment in `session.rs` says the C5 stops by itself after 5 s of silence, which this review did not check against the spec. The owner's note says the spec does not define a disconnect message.
+`Client::shutdown` sends the same `DISCONNECT` (best effort) before it stops the tasks, so closing the app frees the device at once. Without `DISCONNECT` the C5 would end the connection only after 5 s without a verified packet.
 
 ### 6.6 Data encryption
 
@@ -333,6 +335,21 @@ nothing.
     (section 7.6).
   - `UPDATE_PROGRESS` replaces the cached update status
     (`update_status_cached`).
+  - `CONNECTION_ENDING` says why the C5 is ending this connection. An unknown
+    reason counts as `IDLE`.
+    - `TAKEN_OVER`: the state becomes `TakenOver { by: Some(pc_name) }`, the
+      device goes into `suppressed`, and the connection is torn down. Nothing
+      reconnects by itself, so two PCs do not take the device back and forth.
+    - `REPLACED`: the same, with `by: None`; this device's session connected
+      from another endpoint (another instance or a copied session).
+    - `RESTART`: `Offline`, and the normal automatic connection reconnects
+      after the restart (the C5 drops handshakes until then).
+    - `REKEY` and `IDLE`: `Offline`, and the attempt timer is cleared so the
+      automatic connection tries again at once.
+
+    If the event is lost, the client notices only by missed `PONG`s and goes
+    `Offline`; automatic connection then waits while the device is `active`
+    (section 7.3).
 
 A lost `LOG` or `EVENT` is not retransmitted. The spec recovers the device state
 through `STATUS` and `DEVICE_INFO` instead, and a lost `LOG_DATA` chunk through
@@ -382,6 +399,7 @@ The UI sees these as `state.kind` (section 9):
 | `connected { capture, epoch }` | Connected. `epoch` is the epoch being decoded, or `null` while the device is stopped. |
 | `recovering { reason }` | The loss monitor asked for a restart. Waiting for the new epoch. |
 | `offline` | The device stopped answering. Reconnecting. |
+| `takenOver { by }` | The device ended the connection for another holder: another PC took it over (`by` is its unverified name), or this device's session connected from elsewhere (`by` is `null`). No automatic reconnect; `connect` leaves the state. |
 
 ### 7.2 Transitions
 
@@ -405,6 +423,8 @@ PING: 3 missed PONGs, from Connected or Recovering --> Offline (conn dropped, re
       stopped, discovery entry forgotten)
 Offline --automatic connect succeeds (quiet attempt)--> Connected
 disconnect() or forget() of the active device --> idle_state()
+CONNECTION_ENDING TAKEN_OVER or REPLACED, from Connected or Recovering --> TakenOver { by }
+TakenOver --connect() succeeds--> Connected
 ```
 
 `Offline` is entered only from a live state. A failed automatic attempt leaves the state `Offline`, because `quiet` is set. `Connected` and `Recovering` both count as connected for `connect`, for `device_views` and for `require_connection`. The stored `generation` counter changes with each new connection, so a task from an old connection cannot change the current state (`set_connected`, `go_offline`).
@@ -422,7 +442,8 @@ disconnect() or forget() of the active device --> idle_state()
   - is not in `needs_pairing` or `suppressed`;
   - has not been tried within the last reconnect interval (`last_attempt`).
 - Automatic connection runs only in `Idle`, `Discovered` or `Offline`. It takes `op_lock` with `try_lock`, so a user's `pair` or `connect` that is in flight wins. The attempt is quiet (state stays `Offline`) only when the state is `Offline` and the candidate is the active device.
-- **No steal-back.** A device that is `active` is never a candidate, so the client that was taken over stays `Offline` while another PC holds the device. Its discovery entry was forgotten when it went offline. The test `a_second_client_takes_the_device_over` checks this.
+- **After a takeover.** In `TakenOver` the tick still probes the taken device (auto-connect or not), since the new holder keeps it from broadcasting and only a probe answer keeps it listed for the user's Connect. Automatic connection does not run in `TakenOver`, for any device: the client serves one device, and another connection would replace the notice the user has not acted on. A refused `connect` leaves `TakenOver` for `idle_state()`; the device list then shows the holder (`inUseBy`). Holder names of devices whose `DISCOVERY` or probe answer reports them free are dropped on every pass (`forget_free_holders`), and `forget` drops the device's.
+- **No steal-back.** A client that was taken over is in `TakenOver`, where automatic connection does not run, and its device is in `suppressed`. If the `CONNECTION_ENDING` was lost, the client went `Offline` instead; a device that is `active` is never a candidate, so it still waits while another PC holds the device. The test `a_second_client_takes_the_device_over` checks this.
 - Taking over is a deliberate `pair` or `connect` from a second client. Its handshake replaces the first connection, and the first connection's teardown sends no `STOP`.
 
 ### 7.4 Automatic restart on sustained loss
@@ -559,6 +580,7 @@ interface DeviceView {
   paired: boolean;             // stored in devices.json
   connected: boolean;          // this client is connected (Connected or Recovering)
   needsPairing: boolean;
+  inUseBy: string | null;      // holder named by an IN_USE refusal (unverified)
   autoConnect: boolean;
   lastSeenUnixMs: number | null;
 }
@@ -573,7 +595,8 @@ type SessionState =
   | { kind: "connecting" }
   | { kind: "connected"; capture: CaptureView; epoch: number | null }
   | { kind: "recovering"; reason: string }
-  | { kind: "offline" };
+  | { kind: "offline" }
+  | { kind: "takenOver"; by: string | null };
 
 interface SessionView {
   state: SessionState;
@@ -638,9 +661,9 @@ Every command is registered in `lib.rs` through `tauri::generate_handler!`. The 
 | `get_session` | none | `SessionView` | As above. |
 | `get_stats` | none | `StatsView` | As above. |
 | `probe` | none | `void` | Broadcasts a `PROBE`. |
-| `pair` | `deviceId: string, key: string` | `void` | Bad id: `invalid device id "...": expected 16 hexadecimal digits`. Key length outside 16 to 63 bytes: `invalid device key: <n> bytes, expected 16 to 63`. Wrong key: `handshake rejected: BAD_PROOF (...)`. Undiscovered device: `device not found on the network`. |
-| `connect` | `deviceId: string` | `void` | Not paired: `device is not paired`. Already connected to it: succeeds. |
-| `disconnect` | none | `void` | Succeeds even when nothing is connected. |
+| `pair` | `deviceId: string, key: string, takeover: boolean` | `void` | Held by another PC without `takeover`: `device in use by "<name>" (unverified)`. Bad id: `invalid device id "...": expected 16 hexadecimal digits`. Key length outside 16 to 63 bytes: `invalid device key: <n> bytes, expected 16 to 63`. Wrong key: `handshake rejected: BAD_PROOF (...)`. Undiscovered device: `device not found on the network`. |
+| `connect` | `deviceId: string, takeover: boolean` | `void` | Not paired: `device is not paired`. Already connected to it: succeeds. Held by another PC without `takeover`: `device in use by "<name>" (unverified)`. |
+| `disconnect` | none | `void` | Sends `DISCONNECT`. Succeeds even when nothing is connected. |
 | `forget` | `deviceId: string` | `void` | Unknown device: `unknown device`. Disconnects first if it is the active device. |
 | `set_auto_connect` | `deviceId: string, enabled: boolean` | `void` | Unknown device: `unknown device`. |
 | `start_capture` | none | `number` (epoch) | Not connected: `not connected`. Timeout: `no response from the device`. |
@@ -848,7 +871,7 @@ Counted from the sources (`#[test]` and `#[tokio::test]`).
 | `crates/client/src/firmware.rs` (unit) | 3 | `firmware_identity` joins the version and the ELF hash prefix, accepts a version that fills all 32 bytes, and refuses short or non-UTF-8 images. |
 | `crates/client/src/error.rs` (unit) | 1 | A `NACK` with a configure entry index says `entry N`. |
 | `crates/client/tests/pairing.rs` | 8 | Discovery lists the simulator. Probe finds a quiet one. Silent devices expire. Pairing stores a derived session, never the key. Wrong key gives `BAD_PROOF` and stores nothing. Short key refused locally. A restarted client resumes with the stored session, and disconnect stops auto-reconnect. Forget removes the entry. |
-| `crates/client/tests/liveness.rs` | 6 | A silent device goes offline and reconnects by itself. A second client takes over, and the first does not steal it back. A second instance sharing the discovery port and state directory is not taken over by auto-connect but can take over with a manual connect. Resting clients send no probe the C5 would drop, and none while the device broadcasts. Simultaneous state changes never meet `BUSY`. Junk datagrams on the control socket are ignored. |
+| `crates/client/tests/liveness.rs` | 12 | A silent device goes offline and reconnects by itself. A second client takes over with `takeover`, and the first ends in `TakenOver` naming it and does not steal it back. A second instance sharing the discovery port and state directory is not taken over by auto-connect, and a manual connect with the shared session reclaims the device (the first instance ends in `TakenOver { by: null }`). Without `takeover` a second PC gets `InUse` naming the holder, and the device list shows it. `disconnect` and `shutdown` free the device within a second, and `disconnect` is not held up by a slow pending `START`. A taken-over client keeps the device listed, is refused naming the new holder, and takes it back with `takeover`. After `REBOOT` (`RESTART` notice) the client goes `Offline` and reconnects. Resting clients send no probe the C5 would drop, and none while the device broadcasts. Simultaneous state changes never meet `BUSY`. Junk datagrams on the control socket are ignored. |
 | `crates/client/tests/capture.rs` | 10 | Statistics are kept after a disconnect and reset by the next connection. Frames of all streams equal the reference reconstruction, and stop with capture. Sustained loss causes a restart, and frames resume. Isolated loss does not restart. Foreign datagrams are counted and ignored. A running device without a known epoch gets a restart. A stopped device ends the followed epoch. A camera the device reports out (`CAMERA_FAULT`) or shows faulted in `STATUS` is warned about once and causes no stall restart, and the client forgets it after an AG32 reboot. |
 | `crates/client/tests/e2e.rs` | 6 | M7 gaps, through a recording relay between client and simulator: replayed genuine replies change nothing, a replayed handshake accept does not hijack a new handshake, wrong-tag replies are ignored, mixed isolated faults cost no restart, a restarted simulator is reconnected with the stored session (capture needs an explicit start), repeated sustained loss restarts at a bounded rate. See [e2e.md](e2e.md). |
 | `crates/client/tests/soak.rs` | 1 (ignored) | Long run with low isolated faults; run on demand (`SOAK_SECS`). |
@@ -880,7 +903,7 @@ Each item is checked against the source. Items marked **(spec)** come from the p
 1. **GUI not driven by automated tests.** The Svelte frontend (M6) uses these commands and was checked manually; `full_path.rs` drives the commands without a webview (see [e2e.md](e2e.md)).
 2. **Plaintext session key on disk.** `devices.json` stores `session_key` in plaintext (section 5.3). The simulator's own session store is a separate file, not reviewed here. Moving the key into the OS keychain is a possible later step.
 3. **The device key crosses IPC as a string and is not wiped.** `pair` takes the key as a `String`. The client keeps it in a `Credential::Key` while handshakes retry, and then drops it. Nothing zeroes it.
-4. **Disconnect does not notify the C5 (spec).** Only a best-effort `STOP` is sent, and only when connected (6.5). The protocol has no message that ends a session.
+4. **The holder's name is unverified (spec).** An `IN_USE` refusal is unauthenticated, so `inUseBy` and the error text may be forged; the UI says so. A `TAKEN_OVER` name is authenticated as coming from the C5, but it is still only what the other PC called itself.
 5. **`STATUS` not decoded in the UI.** `get_status` returns the 62-byte result of the spec as hex, re-encoded from the typed `StatusResult` (section 6.8). The layout is the spec's, and the simulator's values for it are described in [sim-crate section 6.8](sim-crate.md#68-decisions-where-the-spec-is-silent). The UI has no view of it yet.
 6. **Typed requests not exposed.** The `Client` has methods for the configure requests, the device actions, the firmware update and the `LOG` and `EVENT` handling (sections 6.6 to 6.8). No command or screen uses them yet, so a user cannot change a setting, reboot the C5 or update its firmware from the application.
 7. **`BUSY` for recovering is never reported.** `require_connection(true)` is used by every public capture call and by `status`. So the `Busy("capture is restarting")` error is unreachable from the UI. A user's start, stop or restart during recovery waits for the state lock and succeeds. That success ends the recovery, which may be the intended behaviour, but it is not documented.

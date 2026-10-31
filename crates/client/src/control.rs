@@ -90,6 +90,10 @@ pub struct HandshakeParams {
 
     /// Asks the C5 for encrypted data records (the `ENCRYPT_DATA` flag).
     pub encrypt_data: bool,
+
+    /// Ends another PC's connection (the `TAKEOVER` flag). Only ever set on
+    /// the user's explicit request.
+    pub takeover: bool,
 }
 
 /// An accepted handshake.
@@ -598,6 +602,7 @@ impl ControlClient {
             data_port: params.data_port,
             pc_name: truncate_utf8(&params.pc_name, MAX_NAME_BYTES).to_owned(),
             encrypt_data: params.encrypt_data,
+            takeover: params.takeover,
         });
 
         for (index, wait) in self.schedule.iter().enumerate() {

@@ -33,6 +33,8 @@ pub const FLAG_NACK: u8 = 0x02;
 pub const FLAG_MODE: u8 = 0x04;
 /// Flag: `HANDSHAKE` request asks for encrypted data records.
 pub const FLAG_ENCRYPT_DATA: u8 = 0x08;
+/// Flag: `HANDSHAKE` request ends another PC's connection instead of being refused with `IN_USE`.
+pub const FLAG_TAKEOVER: u8 = 0x10;
 
 /// `data_flags` bit: the data records of this connection are encrypted.
 pub const DATA_FLAG_ENCRYPTED: u8 = 0x01;
@@ -83,6 +85,9 @@ pub enum ControlType {
     /// `LOG_READ` request.
     LogRead = 0x0C,
 
+    /// `DISCONNECT` request.
+    Disconnect = 0x0D,
+
     /// `DISCOVERY` announcement.
     Discovery = 0x20,
 
@@ -131,6 +136,7 @@ impl TryFrom<u8> for ControlType {
             0x0A => Self::UpdateBegin,
             0x0B => Self::UpdateStatus,
             0x0C => Self::LogRead,
+            0x0D => Self::Disconnect,
             0x20 => Self::Discovery,
             0x21 => Self::Handshake,
             0x22 => Self::Ping,
@@ -162,6 +168,7 @@ impl ControlType {
             Self::UpdateBegin => "UPDATE_BEGIN",
             Self::UpdateStatus => "UPDATE_STATUS",
             Self::LogRead => "LOG_READ",
+            Self::Disconnect => "DISCONNECT",
             Self::Discovery => "DISCOVERY",
             Self::Handshake => "HANDSHAKE",
             Self::Ping => "PING",
@@ -218,6 +225,9 @@ pub enum ReasonCode {
 
     /// An update is in progress.
     UpdateActive = 12,
+
+    /// Another PC holds the connection; the handshake did not set `TAKEOVER`.
+    InUse = 13,
 }
 
 impl TryFrom<u8> for ReasonCode {
@@ -238,6 +248,7 @@ impl TryFrom<u8> for ReasonCode {
             10 => Self::InvalidParam,
             11 => Self::Denied,
             12 => Self::UpdateActive,
+            13 => Self::InUse,
             other => return Err(UnknownValue(other)),
         })
     }
@@ -260,6 +271,7 @@ impl ReasonCode {
             Self::InvalidParam => "INVALID_PARAM",
             Self::Denied => "DENIED",
             Self::UpdateActive => "UPDATE_ACTIVE",
+            Self::InUse => "IN_USE",
         }
     }
 }

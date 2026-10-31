@@ -1,10 +1,10 @@
 use protocol::data::{PAYLOAD_BYTES, RECORD_BYTES};
 use protocol::{
     Auth, C2S, CaptureState, ConfigEntry, ConfigOp, Configure, ConnKey, ControlError, ControlType,
-    DataRecord, DeviceAction, DeviceId, DeviceInfo, Event, HandshakeMode, HandshakeRequest,
-    HandshakeResponse, LOG_PART_MORE, LogArea, LogChunk, LogLevel, LogLine, LogRead, LogRecord,
-    LogSource, Nonce, ReasonCode, RequestKind, S2C, SessionEntry, SessionId, SessionKey,
-    SessionList, SessionRequest, StatusResult, TARGET_GLOBAL, UpdateBegin, UpdateError,
+    DataRecord, DeviceAction, DeviceId, DeviceInfo, EndingReason, Event, HandshakeMode,
+    HandshakeRequest, HandshakeResponse, LOG_PART_MORE, LogArea, LogChunk, LogLevel, LogLine,
+    LogRead, LogRecord, LogSource, Nonce, ReasonCode, RequestKind, S2C, SessionEntry, SessionId,
+    SessionKey, SessionList, SessionRequest, StatusResult, TARGET_GLOBAL, UpdateBegin, UpdateError,
     UpdateState, UpdateStatus, UpdateTicket, capture_param, decode_c2s, decode_s2c, decrypt_record,
     derive_conn_key, derive_data_key, derive_session_key, device_param, encode_c2s, encode_record,
     encode_s2c, encrypt_record, parse_records, validate_device_key, verify_handshake,
@@ -124,6 +124,7 @@ fn handshake_request(mode: HandshakeMode, c5: u8, pc: u8, session_id: SessionId)
         data_port: DATA_PORT,
         pc_name: "test-pc".into(),
         encrypt_data: mode == HandshakeMode::Session,
+        takeover: false,
     }))
 }
 
@@ -426,6 +427,24 @@ fn cases() -> Vec<Case> {
             ),
             Cred::Conn1,
         ),
+        case(
+            "disconnect_1",
+            1,
+            9,
+            session(CONN_ID_1, RequestKind::Disconnect),
+            Cred::Conn1,
+        ),
+        case(
+            "ack_disconnect_1",
+            1,
+            9,
+            Msg::S2c(S2C::Ack {
+                conn_id: CONN_ID_1,
+                request_type: ControlType::Disconnect,
+                result: Vec::new(),
+            }),
+            Cred::Conn1,
+        ),
         case("discovery_2", 1, 9, discovery(0x20), Cred::None),
         case(
             "handshake_session_request",
@@ -446,6 +465,50 @@ fn cases() -> Vec<Case> {
             1,
             2,
             session(CONN_ID_2, RequestKind::Ping),
+            Cred::Conn2,
+        ),
+        case(
+            "handshake_reject_in_use",
+            1,
+            1,
+            Msg::S2c(S2C::Handshake(HandshakeResponse {
+                accepted: false,
+                reason: ReasonCode::InUse,
+                session_id: SessionId([0; 8]),
+                conn_id: 0,
+                data_flags: 0,
+                reason_text: "test-pc".into(),
+            })),
+            Cred::Zero,
+        ),
+        case(
+            "handshake_takeover_request",
+            1,
+            1,
+            Msg::C2s(C2S::Handshake(HandshakeRequest {
+                mode: HandshakeMode::Key,
+                device_id: DEVICE,
+                c5_nonce: nonce(0x40),
+                pc_nonce: nonce(0x50),
+                session_id: SessionId([0; 8]),
+                data_port: DATA_PORT,
+                pc_name: "other-pc".into(),
+                encrypt_data: false,
+                takeover: true,
+            })),
+            Cred::DeviceKey,
+        ),
+        case(
+            "event_connection_ending_2",
+            1,
+            1,
+            Msg::S2c(S2C::Event {
+                conn_id: CONN_ID_2,
+                event: Event::ConnectionEnding {
+                    reason: 1,
+                    pc_name: "other-pc".into(),
+                },
+            }),
             Cred::Conn2,
         ),
     ]
@@ -714,6 +777,10 @@ fn header_flags_and_types() {
     let d = decode_c2s(&golden("handshake_session_request")).unwrap();
     assert_eq!(d.header.flags, 0x0C);
 
+    // A takeover request sets only the TAKEOVER flag on a key-mode handshake.
+    let d = decode_c2s(&golden("handshake_takeover_request")).unwrap();
+    assert_eq!(d.header.flags, 0x10);
+
     // A NACK carries RESPONSE and NACK.
     let d = decode_s2c(&golden("nack_configure_device_1")).unwrap();
     assert_eq!(
@@ -853,6 +920,8 @@ fn decode_rejects_wrong_direction() {
         "configure_device_1",
         "log_read_1",
         "log_delivered_1",
+        "disconnect_1",
+        "handshake_takeover_request",
     ] {
         assert!(
             decode_s2c(&golden(name)).is_err(),
@@ -871,6 +940,9 @@ fn decode_rejects_wrong_direction() {
         "log_data_1",
         "epoch_started_1",
         "handshake_key_accept",
+        "ack_disconnect_1",
+        "handshake_reject_in_use",
+        "event_connection_ending_2",
     ] {
         assert!(
             decode_c2s(&golden(name)).is_err(),
@@ -1162,10 +1234,20 @@ fn key_validation_and_debug_redaction() {
 #[test]
 fn enum_conversions() {
     // Defined values convert and round-trip; the first undefined one is rejected.
-    for value in 0..=12u8 {
+    for value in 0..=13u8 {
         assert_eq!(ReasonCode::try_from(value).unwrap() as u8, value);
     }
-    assert!(ReasonCode::try_from(13).is_err());
+    assert!(ReasonCode::try_from(14).is_err());
+
+    for value in 1..=5u8 {
+        assert_eq!(EndingReason::try_from(value).unwrap() as u8, value);
+    }
+    assert!(EndingReason::try_from(0).is_err());
+    assert!(EndingReason::try_from(6).is_err());
+
+    // An unknown ending reason from a newer C5 reads as IDLE.
+    assert_eq!(EndingReason::from_wire(1), EndingReason::TakenOver);
+    assert_eq!(EndingReason::from_wire(9), EndingReason::Idle);
 
     for value in 0..=4u8 {
         assert_eq!(CaptureState::try_from(value).unwrap() as u8, value);
@@ -1173,13 +1255,13 @@ fn enum_conversions() {
     assert!(CaptureState::try_from(5).is_err());
 
     for value in [
-        0x02u8, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x20, 0x21, 0x22, 0x23,
-        0x80, 0x81, 0x82, 0x83, 0x84, 0x85,
+        0x02u8, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x20, 0x21, 0x22,
+        0x23, 0x80, 0x81, 0x82, 0x83, 0x84, 0x85,
     ] {
         assert_eq!(ControlType::try_from(value).unwrap() as u8, value);
     }
 
-    for value in [0x00u8, 0x01, 0x0D, 0x24, 0x86] {
+    for value in [0x00u8, 0x01, 0x0E, 0x24, 0x86] {
         assert!(ControlType::try_from(value).is_err());
     }
 

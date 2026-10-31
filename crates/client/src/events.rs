@@ -55,6 +55,10 @@ pub struct DeviceView {
     /// The device refused the stored session; its key is needed again.
     pub needs_pairing: bool,
 
+    /// The PC holding the device, as its `IN_USE` refusal named it (not
+    /// authenticated); only while the device still reports a connection.
+    pub in_use_by: Option<String>,
+
     /// Whether the client connects by itself when the device shows up.
     pub auto_connect: bool,
 
@@ -126,6 +130,15 @@ pub enum SessionState {
 
     /// The device stopped answering; reconnecting.
     Offline,
+
+    /// The device ended the connection for another holder: another PC took it
+    /// over (`by` names it, unverified), or this device's session connected
+    /// from elsewhere (`by` is `None`). Nothing reconnects by itself, so two
+    /// PCs do not take the device back and forth; `connect` leaves the state.
+    TakenOver {
+        /// The PC that took the device over, as it named itself.
+        by: Option<String>,
+    },
 }
 
 /// State plus the device it belongs to.

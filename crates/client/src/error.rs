@@ -43,6 +43,14 @@ pub enum ClientError {
         text: String,
     },
 
+    /// Another PC holds the device (`IN_USE`). The refusal and so the name are
+    /// unauthenticated; connecting with `takeover` ends the other connection.
+    #[error("device in use by {holder:?} (unverified)")]
+    InUse {
+        /// The holder's `pc_name`, from the refusal.
+        holder: String,
+    },
+
     /// The device refused a request with an authenticated `NACK`.
     #[error("request refused: {} ({text}){}", reason_name(*reason), entry_suffix(*detail))]
     Nack {
@@ -87,10 +95,11 @@ pub enum ClientError {
 }
 
 impl ClientError {
-    /// The device's reason code, for `Rejected` and `Nack`.
+    /// The device's reason code, for `Rejected`, `InUse` and `Nack`.
     pub fn reason(&self) -> Option<ReasonCode> {
         match self {
             Self::Rejected { reason, .. } | Self::Nack { reason, .. } => Some(*reason),
+            Self::InUse { .. } => Some(ReasonCode::InUse),
             _ => None,
         }
     }
@@ -142,5 +151,20 @@ mod tests {
             text: "pending".to_owned(),
         };
         assert_eq!(error.to_string(), "request refused: BUSY (pending)");
+    }
+
+    #[test]
+    fn in_use_message_starts_with_the_prefix_the_ui_matches() {
+        // Property: the UI tells the IN_USE refusal from other failures by this
+        // prefix (isInUseError in src/lib/api/commands.ts).
+        let error = ClientError::InUse {
+            holder: "other-pc".to_owned(),
+        };
+
+        assert_eq!(
+            error.to_string(),
+            "device in use by \"other-pc\" (unverified)"
+        );
+        assert!(error.to_string().starts_with("device in use by "));
     }
 }

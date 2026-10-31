@@ -26,9 +26,9 @@ use std::time::{Duration, Instant};
 
 use protocol::{
     CAMERA_CONFIGURED, CAMERA_FAULT, CONFIRM_VALUE, CaptureState, Configure, ControlError,
-    DeviceAction, DeviceId, DeviceInfo, Event, LogChunk, LogLevel as DeviceLevel, LogRead,
-    MAX_IDENTITY_BYTES, ReasonCode, RequestKind, SessionId, SessionList, StatusResult, UpdateBegin,
-    UpdateStatus, UpdateTicket, validate_device_key,
+    DeviceAction, DeviceId, DeviceInfo, EndingReason, Event, LogChunk, LogLevel as DeviceLevel,
+    LogRead, MAX_IDENTITY_BYTES, ReasonCode, RequestKind, SessionId, SessionList, StatusResult,
+    UpdateBegin, UpdateStatus, UpdateTicket, validate_device_key,
 };
 use sha2::{Digest, Sha256};
 use tokio::sync::{MutexGuard, broadcast};
@@ -57,8 +57,10 @@ const HANDSHAKE_TRIES: usize = 3;
 /// Capacity of the event broadcast channel.
 const EVENT_CAPACITY: usize = 256;
 
-/// How long `disconnect` waits for the C5 to confirm the stop.
-const DISCONNECT_STOP_WAIT: Duration = Duration::from_millis(500);
+/// How long `disconnect` and `shutdown` wait for the `ACK` of `DISCONNECT`. A
+/// retransmission would find the connection gone, so the first answer is the
+/// only one; without it the connection counts as ended anyway.
+const DISCONNECT_WAIT: Duration = Duration::from_millis(300);
 
 /// Cameras of the device.
 const CAMERAS: usize = 3;
@@ -87,6 +89,10 @@ pub(crate) struct SessionData {
 
     /// Devices the user disconnected from; no automatic reconnect.
     pub suppressed: HashSet<DeviceId>,
+
+    /// Holders named by `IN_USE` refusals, per device. Shown only while the
+    /// device still reports a connection, so a stale name needs no clearing.
+    pub in_use: HashMap<DeviceId, String>,
 
     /// When an automatic connection was last tried, per device.
     pub last_attempt: HashMap<DeviceId, Instant>,
@@ -236,6 +242,7 @@ impl Client {
                 active: None,
                 needs_pairing: HashSet::new(),
                 suppressed: HashSet::new(),
+                in_use: HashMap::new(),
                 last_attempt: HashMap::new(),
                 generation: 0,
                 ping_task: None,
@@ -332,19 +339,29 @@ impl Client {
     /// Pairs with an unpaired device using its key and connects.
     ///
     /// The key must be 16 to 63 bytes. It is used for the handshake and then
-    /// dropped; only the derived session is stored.
-    pub async fn pair(&self, device_id: DeviceId, key: String) -> Result<(), ClientError> {
+    /// dropped; only the derived session is stored. `takeover` ends another
+    /// PC's connection; without it a held device answers
+    /// [`ClientError::InUse`].
+    pub async fn pair(
+        &self,
+        device_id: DeviceId,
+        key: String,
+        takeover: bool,
+    ) -> Result<(), ClientError> {
         validate_device_key(key.as_bytes())
             .map_err(|e| ClientError::InvalidKey(format!("{} bytes, expected 16 to 63", e.0)))?;
 
         let op = self.inner.op_lock.lock().await;
 
-        self.inner.establish(&op, device_id, Some(key), false).await
+        self.inner
+            .establish(&op, device_id, Some(key), false, takeover)
+            .await
     }
 
     /// Connects to a paired device with its stored session (no key needed).
-    /// Takes the device over if another PC is connected.
-    pub async fn connect(&self, device_id: DeviceId) -> Result<(), ClientError> {
+    /// While another PC holds the device this fails with
+    /// [`ClientError::InUse`], unless `takeover` asks to end its connection.
+    pub async fn connect(&self, device_id: DeviceId, takeover: bool) -> Result<(), ClientError> {
         let op = self.inner.op_lock.lock().await;
 
         if lock(&self.inner.registry).get(&device_id).is_none() {
@@ -357,11 +374,13 @@ impl Client {
         // An explicit request lifts an earlier explicit disconnect.
         lock(&self.inner.session).suppressed.remove(&device_id);
 
-        self.inner.establish(&op, device_id, None, false).await
+        self.inner
+            .establish(&op, device_id, None, false, takeover)
+            .await
     }
 
-    /// Leaves the device. Capture is stopped first (best effort) and the
-    /// device is not reconnected automatically until `connect` is called.
+    /// Leaves the device with `DISCONNECT`, which also stops capture, and does
+    /// not reconnect it automatically until `connect` is called.
     pub async fn disconnect(&self) -> Result<(), ClientError> {
         let op = self.inner.op_lock.lock().await;
 
@@ -392,6 +411,7 @@ impl Client {
             let mut session = lock(&self.inner.session);
             session.needs_pairing.remove(&device_id);
             session.suppressed.remove(&device_id);
+            session.in_use.remove(&device_id);
             session.last_attempt.remove(&device_id);
         }
         tracing::info!(device = %device_id.short(), "device forgotten");
@@ -612,8 +632,10 @@ impl Client {
         Ok(())
     }
 
-    /// Stops all tasks and threads and closes the sockets.
+    /// Ends the connection with `DISCONNECT`, so the device is free at once,
+    /// then stops all tasks and threads and closes the sockets.
     pub async fn shutdown(self) {
+        self.inner.send_disconnect().await;
         self.inner.stop_everything();
 
         // The tasks were aborted; wait until they are gone.
@@ -742,11 +764,34 @@ impl Inner {
         self.publish_devices();
     }
 
+    /// Drops the `IN_USE` holder names of devices that report themselves free,
+    /// so a later holder is never shown under an earlier one's name.
+    pub(crate) fn forget_free_holders(&self) {
+        let free: Vec<DeviceId> = self
+            .discovery
+            .snapshot()
+            .into_iter()
+            .filter(|d| !d.active)
+            .map(|d| d.device_id)
+            .collect();
+
+        let changed = {
+            let mut session = lock(&self.session);
+            let before = session.in_use.len();
+            session.in_use.retain(|id, _| !free.contains(id));
+            session.in_use.len() != before
+        };
+
+        if changed {
+            self.publish_devices();
+        }
+    }
+
     /// Merges the registry, the discovery table and the session into views.
     pub(crate) fn device_views(&self) -> Vec<DeviceView> {
         let known: Vec<KnownDevice> = lock(&self.registry).devices().to_vec();
         let discovered = self.discovery.snapshot();
-        let (connected, needs_pairing) = {
+        let (connected, needs_pairing, in_use) = {
             let session = lock(&self.session);
             let connected = match (&session.state, &session.active) {
                 (SessionState::Connected { .. } | SessionState::Recovering { .. }, Some(a)) => {
@@ -755,7 +800,11 @@ impl Inner {
                 _ => None,
             };
 
-            (connected, session.needs_pairing.clone())
+            (
+                connected,
+                session.needs_pairing.clone(),
+                session.in_use.clone(),
+            )
         };
 
         let mut views: BTreeMap<[u8; 8], DeviceView> = BTreeMap::new();
@@ -772,6 +821,7 @@ impl Inner {
                     paired: true,
                     connected: false,
                     needs_pairing: false,
+                    in_use_by: None,
                     auto_connect: device.auto_connect,
                     last_seen_unix_ms: Some(device.last_seen_unix_ms),
                 },
@@ -790,6 +840,7 @@ impl Inner {
                     paired: false,
                     connected: false,
                     needs_pairing: false,
+                    in_use_by: None,
                     auto_connect: false,
                     last_seen_unix_ms: None,
                 });
@@ -807,6 +858,12 @@ impl Inner {
             view.needs_pairing = needs_pairing.contains(&id);
             if view.connected {
                 view.active = true;
+            }
+
+            // A name learned while the device was held means nothing once it
+            // reports itself free (or serves this client).
+            if view.active && !view.connected {
+                view.in_use_by = in_use.get(&id).cloned();
             }
         }
 
@@ -965,6 +1022,57 @@ impl Inner {
         }
 
         applied
+    }
+
+    /// The device ended the connection of `generation` for another holder
+    /// (`CONNECTION_ENDING` `TAKEN_OVER` or `REPLACED`): `TakenOver`, and no
+    /// automatic reconnect, or the two holders would take turns.
+    pub(crate) fn taken_over(&self, generation: u64, by: Option<String>) {
+        let device_id = {
+            let mut session = lock(&self.session);
+            let live = matches!(
+                session.state,
+                SessionState::Connected { .. } | SessionState::Recovering { .. }
+            );
+            if !live || session.generation != generation {
+                return;
+            }
+
+            session.state = SessionState::TakenOver { by: by.clone() };
+            session.rtt_ms = None;
+            let device_id = session.active.as_mut().map(|active| {
+                active.conn = None;
+                active.device_id
+            });
+            if let Some(id) = device_id {
+                session.suppressed.insert(id);
+            }
+            device_id
+        };
+
+        self.teardown();
+        if let Some(id) = device_id {
+            self.discovery.forget(&id);
+        }
+
+        let message = match &by {
+            Some(name) => format!("device taken over by {name:?}"),
+            None => "connection replaced by this device's session from elsewhere".to_owned(),
+        };
+        tracing::warn!(generation, "{message}");
+        self.emit(LogLevel::Warn, message);
+        self.publish_all();
+    }
+
+    /// The device ended the connection of `generation` but stays available
+    /// (`REKEY`, `IDLE`): offline, with the next automatic attempt due now.
+    fn reconnect_soon(&self, generation: u64, why: &'static str) {
+        let device_id = lock(&self.session).active.as_ref().map(|a| a.device_id);
+
+        self.go_offline(generation, why);
+        if let Some(id) = device_id {
+            lock(&self.session).last_attempt.remove(&id);
+        }
     }
 
     /// Stops the ping task, the receiver and the control connection.
@@ -1148,13 +1256,16 @@ impl Inner {
 
     /// Connects to `device_id`: key handshake when `key` is given (pairing),
     /// session handshake otherwise. `quiet` keeps the state `Offline` during
-    /// automatic retries. The caller holds the operation lock.
+    /// automatic retries; `takeover` (the user's explicit choice, never an
+    /// automatic one) ends another PC's connection. The caller holds the
+    /// operation lock.
     pub(crate) async fn establish(
         self: &Arc<Self>,
         _op: &MutexGuard<'_, ()>,
         device_id: DeviceId,
         key: Option<String>,
         quiet: bool,
+        takeover: bool,
     ) -> Result<(), ClientError> {
         // Only one device is active; leave the current one first.
         self.teardown();
@@ -1196,7 +1307,10 @@ impl Inner {
             self.publish_all();
         }
 
-        match self.handshake(device_id, credential, &hints).await {
+        match self
+            .handshake(device_id, credential, &hints, takeover)
+            .await
+        {
             Ok((established, offer)) => {
                 self.finish_connect(device_id, established, &offer, pairing);
 
@@ -1216,6 +1330,7 @@ impl Inner {
         device_id: DeviceId,
         credential: Credential,
         hints: &[SocketAddr],
+        takeover: bool,
     ) -> Result<(Established, DiscoveredDevice), ClientError> {
         let timing = &self.config.timing;
         let mut last_error = ClientError::Timeout;
@@ -1239,6 +1354,7 @@ impl Inner {
                 data_port: self.receiver.local_port(),
                 pc_name: self.config.pc_name.clone(),
                 encrypt_data: self.config.encrypt_data,
+                takeover,
             };
             let outcome = self.control.handshake(params).await;
 
@@ -1267,6 +1383,12 @@ impl Inner {
 
             match outcome {
                 Ok(established) => return Ok((established, offer)),
+
+                // Another PC holds the device; taking it over is the user's call.
+                Err(ClientError::Rejected {
+                    reason: ReasonCode::InUse,
+                    text,
+                }) => return Err(ClientError::InUse { holder: text }),
 
                 // The nonce aged out at the C5: ask for a fresh one and retry.
                 Err(
@@ -1323,6 +1445,7 @@ impl Inner {
             session.rtt_ms = None;
             session.needs_pairing.remove(&device_id);
             session.suppressed.remove(&device_id);
+            session.in_use.remove(&device_id);
             session.active = Some(Active {
                 device_id,
                 name: offer.name.clone(),
@@ -1414,6 +1537,12 @@ impl Inner {
                 session.suppressed.insert(device_id);
             }
 
+            // The device list shows who holds it; automatic connection waits
+            // until the device reports itself free.
+            if let ClientError::InUse { holder } = error {
+                session.in_use.insert(device_id, holder.clone());
+            }
+
             if !quiet {
                 session.active = None;
                 session.state = self.idle_state();
@@ -1442,15 +1571,10 @@ impl Inner {
             )
         };
 
-        // The C5 stops by itself after 5 s of silence; asking is just quicker.
+        // DISCONNECT frees the device at once and stops its capture; without
+        // it the C5 waits 5 s for pings that no longer come.
         if let Some(conn) = conn {
-            let stop = async {
-                let guard = self.control.lock_state().await;
-                self.control
-                    .request_locked(&guard, &conn, RequestKind::Stop)
-                    .await
-            };
-            let _ = tokio::time::timeout(DISCONNECT_STOP_WAIT, stop).await;
+            self.disconnect_connection(&conn).await;
         }
 
         self.teardown();
@@ -1471,6 +1595,43 @@ impl Inner {
         }
         self.emit(LogLevel::Info, "disconnected".to_owned());
         self.publish_all();
+    }
+
+    /// Sends `DISCONNECT` on `conn` and waits briefly for its `ACK`. It takes
+    /// no state lock: the C5 answers it even while a change is pending, and
+    /// waiting for that change could use up the whole wait.
+    async fn disconnect_connection(&self, conn: &Arc<Connection>) {
+        let request = self.control.request(conn, RequestKind::Disconnect);
+        let acknowledged = matches!(
+            tokio::time::timeout(DISCONNECT_WAIT, request).await,
+            Ok(RequestResult::Ack(_))
+        );
+        tracing::info!(
+            conn = %format_args!("{:#010x}", conn.conn_id()),
+            acknowledged,
+            "DISCONNECT sent"
+        );
+    }
+
+    /// Ends a live connection with `DISCONNECT` when the client shuts down.
+    pub(crate) async fn send_disconnect(&self) {
+        let conn = {
+            let session = lock(&self.session);
+            let live = matches!(
+                session.state,
+                SessionState::Connected { .. } | SessionState::Recovering { .. }
+            );
+
+            session
+                .active
+                .as_ref()
+                .and_then(|a| a.conn.clone())
+                .filter(|_| live)
+        };
+
+        if let Some(conn) = conn {
+            self.disconnect_connection(&conn).await;
+        }
     }
 
     // ----- device requests ---------------------------------------------------
@@ -1780,6 +1941,20 @@ impl Inner {
             Event::UpdateProgress(status) => {
                 lock(&self.session).latest_update = Some(status.clone());
             }
+
+            // Only the current connection gets here, so a notice for one this
+            // client already gave up (its own, before a reconnect) is ignored.
+            Event::ConnectionEnding { reason, pc_name } => match EndingReason::from_wire(*reason) {
+                EndingReason::TakenOver => self.taken_over(generation, Some(pc_name.clone())),
+                EndingReason::Replaced => self.taken_over(generation, None),
+                EndingReason::Restart => self.go_offline(generation, "device restarting; offline"),
+                EndingReason::Rekey => {
+                    self.reconnect_soon(generation, "device ended the encrypted connection")
+                }
+                EndingReason::Idle => {
+                    self.reconnect_soon(generation, "device timed the connection out")
+                }
+            },
 
             Event::EncryptionPolicy { previous, new } => self.log(
                 LogLevel::Warn,

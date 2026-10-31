@@ -13,9 +13,11 @@ re-vendor.
 | `v2/control_golden_vectors.json` | `protocol/v2/control_golden_vectors.json` |
 | `v2/CONFIG_PARAMS.md` | `protocol/v2/CONFIG_PARAMS.md` |
 
-Source commit: `aec1e12` (HDL `feature/production-firmware`): the control v2
-amendment of 2026-10-25 and the second amendment of 2026-10-27 (`LOG` parts,
-stored logs with `LOG_READ` and `LOG_DATA`, the log actions and `TEST_FAULT`).
+Source commit: `8b82cd9` (HDL `feature/connection-lifecycle`): the control v2
+amendment of 2026-10-25, the second amendment of 2026-10-27 (`LOG` parts,
+stored logs with `LOG_READ` and `LOG_DATA`, the log actions and `TEST_FAULT`)
+and the third amendment of 2026-10-31 (connection lifecycle: `DISCONNECT`,
+`TAKEOVER`, `IN_USE`, `CONNECTION_ENDING`).
 `v2/CONTROL_UDP.md` also carries the clarification of 2026-10-30 about cameras
 left out of capture (the `STATUS` camera bytes and `CAMERA_FAULT`), made in the
 HDL repository (`2e1d488`), and the one about `REBOOT_AG32` (`9448531`): answered
