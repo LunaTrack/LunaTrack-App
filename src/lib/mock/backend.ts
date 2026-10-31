@@ -68,7 +68,12 @@ export function installBackend(scenario: string | null): void {
     let session: SessionView =
         scenario === 'empty'
             ? { state: { kind: 'idle' }, deviceId: null, deviceName: null, encrypted: false }
-            : { state: { kind: 'connected', capture: 'running', epoch: 7 }, deviceId: LUNA_ID, deviceName: 'LunaTrack C5', encrypted: true }
+            : {
+                  state: { kind: 'connected', capture: 'running', epoch: 7 },
+                  deviceId: LUNA_ID,
+                  deviceName: 'LunaTrack C5',
+                  encrypted: true
+              }
 
     let settings: UiSettings = DEFAULT_SETTINGS
     let maximized = false
@@ -84,7 +89,12 @@ export function installBackend(scenario: string | null): void {
     const publishDevices = () => send({ type: 'devices', data: devices })
 
     const setSession = (state: SessionState, target: DeviceView | null = null) => {
-        session = { state, deviceId: target?.deviceId ?? null, deviceName: target?.name ?? null, encrypted: state.kind === 'connected' }
+        session = {
+            state,
+            deviceId: target?.deviceId ?? null,
+            deviceName: target?.name ?? null,
+            encrypted: state.kind === 'connected'
+        }
         send({ type: 'session', data: session })
     }
 
@@ -129,7 +139,8 @@ export function installBackend(scenario: string | null): void {
                 windowDiscarded: 0,
                 decodeFps: 30 + jitter() * 2,
                 framesForwarded: counter * 3,
-                framesSuperseded: Math.floor(counter / 500)
+                framesSuperseded: Math.floor(counter / 500),
+                excluded: false
             })),
             control: { pingRttMs: 3 + Math.random() * 2, restarts: 1, lastRestartReason: 'EpochChange' },
             badDatagrams: 0,

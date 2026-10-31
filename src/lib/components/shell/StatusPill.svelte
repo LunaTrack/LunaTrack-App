@@ -4,7 +4,14 @@
     import { frameRates } from '$lib/state/frames.svelte'
     import { sessionSummary, statusLabel } from '$lib/state/status'
 
-    const summary = $derived(sessionSummary(client.session, client.devices, frameRates.fps))
+    const summary = $derived(
+        sessionSummary(
+            client.session,
+            client.devices,
+            frameRates.fps,
+            client.stats?.streams.map(s => s.excluded)
+        )
+    )
 </script>
 
 <a class="pill {summary.tone}" href="/devices">

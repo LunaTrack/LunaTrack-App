@@ -349,6 +349,8 @@ async fn a_camera_the_device_reports_out_is_no_stall() {
     assert_eq!(epoch_of(&client), Some(epoch));
     assert_eq!(log.count(1), 0);
     assert_eq!(lines.count(LogLevel::Warn, "left out of capture"), 1);
+    let excluded: Vec<bool> = client.stats().streams.iter().map(|s| s.excluded).collect();
+    assert_eq!(excluded, [false, true, false]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -378,6 +380,8 @@ async fn a_camera_that_failed_its_bring_up_is_known_from_status() {
         1
     );
     assert_eq!(lines.count(LogLevel::Warn, "left out of capture"), 1);
+    let excluded: Vec<bool> = client.stats().streams.iter().map(|s| s.excluded).collect();
+    assert_eq!(excluded, [false, false, true]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -13,7 +13,14 @@
 
     const state = $derived(client.session?.state ?? null)
     const available = $derived(captureAvailability(state))
-    const summary = $derived(sessionSummary(client.session, client.devices, frameRates.fps))
+    const summary = $derived(
+        sessionSummary(
+            client.session,
+            client.devices,
+            frameRates.fps,
+            client.stats?.streams.map(s => s.excluded)
+        )
+    )
 
     // A recovering session still has its device, so the controls stay and the status says what is going on.
     const hasDevice = $derived(state?.kind === 'connected' || state?.kind === 'recovering')

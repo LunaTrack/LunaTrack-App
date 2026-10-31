@@ -66,6 +66,8 @@ export interface StreamStatsView {
     decodeFps: number
     framesForwarded: number
     framesSuperseded: number
+    /** The device left this camera out of capture (fault or failed bring-up), so it sends nothing. */
+    excluded: boolean
 }
 
 /** Control-plane statistics. */

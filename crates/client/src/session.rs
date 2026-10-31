@@ -855,6 +855,7 @@ impl Inner {
                     decode_fps: rates.decode_fps[stream],
                     frames_forwarded: snapshot.forwarded[stream],
                     frames_superseded: snapshot.superseded[stream],
+                    excluded: session.cameras_out[stream],
                 }
             })
             .collect();

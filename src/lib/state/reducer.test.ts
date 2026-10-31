@@ -35,7 +35,8 @@ const stats: StatsView = {
         windowDiscarded: 0,
         decodeFps: 30,
         framesForwarded: 5,
-        framesSuperseded: 0
+        framesSuperseded: 0,
+        excluded: false
     })),
     control: { pingRttMs: null, restarts: 0, lastRestartReason: null },
     badDatagrams: 0,
