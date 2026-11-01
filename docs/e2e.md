@@ -161,9 +161,9 @@ Checklist:
 - [x] Start, stop and restart capture with three live cameras. All three deliver frames.
 - [x] Set fault fields (drop, duplicate, reorder, CRC). Discards show in the stats. At high rates the app restarts capture, and the epoch number changes.
 - [ ] Silent mode: with the embedded simulator, set silent in the dev sim panel. The device shows Offline. Clear silent, and the device returns to Connected. With an external simulator there is no runtime switch: stop the process, then restart it without `--silent` using the same `--key`, `--session-store` and `--control-port`.
-- [ ] Second instance: with an external simulator and instance A capturing, start `target/debug/facial_v2_pc.exe` as instance B. B lists the device as active and does not take it over by itself. Press Connect in B: B reclaims the shared session without asking, and A shows that its session connected from elsewhere and does not take the device back. Connect in A asks to take over, then takes it back. (Checked on 2026-10-19 before M8, when A went Offline instead.)
-- [ ] Second PC (M8): with instance B on another state directory or machine, Connect or Pair in B is refused and shows "Used by" with A's name, then asks to take over; confirming takes the device, and A shows "B took over this device". A wrong key on a held device shows `BAD_PROOF`, not the takeover question.
-- [ ] Disconnect and exit (M8): Disconnect in A, or closing A, frees the device at once; B connects without being asked.
+- [x] Second instance: with an external simulator and instance A capturing, start `target/debug/facial_v2_pc.exe` as instance B. B lists the device as active and does not take it over by itself. Press Connect in B: B reclaims the shared session without asking, and A shows that its session connected from elsewhere and does not take the device back. Connect in A asks to take over, then takes it back.
+- [x] Second PC (M8): with instance B on another state directory or machine, Connect or Pair in B is refused and shows "Used by" with A's name, then asks to take over; confirming takes the device, and A shows "B took over this device". A wrong key on a held device shows `BAD_PROOF`, not the takeover question.
+- [x] Disconnect and exit (M8): Disconnect in A, or closing A, frees the device at once; B connects without being asked.
 - [x] External simulator on a real LAN interface: discovery works from another machine. Handle the Windows Firewall prompt for the app and for the simulator. The defaults are UDP 47530 (discovery) and 47531 (control).
 - [ ] Performance at 30 fps per camera: record backend CPU % and UI frame rate per camera in Task Manager.
 - [x] Memory: during 20 minutes of capture, `powershell -NoProfile -File scripts/sample-memory.ps1` (backend and WebView2 private bytes every 30 s) shows a plateau, not a steady climb.
@@ -182,6 +182,8 @@ Results of the owner's run on 2026-10-18 and 2026-10-19 (`pnpm tauri:dev:sim` an
   | Simulator gone (notebook asleep), last 19 min | 8.1 MB | falls to 59 MB | 100 MB |
 
   No leak. The backend is flat. The renderer swings with JavaScript garbage collection but has no upward trend, and it returns to its idle size once frames stop, so the frame buffers are freed. The JS heap stayed between 16 and 40 MB.
+
+Results of the owner's M8 run on 2026-11-01 (the app against the real C5, with `fv2ctl.py` as the second PC): disconnect, refusal, takeover and taking the device back, a wrong key on a held device, app exit, a second instance and a 10-minute stream at about 280 rec/s all pass. The `RESTART` notice was not part of this run, because the app has no reboot button; the C5 bench and the simulator tests cover it.
 
 ## 8. How to run everything
 
