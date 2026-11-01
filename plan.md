@@ -1,4 +1,6 @@
-# facial_v2_pc — pre-hardware app plan
+# facial_v2_pc — app plan
+
+**Status (2026-11-02):** M0 to M10 are done and merged to main, and so is the PC side of the hdl repo's production firmware plan up to its M8. The board exists and the app has run against it. What is left is under [Open / deferred](#open--deferred). The sections before the milestones record the original pre-hardware plan, corrected where a later milestone changed a decision; the specs in `spec/v2` win over them.
 
 ## Context
 
@@ -19,7 +21,7 @@ After that comes the PC-side pipeline, running end to end against a simulated C5
 - drive capture
 - show it all in functional, unstyled Svelte views
 
-UI design will be discussed later.
+UI design was settled in M8.
 
 Decisions so far:
 
@@ -28,7 +30,7 @@ Decisions so far:
 - Challenge-response is the key proof.
 - HANDSHAKE covers both pairing and reconnect.
 - Only one PC is active per C5.
-- Control packets are authenticated, not encrypted. Camera data stays plaintext and unauthenticated.
+- Control packets are authenticated, not encrypted. Camera data was plaintext at first; M10 added optional encryption. It stays unauthenticated.
 
 Existing contracts (hdl repo, which remains the protocol authority):
 
@@ -49,7 +51,7 @@ The old v1 PC crate (`git show 26948e6^:pc/crates/facial-protocol/src/lib.rs` in
 - **Data record: keep the CRC-32.** It's generated on the AG32, so it is the only check covering the SPI hop into the C5, which the UDP checksum doesn't see. It's also part of the frozen v2 data contract that the HDL repo already implements.
 - **Session id is an identifier, not a secret.** It can travel in the clear. The secrets are the device key, the session key and the per-connection key, and none of them ever goes on the air.
 - **Control integrity.** After the handshake, every packet in both directions carries a truncated HMAC tag under a fresh per-connection key. A sliding replay window over the transaction id blocks replays. Commands aren't secret, so they aren't encrypted. The cost on the C5 is one hardware SHA-256 over less than 128 B per packet, at a few packets per second.
-- **Camera data** stays plaintext and unauthenticated, as in v2. The PC accepts records only from the paired C5's IP. CRC-32 catches corruption but not forgery. Encryption is deferred because it sits in the C5's forwarding hot path.
+- **Camera data** stays unauthenticated. The PC accepts records only from the paired C5's IP. CRC-32 catches corruption but not forgery. M10 added AES-128-CTR encryption, which gives confidentiality only; the client asks for it by default.
 
 ## Control protocol v2 (summary; full spec in hdl `protocol/v2/CONTROL_UDP.md`)
 
@@ -62,7 +64,7 @@ The old v1 PC crate (`git show 26948e6^:pc/crates/facial-protocol/src/lib.rs` in
     - `0x21 HANDSHAKE` request (PC→C5, key or session mode): device_id, c5_nonce, pc_nonce, session_id, data_port, pc_name.
     - `0x21 HANDSHAKE` response (C5→PC): accepted, reason code, session_id, conn_id, reason text.
     - `0x22 PING` / PONG.
-    - STATUS 02, CONFIGURE 03 (body TBD), START 04, STOP 05, RESTART 06.
+    - STATUS 02, CONFIGURE 03, START 04, STOP 05, RESTART 06.
     - ACK 80, NACK 81, EPOCH_STARTED 82.
     - Types 02–06 and 80–82 keep their UART values. HELLO is dropped.
 - **Keys:**
@@ -79,9 +81,9 @@ The old v1 PC crate (`git show 26948e6^:pc/crates/facial-protocol/src/lib.rs` in
     - The C5 accepts a nonce only if it is one of its last 3, and only once.
 - **Flow:**
     - The C5 broadcasts DISCOVERY every 1 s to PC port 47530 while it has no active PC, and answers PROBE on its control port 47531 at any time.
-    - A valid handshake always takes over from the previous PC (latest wins).
+    - A valid handshake took over from the previous PC at first (latest wins). Since the connection lifecycle amendment, a held device refuses another PC with `IN_USE` unless it sets the `TAKEOVER` flag.
     - The PC pings every 1 s and marks the C5 offline after 3 missed PONGs. It reconnects via PROBE, then a session handshake.
-    - The C5 ends the connection after 5 s without a valid packet, or on takeover. It then issues STOP_CAPTURE and resumes broadcasting.
+    - The C5 ends the connection after 5 s without a valid packet, on takeover, or on `DISCONNECT`. It then issues STOP_CAPTURE and resumes broadcasting.
     - Data goes to `pc_ip:data_port`.
 - **Key requirement:** the key-mode proof allows offline guessing by anyone who sniffs it, so C5 keys must be high-entropy, device-generated secrets (≥ 128 bits).
 
@@ -215,7 +217,7 @@ Status: done on `feature/ui-shell`, checked by hand in the Tauri window against 
 
 **M9: Calibration**
 
-Status: implemented on `feature/calibration`; awaiting the user's review in the Tauri window. The full description is in docs/calibration.md.
+Status: implemented on `feature/calibration` and merged to main. The full description is in docs/calibration.md.
 
 - **Pipeline per axis:** raw (input rate) → filter (engine rate, default 60 fps) → minus center → map → L/R sync blend → clamp (last, so nothing leaves the bounds).
   - Mapping has two modes. Simple maps an ease range, and keeps signed axes piecewise so 0 stays 0. Graph fit uses a monotone cubic curve (Fritsch–Carlson).
@@ -254,6 +256,15 @@ Status: implemented and bench-checked against the C5 on 2026-10-27 (encrypted st
 - **`client`:** asks for encryption by default and decrypts records; accepts `LOG` and `EVENT`; typed `status`, configure, device info and actions, and the firmware upload.
 - Not in this milestone: UI for device settings, camera tuning, device info and firmware update.
 
+**Later work under the hdl production firmware plan**
+
+Status: done and merged to main. These have no milestone number of their own in this plan.
+
+- **Diagnostic logs (hdl M7):** the protocol crate and client join `LOG` parts of up to 512 bytes and receive and save the stored log areas.
+- **Camera exclusion (hdl M7):** a camera the C5 reports as absent or faulted is left out of the loss monitor, so a dead camera no longer restarts the epoch.
+- **`nu3357` quantizer (2026-10-31):** the `codec` crate follows the new quantizer with Rice K=0. Banding was accepted on the bench.
+- **Connection lifecycle (hdl M8):** `DISCONNECT`, `IN_USE`, the `TAKEOVER` flag and `EVENT` `CONNECTION_ENDING` in the protocol crate, client, simulator and UI (take-over confirmation, "taken over by" notice).
+
 ## Verification commands
 
 - `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --check`
@@ -263,14 +274,9 @@ Status: implemented and bench-checked against the C5 on 2026-10-27 (encrypted st
 
 ## Open / deferred
 
-- UI for the M10 backend: a setting to turn data encryption off, device settings and camera tuning (configure), device info, session list and revoke, firmware update with its self-test outcome, and a decoded STATUS view (the app still shows STATUS as hex).
-- Issues from the first run against the real C5 (2026-10-27) are listed in the hdl repo's `docs/PRODUCTION_FIRMWARE_PLAN.md`, "Open issues after M6". Those touching this repo:
-    - Visible banding in decoded frames: a deband or dither filter here, and possibly a changed quantizer shared with the RTL and the `codec` crate.
-    - With a dead camera (DVP1) the stall detector restarts the epoch about every second. Possibly won't-fix; otherwise leave out streams whose camera STATUS reports absent or faulted.
-    - `LOG` lines longer than 200 bytes arrive cut; joining chunked lines needs a protocol change first.
+- UI for the M10 backend: a setting to turn data encryption off, device settings and camera tuning (configure), device info, session list and revoke, firmware update with its self-test outcome, a decoded STATUS view (the app still shows STATUS as hex), and a warning for a camera left out of capture.
+- A deband or dither filter on decoded frames, only if banding is found to hurt tracking.
 - Camera data authentication: the amended v2 encrypts records (confidentiality only); authenticity would need a new record format.
 - Forget is still PC-local; revoking the session on the C5 (`REVOKE_SESSION`) is available in the client but not wired to the UI.
 - Frame-rate target and recording/export are deferred.
 - UI: light theme (tokens are ready), Korean translations, the calibration preview and its popup, CONFIGURE-backed frame rate and tracking pause, and a bundle-identifier change (needs a migration of the app-data directory).
-- Graceful session end: the protocol has no message that ends a connection, so a C5 notices a PC that quit only after its 5 s idle timeout. A `BYE`-style request would be a control v2 change in the HDL spec and the C5 firmware. The same applies to a takeover: the C5 silently drops the old PC's packets (its remaining PINGs and the RESTART it sends after the data stall, about 8 per takeover in the simulator's `dropped_ctl`), and the old PC goes Offline only after 3 missed PINGs. An authenticated "superseded" notice to the old PC would end it at once.
-- The M8 notes from M7 testing (Re-pair wording, fault presets and sliders, takeover explanation) are done in M8.

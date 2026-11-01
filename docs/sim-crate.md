@@ -707,10 +707,10 @@ Not tested directly:
 
 ## 10. Open items
 
-- **C5 firmware.** The firmware does not implement control v2 yet
-  ([`CONTROL_UDP.md`](../spec/v2/CONTROL_UDP.md), implementation status). It must
-  implement the same server behaviour as this simulator. The decisions in sections
-  6.8 to 6.13 belong in the spec or in the firmware.
+- **C5 firmware.** The firmware implements control v2
+  ([`CONTROL_UDP.md`](../spec/v2/CONTROL_UDP.md), implementation status). Sections
+  6.8 to 6.13 record the simulator's own decisions where the spec is silent; this
+  document records no comparison of them with the firmware.
 - **Simulated values.** The C5 and AG32 counters, the Wi-Fi fields and most
   parameters have no hardware behind them (sections 6.8 and 6.10). The PC must not
   treat them as measurements.

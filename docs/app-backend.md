@@ -11,7 +11,7 @@ The M5 milestone delivers two things.
 - **`client`** is a library with no UI dependency. It finds C5 devices, pairs with them, keeps an authenticated control session, and decodes the three camera streams into 224 x 224 grayscale frames.
 - **`src-tauri`** wraps `client::Client` for a Tauri 2 window. It exposes commands, forwards every `ClientEvent` as a Tauri event, and sends frames as raw binary over a channel.
 
-The frontend is not wired to these commands yet. The GUI has not been driven end to end, which is M6 and M7 work.
+The Svelte frontend (M6) uses these commands, and M7 drove them end to end; see [frontend.md](frontend.md) and [e2e.md](e2e.md).
 
 ```text
  Svelte UI (M6)
