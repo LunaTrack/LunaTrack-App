@@ -107,7 +107,7 @@ fn full_user_journey_delivers_exact_frames_and_ordered_events() {
         assert_eq!(devices.len(), 1);
         let device_id = devices[0].device_id.clone();
 
-        pair(app.state(), device_id.clone(), started.key)
+        pair(app.state(), device_id.clone(), started.key, false)
             .await
             .expect("pair");
 
