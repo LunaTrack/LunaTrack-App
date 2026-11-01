@@ -197,6 +197,10 @@ pub struct StreamStatsView {
 
     /// Frames replaced by a newer one before the UI took them (per connection).
     pub frames_superseded: u64,
+
+    /// The device left this camera out of capture (a fault, or a failed
+    /// bring-up), so its silence is expected (per connection).
+    pub excluded: bool,
 }
 
 /// Counters of the control session.

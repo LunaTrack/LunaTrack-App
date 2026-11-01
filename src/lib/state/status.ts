@@ -21,7 +21,7 @@ export interface SessionSummary {
     /** The session's device, or null when there is none. */
     name: string | null
     stateKind: SessionStatusKind
-    /** Mean UI frame rate of the cameras while capture runs. */
+    /** Mean UI frame rate of the cameras in capture while it runs; null when none is. */
     fps: number | null
 }
 
@@ -73,11 +73,13 @@ export function deviceStatus(device: DeviceView, session: SessionView | null): D
  * @param session The session snapshot, if any.
  * @param devices All devices; used to notice that another PC took the device over.
  * @param fps UI frame rate per camera.
+ * @param excluded Per camera, whether the device left it out of capture; missing entries count as in capture.
  */
 export function sessionSummary(
     session: SessionView | null,
     devices: readonly DeviceView[],
-    fps: readonly number[]
+    fps: readonly number[],
+    excluded: readonly boolean[] = []
 ): SessionSummary {
     if (session === null) return { tone: TONES.idle, name: null, stateKind: 'idle', fps: null }
 
@@ -110,7 +112,12 @@ export function sessionSummary(
         }
     })()
 
-    const mean = stateKind === 'running' && fps.length > 0 ? fps.reduce((sum, value) => sum + value, 0) / fps.length : null
+    // A camera left out of capture sends nothing by design, so averaging its 0 would hide how the others are doing.
+    const inCapture = fps.filter((_, camera) => !excluded[camera])
+    const mean =
+        stateKind === 'running' && inCapture.length > 0
+            ? inCapture.reduce((sum, value) => sum + value, 0) / inCapture.length
+            : null
 
     // On the capture side, connected-but-idle is "ready" (blue); only a running capture is the green state.
     const tone: Tone = stateKind === 'connected' ? 'info' : TONES[stateKind]

@@ -471,7 +471,8 @@ design, so its silence must not trip the stall rule of 7.4. The session keeps
 (`DataReceiver::set_excluded`), which tells each worker (`WorkerMsg::Exclude`).
 `StreamPipeline::check` of an excluded stream returns `None`, whatever its
 monitor sees. The flag is not part of an epoch, so a restart keeps it. A frame
-that does arrive from an excluded camera is still decoded.
+that does arrive from an excluded camera is still decoded. `StatsView` shows
+the flags as `excluded` per stream (8.4).
 
 Where the flags come from:
 
@@ -526,7 +527,9 @@ The index does not count frames that were superseded or dropped before the UI. A
 `decodeFps` is the change in `framesDecoded` per second. `chunksLost`, `duplicates`
 and `stale` come from the sequencer, the frame counters from the pipeline,
 `framesForwarded` and `framesSuperseded` from the forwarder (4.4), and the
-datagram counts from the receiver. `control` holds `pingRttMs`, `restarts` and
+datagram counts from the receiver. `excluded` is the session's `cameras_out` flag
+of the stream (7.6), so the UI can leave a silent camera out of its mean frame
+rate. `control` holds `pingRttMs`, `restarts` and
 `lastRestartReason`.
 
 **Counters are per connection.** They persist across epochs and automatic
@@ -618,6 +621,7 @@ interface StreamStatsView {
   decodeFps: number;
   framesForwarded: number;
   framesSuperseded: number;
+  excluded: boolean;           // left out of capture (7.6)
 }
 
 interface ControlStatsView {

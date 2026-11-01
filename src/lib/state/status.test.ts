@@ -119,6 +119,20 @@ describe('sessionSummary', () => {
         expect(summary).toEqual({ tone: 'ok', name: 'LunaTrack C5', stateKind: 'running', fps: 30 })
     })
 
+    // Property: a camera the device left out of capture sends no frames by design, so it does not drag the mean down.
+    it('averages only the cameras in capture', () => {
+        const summary = sessionSummary(session(running), [device({ connected: true })], [30, 0, 28], [false, true, false])
+
+        expect(summary.fps).toBe(29)
+    })
+
+    // Property: with every camera left out there is no rate to show, not a misleading 0.
+    it('has no fps when every camera is left out of capture', () => {
+        const summary = sessionSummary(session(running), [device({ connected: true })], [0, 0, 0], [true, true, true])
+
+        expect(summary).toMatchObject({ stateKind: 'running', fps: null })
+    })
+
     // Property: a frame rate is only meaningful while capture runs.
     it('has no fps unless capture runs', () => {
         const summary = sessionSummary(session(stopped), [device({ connected: true })], [30, 30, 30])

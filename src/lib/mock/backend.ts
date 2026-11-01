@@ -140,7 +140,8 @@ export function installBackend(scenario: string | null): void {
                 windowDiscarded: 0,
                 decodeFps: 30 + jitter() * 2,
                 framesForwarded: counter * 3,
-                framesSuperseded: Math.floor(counter / 500)
+                framesSuperseded: Math.floor(counter / 500),
+                excluded: false
             })),
             control: { pingRttMs: 3 + Math.random() * 2, restarts: 1, lastRestartReason: 'EpochChange' },
             badDatagrams: 0,
