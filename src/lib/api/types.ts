@@ -27,6 +27,11 @@ export interface DeviceView {
     needsPairing: boolean
     autoConnect: boolean
     lastSeenUnixMs: number | null
+    /**
+     * Name of the PC that holds the device, from the last refusal of a connect or pair. Unverified, so only
+     * show it as a hint. Non-null only while the device is active and not connected to this client.
+     */
+    inUseBy: string | null
 }
 
 /** Capture state reported by the device. */
@@ -41,6 +46,11 @@ export type SessionState =
     | { kind: 'connected'; capture: CaptureView; epoch: number | null }
     | { kind: 'recovering'; reason: string }
     | { kind: 'offline' }
+    /**
+     * Another PC took the device over, or (when `by` is null) this device's session was connected from another
+     * app instance or computer. The client does not reconnect by itself; calling connect leaves this state.
+     */
+    | { kind: 'takenOver'; by: string | null }
 
 /** Session with the single active device. */
 export interface SessionView {

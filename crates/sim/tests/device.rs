@@ -195,6 +195,11 @@ fn reboot_ends_the_connection_and_restores_saved_settings() {
     );
 
     ack_result(act(&mut pc, DeviceAction::Reboot), ACTION);
+    // The notice follows the ACK. Until the restart the connection stands, so
+    // a ping is still answered; after it the old PC hears nothing more.
+    assert_eq!(next_ending(&pc, WAIT), Some((2, String::new())));
+    assert!(matches!(pc.call(RequestKind::Ping), S2C::Pong { .. }));
+    std::thread::sleep(RESTART_WAIT);
     pc.send_request(RequestKind::Ping);
     pc.expect_silence();
 
@@ -214,6 +219,7 @@ fn enter_setup_goes_silent_and_then_returns() {
     let (rig, mut pc) = connected(|c| c.setup_silence_ms = 800);
 
     ack_result(act(&mut pc, DeviceAction::EnterSetup), ACTION);
+    std::thread::sleep(RESTART_WAIT);
     drain(&rig.disc);
 
     let probing = Pc::new(rig.addr);
@@ -259,6 +265,8 @@ fn factory_reset_needs_confirm_and_wipes_sessions_and_settings() {
         ),
         ACTION,
     );
+    assert_eq!(next_ending(&pc, WAIT), Some((2, String::new())));
+    std::thread::sleep(RESTART_WAIT);
     pc.send_request(RequestKind::Ping);
     pc.expect_silence();
 

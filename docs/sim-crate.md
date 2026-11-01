@@ -16,7 +16,7 @@ before hardware exists. It provides:
 
 - **The control server.** The server side of control v2: `DISCOVERY`
   broadcasts, `PROBE` answers, key and session handshakes, authenticated session
-  requests, liveness and takeover.
+  requests, liveness, takeover and the in-use rules.
 - **The device.** The parameter model of both configure domains, the device
   actions (reboot, setup mode, factory reset, session list and revoke), the
   `DEVICE_INFO` identity and a firmware update with its self-test (sections 6.10
@@ -269,8 +269,12 @@ A rejection carries flags `RESPONSE | NACK`, a zero trailer, a zero `session_id`
 and `conn_id` 0. Its text is `wrong device`, `stale nonce`, `unknown session` or
 `bad proof`. It is logged, and it is cached by `pc_nonce` like an acceptance.
 
-An accepted handshake takes these steps, in order: end any active connection
-(`takeover`), consume the `c5_nonce`, issue a session id (key mode) or `touch`
+A verified request that passes these checks meets the in-use rules of section
+6.7 while a connection is active. Its rejects (`UPDATE_ACTIVE`, `IN_USE`) also
+consume the `c5_nonce`, as an acceptance does, so a captured request cannot be
+replayed. An accepted handshake takes these steps, in order: end any active
+connection with the notice the rules chose, consume the `c5_nonce`, issue a
+session id (key mode) or `touch`
 the given one (session mode), derive `session_key` and `conn_key`, draw a random
 nonzero `conn_id`, record the endpoint and data port, set the state to
 `Stopped`, and send `OK` with the trailer keyed by `conn_key`. The `OK` carries `data_flags`:
@@ -347,15 +351,33 @@ once, but they still get `BUSY` while a pending change exists.
 - **Idle timeout.** `tick` ends the connection when `last_verified` is older than
   `idle_timeout_ms`. A `silent` device times out, because its packets are
   dropped before verification.
-- **Takeover.** A valid handshake from any PC ends the previous connection
-  (`takeover`). The old PC's packets fail the endpoint and `conn_id` checks and
-  get no reply.
-- **End of connection** (`end_connection`) stops data, sets `Stopped` and
+- **In-use rules** (`in_use_decision`), for a verified handshake while a
+  connection is active, checked in this order:
+  1. Session mode with the active `session_id` is accepted without `TAKEOVER`.
+     From the old endpoint the old PC is silently replaced; from another
+     endpoint it gets `CONNECTION_ENDING` `REPLACED`.
+  2. While an update is in progress (`transfer_active`), it is rejected with
+     `UPDATE_ACTIVE` (`update in progress`), even with `TAKEOVER`.
+  3. Without `TAKEOVER`, it is rejected with `IN_USE`, and the reason text is
+     the holder's `pc_name`, verbatim.
+  4. With `TAKEOVER`, it is accepted, and the old PC gets `CONNECTION_ENDING`
+     `TAKEN_OVER` carrying the new PC's name.
+- **Disconnect.** `DISCONNECT` is `ACK`ed with an empty result and the
+  connection ends with no notice, since the `ACK` tells the PC. It is never
+  refused with `BUSY`, and a pending change dies with the connection.
+- **End of connection** (`end_connection`) first sends `CONNECTION_ENDING` when
+  a reason is given: idle timeout `IDLE` and encrypted `REBOOT_AG32` `REKEY`. It then stops data, sets `Stopped` and
   `connected = false`, increments `connections_ended`, clears the handshake
   cache, and sets the next discovery to now. Broadcasting resumes at once. The
-  epoch is kept, and the ended PC is not notified.
-- **Restarts.** `REBOOT`, `ENTER_SETUP` and `FACTORY_RESET` answer `ACK` and
-  then end the connection at once, as a restarting C5 would (section 6.11).
+  epoch is kept.
+- **Restarts.** `REBOOT`, `ENTER_SETUP` and `FACTORY_RESET` answer `ACK`, then
+  send `CONNECTION_ENDING` `RESTART` and hold the connection for 200 ms
+  (`RESTART_DELAY`), as the C5 does (section 6.11). During the hold the
+  connection and its response cache stay, so a retransmitted request gets its
+  cached `ACK` and new requests are still answered; every `HANDSHAKE` is
+  dropped, no `DISCOVERY` goes out, and the idle timeout waits. A second
+  restarting action changes nothing. Then the connection ends with no further
+  notice and the device restarts (`restart_now`).
 
 ### 6.8 Decisions where the spec is silent
 
@@ -460,10 +482,10 @@ update. The AG32 values are fixed placeholders.
 
 | Action | Simulator behaviour |
 | --- | --- |
-| `REBOOT` | `ACK`, then the connection ends. The saved settings are reloaded. |
-| `REBOOT_AG32` | Plaintext connection: `ACK` at once; capture stops and, after the simulated AG32 time, the AG32 boot is announced with `EVENT` `AG32_REBOOTED` and a `LOG` line. The connection stays up. Encrypted connection: `ACK` at once, then the connection ends (section 6.9). |
-| `ENTER_SETUP` | `ACK`, then the connection ends, and the simulator is silent for `setup_silence_ms`. |
-| `FACTORY_RESET` | Needs `confirm` = `0x4D524643` (`CFRM`), otherwise `DENIED`. Then `ACK`, the connection ends, the session store is cleared and the settings return to their defaults. The device key stays. The simulator is silent for `setup_silence_ms`. |
+| `REBOOT` | `ACK`, then `CONNECTION_ENDING` `RESTART`, then the connection ends. The saved settings are reloaded. |
+| `REBOOT_AG32` | Plaintext connection: `ACK` at once; capture stops and, after the simulated AG32 time, the AG32 boot is announced with `EVENT` `AG32_REBOOTED` and a `LOG` line. The connection stays up. Encrypted connection: `ACK` at once, then `CONNECTION_ENDING` `REKEY` and the end (section 6.9). |
+| `ENTER_SETUP` | `ACK`, then `CONNECTION_ENDING` `RESTART` and the end, and the simulator is silent for `setup_silence_ms`. |
+| `FACTORY_RESET` | Needs `confirm` = `0x4D524643` (`CFRM`), otherwise `DENIED`. Then `ACK`, `CONNECTION_ENDING` `RESTART` and the end, the session store is cleared and the settings return to their defaults. The device key stays. The simulator is silent for `setup_silence_ms`. |
 | `LIST_SESSIONS` | `ACK` with `total` (u8), then per session its id, `idle_s` (u32) and the `current` flag. The store holds at most `SESSION_CAPACITY` (8). |
 | `REVOKE_SESSION` | A zero id removes every session except the current one. Revoking the current session is `INVALID_PARAM`. |
 | anything else | `NACK` `UNSUPPORTED`. |
@@ -646,7 +668,7 @@ change, outside this crate.
 
 ## 9. Tests
 
-There are 61 `#[test]` functions (14 unit tests and 47 in `tests/`) and one
+There are 68 `#[test]` functions (14 unit tests and 54 in `tests/`) and one
 doctest. The doctest in `lib.rs` is `no_run`, so it compiles but does not run.
 `tests/common/mod.rs` holds helpers only.
 
@@ -664,11 +686,11 @@ doctest. The doctest in `lib.rs` is `no_run`, so it compiles but does not run.
 | [`tests/encryption.rs`](../crates/sim/tests/encryption.rs) | 4 | `data_flags` per policy and request flag. Encrypted records decrypt and parse. A plaintext connection sends plaintext. A lowered policy needs `CONFIRM` and affects only later connections. |
 | [`tests/data.rs`](../crates/sim/tests/data.rs) | 2 | Exact frames for all three cameras after START. RESTART and START numbering. STOP silences data, and the epoch survives it. |
 | [`tests/faults.rs`](../crates/sim/tests/faults.rs) | 4 | Drop: discards, no wrong frames. Duplicate and reorder: no effect. CRC corruption: rejected at the record layer. Bit flips: counted and bounded. |
-| [`tests/lifecycle.rs`](../crates/sim/tests/lifecycle.rs) | 3 | Takeover. Idle timeout, with pings keeping the link up and broadcasting resuming. Silent mode leads to a timeout. |
+| [`tests/lifecycle.rs`](../crates/sim/tests/lifecycle.rs) | 10 | Takeover with the `TAKEN_OVER` notice. `IN_USE` naming the holder, and a refused nonce that stays consumed. `DISCONNECT` freeing the device at once, also while a change is pending. `REPLACED` for a copied session, `IDLE` and `RESTART` notices. A takeover refused during an update. Idle timeout, with pings keeping the link up and broadcasting resuming. Silent mode leads to a timeout. |
 | [`tests/cameras.rs`](../crates/sim/tests/cameras.rs) | 2 | A silent camera reads working, is faulted and reported once with `NO_FRAMES` 500 ms after a start, sends no record, and is found again after an AG32 reboot. A camera that failed its bring-up shows the fault bit in `STATUS` and is not announced. |
 | [`tests/events.rs`](../crates/sim/tests/events.rs) | 2 | `LOG` and `EVENT` have their own increasing txids. `LOG` follows the forward mask and the level. |
 | [`tests/update.rs`](../crates/sim/tests/update.rs) | 6 | A full update ends confirmed with the new identity. A wrong SHA-256 fails it. A bad token or length fails the transfer. `UPDATE_BEGIN` checks and cancel. A failing self-test rolls back and keeps the identity. A reboot during the self-test rolls back. |
-| Total | 61 + 1 doctest | |
+| Total | 68 + 1 doctest | |
 
 Run `cargo test -p sim` from the repository root. The integration binaries now
 number ten. The run times of the earlier review (about 9 s for the four binaries

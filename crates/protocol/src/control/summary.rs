@@ -56,6 +56,9 @@ impl fmt::Display for C2S {
                 if request.encrypt_data {
                     f.write_str(" encrypt")?;
                 }
+                if request.takeover {
+                    f.write_str(" takeover")?;
+                }
                 Ok(())
             }
 
@@ -241,6 +244,7 @@ mod tests {
             data_port: 50123,
             pc_name: "lab pc".to_owned(),
             encrypt_data: mode == HandshakeMode::Session,
+            takeover: false,
         })
     }
 

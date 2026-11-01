@@ -14,7 +14,7 @@ use codec::{
     FRAME_PIXELS, Frame, PipelineConfig, PipelineEvent, ReceivePipeline, RestartReason, reconstruct,
 };
 use protocol::{
-    Auth, C2S, ConfigEntry, ConfigOp, Configure, ConnKey, ControlType, DataKey, DeviceId,
+    Auth, C2S, ConfigEntry, ConfigOp, Configure, ConnKey, ControlType, DataKey, DeviceId, Event,
     HandshakeMode, HandshakeRequest, HandshakeResponse, Header, Nonce, ReasonCode, RequestKind,
     S2C, SessionId, SessionKey, SessionRequest, decode_s2c, decrypt_record, derive_conn_key,
     derive_data_key, derive_session_key, encode_c2s, verify_message,
@@ -26,6 +26,10 @@ pub const WAIT: Duration = Duration::from_secs(3);
 
 /// Wait before concluding that something will not happen.
 pub const QUIET: Duration = Duration::from_millis(300);
+
+/// Longer than the 200 ms from the `ACK` of a restarting action to the
+/// restart, during which the connection still stands.
+pub const RESTART_WAIT: Duration = Duration::from_millis(300);
 
 /// Counter that keeps temporary names and nonces unique inside the process.
 static UNIQUE: AtomicU64 = AtomicU64::new(1);
@@ -222,6 +226,13 @@ pub struct Pc {
 
     /// Whether the next handshake asks for encrypted data (`ENCRYPT_DATA`).
     pub ask_encryption: bool,
+
+    /// Whether the next handshake sets `TAKEOVER`. Off by default, as a PC
+    /// only takes a device over on the user's word.
+    pub takeover: bool,
+
+    /// Name sent in the handshake (`pc_name`).
+    pub name: String,
     pending: Option<(HandshakeRequest, Credential)>,
 }
 
@@ -234,6 +245,8 @@ impl Pc {
             conn: None,
             session: None,
             ask_encryption: false,
+            takeover: false,
+            name: "test-pc".to_owned(),
             pending: None,
         }
     }
@@ -256,8 +269,9 @@ impl Pc {
             pc_nonce: Nonce(unique_bytes()),
             session_id,
             data_port: self.data.local_addr().expect("local addr").port(),
-            pc_name: "test-pc".to_owned(),
+            pc_name: self.name.clone(),
             encrypt_data: self.ask_encryption,
+            takeover: self.takeover,
         };
         let credential = match mode {
             Mode::Key(key) => Credential::Key(key.to_owned()),
@@ -534,6 +548,7 @@ pub fn value_of(config: &Configure, param: u8, target: u8) -> i32 {
 /// because a connected simulator does not broadcast).
 pub fn take_over(rig: &Rig) -> Pc {
     let mut pc = Pc::new(rig.addr);
+    pc.takeover = true;
     let discovery = pc.probe();
     assert!(pc.pair(sim::DEFAULT_TEST_KEY, &discovery).response.accepted);
 
@@ -548,6 +563,26 @@ pub fn reconnect(rig: &Rig) -> Pc {
     assert!(pc.pair(sim::DEFAULT_TEST_KEY, &discovery).response.accepted);
 
     pc
+}
+
+/// Waits for the `CONNECTION_ENDING` notice on `pc`, skipping other
+/// unsolicited messages. Returns its reason and `pc_name`.
+pub fn next_ending(pc: &Pc, timeout: Duration) -> Option<(u8, String)> {
+    let deadline = Instant::now() + timeout;
+
+    while let Some(left) = deadline.checked_duration_since(Instant::now()) {
+        let (_, message) = pc.next_unsolicited(left)?;
+
+        if let S2C::Event {
+            event: Event::ConnectionEnding { reason, pc_name },
+            ..
+        } = message
+        {
+            return Some((reason, pc_name));
+        }
+    }
+
+    None
 }
 
 /// Starts a rig, pairs a PC and returns both.

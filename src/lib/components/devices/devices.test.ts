@@ -13,6 +13,7 @@ const device = (deviceId: string, patch: Partial<DeviceView> = {}): DeviceView =
     needsPairing: false,
     autoConnect: false,
     lastSeenUnixMs: null,
+    inUseBy: null,
     ...patch
 })
 

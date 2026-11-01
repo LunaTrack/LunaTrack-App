@@ -64,7 +64,10 @@ async fn relayed_pair(
         Some(relay.front_addr().to_string().as_str()),
         "the client talks to the relay"
     );
-    client.pair(sim_id(), KEY.to_owned()).await.expect("pair");
+    client
+        .pair(sim_id(), KEY.to_owned(), false)
+        .await
+        .expect("pair");
 
     (sim, relay, client)
 }
@@ -78,7 +81,10 @@ async fn connected_pair(
     let sim = start_sim(port, None, tweak);
     let client = start_client(dir.path(), port, sim.control_addr(), |_| {}).await;
     wait_for(LIMIT, "the simulator to be listed", || sees_sim(&client)).await;
-    client.pair(sim_id(), KEY.to_owned()).await.expect("pair");
+    client
+        .pair(sim_id(), KEY.to_owned(), false)
+        .await
+        .expect("pair");
 
     (sim, client)
 }
@@ -183,7 +189,7 @@ async fn a_replayed_handshake_accept_does_not_hijack_a_new_handshake() {
             tokio::time::sleep(Duration::from_millis(2)).await;
         }
     };
-    let (connected, ()) = tokio::join!(client.connect(sim_id()), injector);
+    let (connected, ()) = tokio::join!(client.connect(sim_id(), false), injector);
 
     connected.expect("connect with the stored session");
     assert!(is_connected(&client));
@@ -316,7 +322,10 @@ async fn a_restarted_simulator_is_reconnected_but_capture_needs_a_start() {
     let addr = first.control_addr();
     let client = start_client(dir.path(), port, addr, |_| {}).await;
     wait_for(LIMIT, "the simulator to be listed", || sees_sim(&client)).await;
-    client.pair(sim_id(), KEY.to_owned()).await.expect("pair");
+    client
+        .pair(sim_id(), KEY.to_owned(), false)
+        .await
+        .expect("pair");
     let mut log = FrameLog::new(client.take_frame_receiver().expect("frame receiver"));
     client.start_capture().await.expect("start capture");
     log.until(LIMIT, "frames before the restart", |l| {

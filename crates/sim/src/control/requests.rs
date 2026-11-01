@@ -5,12 +5,15 @@ use std::time::{Duration, Instant};
 
 use protocol::{
     CAMERA_CONFIGURED, CAMERA_FAULT, CAMERA_PRESENT, CONFIRM_VALUE, CaptureState, Configure,
-    ControlType, DeviceAction, DeviceInfo, Event, LOG_RECORDING_ARMED, LogArea, LogChunk, LogLevel,
-    LogRead, LogSource, ReasonCode, RequestKind, S2C, SessionEntry, SessionId, SessionList,
-    StatusResult, UpdateBegin,
+    ControlType, DeviceAction, DeviceInfo, EndingReason, Event, LOG_RECORDING_ARMED, LogArea,
+    LogChunk, LogLevel, LogRead, LogSource, ReasonCode, RequestKind, S2C, SessionEntry, SessionId,
+    SessionList, StatusResult, UpdateBegin,
 };
 
-use super::{FAULT_NO_FRAMES, NO_FRAMES_DELAY, Pending, Server, nack, next_epoch, random_u32};
+use super::{
+    FAULT_NO_FRAMES, NO_FRAMES_DELAY, Pending, PendingRestart, RESTART_DELAY, Server, nack,
+    next_epoch, random_u32,
+};
 use crate::config::CameraBehavior;
 use crate::params::{Domain, NO_DETAIL};
 use crate::shared::lock;
@@ -133,6 +136,13 @@ impl Server {
             }
             RequestKind::DeviceInfo => self.on_device_info(txid),
             RequestKind::LogRead(read) => self.on_log_read(txid, read),
+            // Never refused with BUSY (it is not state-changing), so a PC can
+            // always leave. A pending change dies with the connection, so its
+            // answer is never sent into a later one.
+            RequestKind::Disconnect => {
+                self.ack(txid, request, Vec::new());
+                self.end_connection("the PC disconnected", now, None);
+            }
             RequestKind::DeviceAction(action) => self.on_device_action(txid, action, now),
             RequestKind::UpdateBegin(begin) => self.on_update_begin(txid, &begin),
             RequestKind::UpdateStatus => match self.update.status().encode() {
@@ -488,7 +498,11 @@ impl Server {
                     // The new AG32 boot would repeat its epochs under the data
                     // key: answer at once, end the connection, then reboot.
                     self.ack(txid, TYPE, Vec::new());
-                    self.end_connection("AG32 rebooted", now);
+                    self.end_connection(
+                        "AG32 rebooted",
+                        now,
+                        Some((EndingReason::Rekey, String::new())),
+                    );
                     self.reboot_ag32_state();
                 } else {
                     // Answered at once, as the C5 does; the AG32 boot takes
@@ -555,11 +569,31 @@ impl Server {
         }
     }
 
-    /// The C5 restarts: the connection ends unannounced, volatile settings
-    /// are lost, a ready update boots, and with `silence` the device stays
-    /// mute for that long (setup mode).
-    fn restart_c5(&mut self, reason: &str, now: Instant, silence: Option<Duration>) {
-        self.end_connection(reason, now);
+    /// The C5 restarts: the caller has sent the `ACK`, then the connection ends
+    /// with `CONNECTION_ENDING` `RESTART`, volatile settings are lost, a ready
+    /// update boots, and with `silence` the device stays mute for that long
+    /// (setup mode).
+    fn restart_c5(&mut self, reason: &'static str, now: Instant, silence: Option<Duration>) {
+        // A second restarting action while one is pending changes nothing.
+        if self.restart.is_some() {
+            return;
+        }
+
+        self.send_event(Event::ConnectionEnding {
+            reason: EndingReason::Restart as u8,
+            pc_name: String::new(),
+        });
+        self.restart = Some(PendingRestart {
+            at: now + RESTART_DELAY,
+            reason,
+            silence,
+        });
+    }
+
+    /// The restart announced by [`Self::restart_c5`]: the connection ends
+    /// (already announced), and the device boots.
+    pub(super) fn restart_now(&mut self, reason: &str, now: Instant, silence: Option<Duration>) {
+        self.end_connection(reason, now, None);
 
         // Nonces and settings live in RAM; the saved settings come back.
         self.issued.clear();

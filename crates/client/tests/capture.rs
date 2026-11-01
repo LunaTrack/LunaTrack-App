@@ -20,7 +20,10 @@ async fn connected_pair(
     let sim = start_sim(port, None, tweak);
     let client = start_client(dir.path(), port, sim.control_addr(), |_| {}).await;
     wait_for(LIMIT, "the simulator to be listed", || sees_sim(&client)).await;
-    client.pair(sim_id(), KEY.to_owned()).await.expect("pair");
+    client
+        .pair(sim_id(), KEY.to_owned(), false)
+        .await
+        .expect("pair");
 
     (sim, client)
 }
@@ -208,7 +211,10 @@ async fn a_running_device_without_a_known_epoch_gets_a_restart() {
     })
     .await;
     wait_for(LIMIT, "the simulator to be listed", || sees_sim(&client)).await;
-    client.pair(sim_id(), KEY.to_owned()).await.expect("pair");
+    client
+        .pair(sim_id(), KEY.to_owned(), false)
+        .await
+        .expect("pair");
     let mut log = FrameLog::new(client.take_frame_receiver().expect("frame receiver"));
 
     lose_replies(&sim, true);
@@ -246,7 +252,10 @@ async fn a_stopped_device_ends_the_followed_epoch() {
     })
     .await;
     wait_for(LIMIT, "the simulator to be listed", || sees_sim(&client)).await;
-    client.pair(sim_id(), KEY.to_owned()).await.expect("pair");
+    client
+        .pair(sim_id(), KEY.to_owned(), false)
+        .await
+        .expect("pair");
     client.start_capture().await.expect("start capture");
 
     lose_replies(&sim, true);
@@ -291,7 +300,10 @@ async fn statistics_are_kept_after_disconnect_and_reset_by_the_next_connection()
         assert_eq!(before.frames_decoded, after.frames_decoded);
     }
 
-    client.connect(sim_id()).await.expect("connect again");
+    client
+        .connect(sim_id(), false)
+        .await
+        .expect("connect again");
 
     // Everything is zero before the first capture of the new connection.
     let fresh = client.stats();

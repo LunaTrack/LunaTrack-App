@@ -42,11 +42,12 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use protocol::{
-    Auth, C2S, CaptureState, ConnKey, ControlType, DATA_FLAG_ENCRYPTED, DataKey, DeviceId, Event,
-    HandshakeMode, HandshakeRequest, HandshakeResponse, Header, LOG_PART_MORE, LogLevel, LogLine,
-    LogSource, MAX_LOG_LINE_BYTES, MAX_LOG_PART_BYTES, Nonce, ReasonCode, ReplayVerdict,
-    ReplayWindow, S2C, SessionId, SessionRequest, decode_c2s, derive_conn_key, derive_data_key,
-    derive_session_key, device_param, encode_s2c, verify_handshake, verify_message,
+    Auth, C2S, CaptureState, ConnKey, ControlType, DATA_FLAG_ENCRYPTED, DataKey, DeviceId,
+    EndingReason, Event, HandshakeMode, HandshakeRequest, HandshakeResponse, Header, LOG_PART_MORE,
+    LogLevel, LogLine, LogSource, MAX_LOG_LINE_BYTES, MAX_LOG_PART_BYTES, Nonce, ReasonCode,
+    ReplayVerdict, ReplayWindow, S2C, SessionId, SessionRequest, decode_c2s, derive_conn_key,
+    derive_data_key, derive_session_key, device_param, encode_s2c, verify_handshake,
+    verify_message,
 };
 use rand::SeedableRng;
 use rand::rngs::StdRng;
@@ -95,6 +96,16 @@ const NO_FRAMES_DELAY: Duration = Duration::from_millis(500);
 /// Camera fault code `NO_FRAMES` (`CONTROL_UART.md`).
 const FAULT_NO_FRAMES: u8 = 5;
 
+/// Time from the `ACK` of a restarting action to the restart, as on the C5.
+const RESTART_DELAY: Duration = Duration::from_millis(200);
+
+/// A restart announced by its `ACK` and `CONNECTION_ENDING`, still to come.
+struct PendingRestart {
+    at: Instant,
+    reason: &'static str,
+    silence: Option<Duration>,
+}
+
 /// A `c5_nonce` this server issued.
 struct Issued {
     nonce: Nonce,
@@ -123,6 +134,10 @@ struct Conn {
     session_id: SessionId,
     endpoint: SocketAddr,
     data_addr: SocketAddr,
+
+    /// Name the PC gave in its handshake. A later `IN_USE` reject quotes it,
+    /// so the next PC learns who holds the device.
+    pc_name: String,
 
     /// `data_flags` of the accepted handshake; fixed for the connection.
     data_flags: u8,
@@ -174,6 +189,11 @@ pub(crate) struct Server {
     /// traffic and sends no `DISCOVERY` (setup-mode boot).
     silent_until: Option<Instant>,
 
+    /// Set from the `ACK` of a restarting action until the restart. The
+    /// connection and its response cache stay, so a retransmitted request
+    /// still gets its `ACK`; handshakes are dropped and the idle timeout waits.
+    restart: Option<PendingRestart>,
+
     /// When each stored session last shook hands; loaded ones count from start.
     session_seen: Vec<(SessionId, Instant)>,
 
@@ -224,6 +244,7 @@ impl Server {
             no_frames_due: None,
             recording_armed: false,
             silent_until: None,
+            restart: None,
             session_seen: Vec::new(),
             run_baseline: 0,
             issued: VecDeque::new(),
@@ -264,13 +285,25 @@ impl Server {
         self.update.tick(now);
         self.pump_update_progress();
 
-        // Liveness: any verified session packet refreshes the connection.
-        let idle = self
-            .conn
-            .as_ref()
-            .is_some_and(|c| now.duration_since(c.last_verified) >= self.idle_timeout);
+        if self.restart.as_ref().is_some_and(|r| now >= r.at)
+            && let Some(restart) = self.restart.take()
+        {
+            self.restart_now(restart.reason, now, restart.silence);
+        }
+
+        // Liveness: any verified session packet refreshes the connection. A
+        // pending restart ends it anyway.
+        let idle = self.restart.is_none()
+            && self
+                .conn
+                .as_ref()
+                .is_some_and(|c| now.duration_since(c.last_verified) >= self.idle_timeout);
         if idle {
-            self.end_connection("idle timeout", now);
+            self.end_connection(
+                "idle timeout",
+                now,
+                Some((EndingReason::Idle, String::new())),
+            );
         }
 
         // The setup-mode boot is over once its silence has passed.
@@ -438,6 +471,11 @@ impl Server {
         request: HandshakeRequest,
         now: Instant,
     ) {
+        // The device is about to restart; the PC reconnects after it.
+        if self.restart.is_some() {
+            return;
+        }
+
         // A retransmission with the same pc_nonce gets the cached response.
         if let Some(entry) = self
             .handshake_cache
@@ -494,20 +532,68 @@ impl Server {
             return reject(self, ReasonCode::BadProof, "bad proof");
         }
 
-        self.accept_handshake(src, header, request, now);
+        // The request is authentic, so a reject here still consumes the nonce;
+        // a captured request cannot be replayed later.
+        let ending = match self.in_use_decision(src, &request) {
+            Ok(ending) => ending,
+            Err((reason, text)) => {
+                self.issued.retain(|i| i.nonce != request.c5_nonce);
+                return reject(self, reason, &text);
+            }
+        };
+
+        self.accept_handshake(src, header, request, now, ending);
+    }
+
+    /// Applies the in-use rules to a verified handshake while a connection is
+    /// active. `Ok` carries the notice for the connection the handshake ends
+    /// (none when nothing is ended, or when the old PC is told nothing);
+    /// `Err` is the reject code and its text.
+    fn in_use_decision(
+        &self,
+        src: SocketAddr,
+        request: &HandshakeRequest,
+    ) -> Result<Option<(EndingReason, String)>, (ReasonCode, String)> {
+        let Some(conn) = &self.conn else {
+            return Ok(None);
+        };
+
+        // The same PC reclaiming its connection, for example after a Wi-Fi
+        // drop. From another endpoint it is a copy of the session, so the old
+        // PC is told it was replaced and does not reclaim the device in turn.
+        if request.mode == HandshakeMode::Session && request.session_id == conn.session_id {
+            let notice = (src != conn.endpoint).then(|| (EndingReason::Replaced, String::new()));
+
+            return Ok(notice);
+        }
+
+        // An update must finish before the device changes hands, so takeover
+        // does not override it.
+        if self.update.transfer_active() {
+            return Err((ReasonCode::UpdateActive, "update in progress".to_owned()));
+        }
+
+        if !request.takeover {
+            // The name lets the next PC say who holds the device.
+            return Err((ReasonCode::InUse, conn.pc_name.clone()));
+        }
+
+        Ok(Some((EndingReason::TakenOver, request.pc_name.clone())))
     }
 
     /// Completes a verified handshake: takeover, session, keys, response.
+    /// `ending` is the notice for the connection it replaces, from
+    /// [`Self::in_use_decision`].
     fn accept_handshake(
         &mut self,
         src: SocketAddr,
         header: Header,
         request: HandshakeRequest,
         now: Instant,
+        ending: Option<(EndingReason, String)>,
     ) {
-        // A valid handshake from any PC ends the previous connection.
         if self.conn.is_some() {
-            self.end_connection("takeover", now);
+            self.end_connection("superseded by a new handshake", now, ending);
         }
         self.issued.retain(|i| i.nonce != request.c5_nonce);
 
@@ -554,6 +640,7 @@ impl Server {
             session_id,
             endpoint: src,
             data_addr: SocketAddr::new(src.ip(), request.data_port),
+            pc_name: request.pc_name.clone(),
             data_flags,
             data_key,
             unsolicited_txid: 0,
@@ -750,11 +837,28 @@ impl Server {
     // Connection end
 
     /// Ends the connection: data stops, capture stops, keys and caches go, and
-    /// broadcasting resumes at once. The ended PC is not notified.
-    fn end_connection(&mut self, reason: &str, now: Instant) {
-        if self.conn.take().is_none() {
+    /// broadcasting resumes at once. With `ending`, the PC first gets
+    /// `CONNECTION_ENDING` with that reason and name, signed with the
+    /// connection key. Without it the PC is not told, as after `DISCONNECT`,
+    /// which the PC already knows about from its own `ACK`.
+    fn end_connection(
+        &mut self,
+        reason: &str,
+        now: Instant,
+        ending: Option<(EndingReason, String)>,
+    ) {
+        if self.conn.is_none() {
             return;
         }
+
+        // Sent before the connection goes, since the key and endpoint are its.
+        if let Some((kind, pc_name)) = ending {
+            self.send_event(Event::ConnectionEnding {
+                reason: kind as u8,
+                pc_name,
+            });
+        }
+        self.conn = None;
 
         self.shared.set_run(None, None);
         self.no_frames_due = None;
@@ -857,6 +961,7 @@ mod tests {
                 data_port: 1,
                 pc_name: String::new(),
                 encrypt_data: false,
+                takeover: false,
             };
             let bytes = protocol::encode_c2s(
                 &C2S::Handshake(request),

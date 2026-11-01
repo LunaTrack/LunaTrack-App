@@ -13,6 +13,7 @@ const device = (patch: Partial<DeviceView> = {}): DeviceView => ({
     needsPairing: false,
     autoConnect: false,
     lastSeenUnixMs: null,
+    inUseBy: null,
     ...patch
 })
 
@@ -160,6 +161,15 @@ describe('sessionSummary', () => {
             tone: 'warn',
             stateKind: 'inUseElsewhere'
         })
+    })
+
+    // Property: a session that another PC took over reads as in use elsewhere, whether or not a holder name is known.
+    it('says in use elsewhere for a taken-over session', () => {
+        expect(sessionSummary(session({ kind: 'takenOver', by: 'Desk PC' }), [device()], [])).toMatchObject({
+            tone: 'warn',
+            stateKind: 'inUseElsewhere'
+        })
+        expect(sessionSummary(session({ kind: 'takenOver', by: null }), [device()], []).stateKind).toBe('inUseElsewhere')
     })
 
     // Property: without a takeover, idle stays neutral and offline stays an error.

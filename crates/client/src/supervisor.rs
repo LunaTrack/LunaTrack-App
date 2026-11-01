@@ -96,6 +96,7 @@ async fn auto_connect_loop(inner: Arc<Inner>) {
             probe_known_devices(&inner, interval, &mut searching_ticks).await;
         }
 
+        inner.forget_free_holders();
         auto_connect_once(&inner, interval).await;
     }
 }
@@ -115,15 +116,31 @@ async fn auto_connect_loop(inner: Arc<Inner>) {
 ///
 /// `searching_ticks` counts the consecutive ticks with a device being searched
 /// for and picks the alternation.
+///
+/// After a takeover the taken device is probed too, auto-connect or not: the
+/// new holder keeps it from broadcasting, and only a probe answer keeps it
+/// listed, so the user can connect back.
 async fn probe_known_devices(inner: &Inner, interval: Duration, searching_ticks: &mut u32) {
-    let resting = matches!(
-        lock(&inner.session).state,
-        SessionState::Idle | SessionState::Discovered | SessionState::Offline
-    );
-    if !resting {
-        *searching_ticks = 0;
-        return;
-    }
+    let taken = {
+        let session = lock(&inner.session);
+        let resting = matches!(
+            session.state,
+            SessionState::Idle
+                | SessionState::Discovered
+                | SessionState::Offline
+                | SessionState::TakenOver { .. }
+        );
+        if !resting {
+            *searching_ticks = 0;
+            return;
+        }
+
+        session
+            .active
+            .as_ref()
+            .filter(|_| matches!(session.state, SessionState::TakenOver { .. }))
+            .map(|a| a.device_id)
+    };
 
     let known: Vec<_> = {
         let registry = lock(&inner.registry);
@@ -131,7 +148,7 @@ async fn probe_known_devices(inner: &Inner, interval: Duration, searching_ticks:
         registry
             .devices()
             .iter()
-            .filter(|d| d.auto_connect)
+            .filter(|d| d.auto_connect || Some(d.device_id) == taken)
             .map(|d| (d.device_id, d.last_addr))
             .collect()
     };
@@ -194,6 +211,10 @@ async fn auto_connect_once(inner: &Arc<Inner>, gap: Duration) {
     let now = Instant::now();
     let candidate = {
         let session = lock(&inner.session);
+
+        // Not after a takeover either: the client serves one device, and a
+        // connection to another would replace the notice the user has not
+        // acted on yet.
         if !matches!(
             session.state,
             SessionState::Idle | SessionState::Discovered | SessionState::Offline
@@ -246,7 +267,10 @@ async fn auto_connect_once(inner: &Arc<Inner>, gap: Duration) {
         LogLevel::Info,
         format!("connecting to {}", format_device_id(&candidate.device_id)),
     );
-    if let Err(error) = inner.establish(&op, candidate.device_id, None, quiet).await {
+    if let Err(error) = inner
+        .establish(&op, candidate.device_id, None, quiet, false)
+        .await
+    {
         tracing::debug!("automatic connection failed: {error}");
     }
 }

@@ -17,7 +17,10 @@ async fn connected_pair(dir: &TempDir) -> (SimHandle, Client, u16) {
     let sim = start_sim(port, None, |_| {});
     let client = start_client(dir.path(), port, sim.control_addr(), |_| {}).await;
     wait_for(LIMIT, "the simulator to be listed", || sees_sim(&client)).await;
-    client.pair(sim_id(), KEY.to_owned()).await.expect("pair");
+    client
+        .pair(sim_id(), KEY.to_owned(), false)
+        .await
+        .expect("pair");
 
     (sim, client, port)
 }
@@ -57,9 +60,9 @@ async fn a_silent_device_goes_offline_and_comes_back() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_second_client_takes_the_device_over() {
-    // Property: a valid handshake from another PC ends the first connection:
-    // the first client goes Offline and, seeing the device busy, does not
-    // take it back; the second one stays connected.
+    // Property: a forced handshake from another PC ends the first connection
+    // with TAKEN_OVER: the first client shows who took it and does not take
+    // it back; the second one stays connected.
     let dir_one = TempDir::new("first");
     let dir_two = TempDir::new("second");
     let (sim, first, _) = connected_pair(&dir_one).await;
@@ -68,6 +71,7 @@ async fn a_second_client_takes_the_device_over() {
     // The second PC finds the busy device by probing (it no longer broadcasts).
     let second = start_client(dir_two.path(), 0, sim.control_addr(), |c| {
         c.discovery_bind = "127.0.0.1:0".parse().expect("address");
+        c.pc_name = "second-pc".to_owned();
     })
     .await;
     second.probe().await.expect("probe");
@@ -78,18 +82,18 @@ async fn a_second_client_takes_the_device_over() {
     );
 
     second
-        .pair(sim_id(), KEY.to_owned())
+        .pair(sim_id(), KEY.to_owned(), true)
         .await
         .expect("take over");
 
-    wait_for(LIMIT, "the first client to go offline", || {
-        is_offline(&first)
+    wait_for(LIMIT, "the first client to be taken over", || {
+        taken_over_by(&first) == Some(Some("second-pc".to_owned()))
     })
     .await;
     assert!(is_connected(&second));
     tokio::time::sleep(Duration::from_millis(1500)).await;
     assert!(
-        is_offline(&first),
+        taken_over_by(&first).is_some(),
         "the first client does not steal it back"
     );
     assert!(is_connected(&second));
@@ -102,7 +106,8 @@ async fn a_second_instance_on_the_same_machine_can_take_over() {
     // the state directory. The busy device no longer broadcasts, so the second
     // instance relies on its PROBE answer, which must reach it and not the
     // first instance. Auto-connect does not take over; a manual connect with
-    // the stored session does.
+    // the stored session reclaims it (same session, no TAKEOVER needed), and
+    // the first instance learns that its session moved (REPLACED).
     let dir = TempDir::new("same-machine");
     let (sim, first, port) = connected_pair(&dir).await;
     first.start_capture().await.expect("start capture");
@@ -114,15 +119,178 @@ async fn a_second_instance_on_the_same_machine_can_take_over() {
     assert!(is_connected(&first), "auto-connect did not take over");
     assert!(!is_connected(&second));
 
-    second.connect(sim_id()).await.expect("manual takeover");
+    second
+        .connect(sim_id(), false)
+        .await
+        .expect("manual reclaim");
 
-    wait_for(LIMIT, "the first instance to go offline", || {
-        is_offline(&first)
+    wait_for(LIMIT, "the first instance to be replaced", || {
+        taken_over_by(&first) == Some(None)
     })
     .await;
     assert!(is_connected(&second));
     let epoch = second.start_capture().await.expect("capture on the second");
     assert_eq!(epoch_of(&second), Some(epoch));
+}
+
+/// A second client on its own state directory, named `second-pc`, that has
+/// found the simulator by probing.
+async fn second_pc(dir: &TempDir, sim: &SimHandle) -> Client {
+    let second = start_client(dir.path(), 0, sim.control_addr(), |c| {
+        c.discovery_bind = "127.0.0.1:0".parse().expect("address");
+        c.pc_name = "second-pc".to_owned();
+    })
+    .await;
+    second.probe().await.expect("probe");
+    wait_for(LIMIT, "the device to be listed", || sees_sim(&second)).await;
+
+    second
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_held_device_refuses_another_pc_without_takeover() {
+    // Property: without TAKEOVER a second PC is refused with IN_USE naming the
+    // holder; the device list shows the holder and the first PC keeps the
+    // device.
+    let dir_one = TempDir::new("holder");
+    let dir_two = TempDir::new("refused");
+    let (sim, first, _) = connected_pair(&dir_one).await;
+    let second = second_pc(&dir_two, &sim).await;
+
+    let refused = second.pair(sim_id(), KEY.to_owned(), false).await;
+
+    assert_eq!(
+        refused,
+        Err(ClientError::InUse {
+            holder: "test-pc".to_owned()
+        })
+    );
+    assert_eq!(second.devices()[0].in_use_by.as_deref(), Some("test-pc"));
+    assert!(is_connected(&first));
+    assert!(!is_connected(&second));
+    assert_eq!(sim.stats().handshakes_accepted, 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn disconnect_frees_the_device_at_once() {
+    // Property: DISCONNECT ends the connection well before the idle timeout,
+    // so another PC connects without TAKEOVER right away.
+    let dir_one = TempDir::new("leaver");
+    let dir_two = TempDir::new("next");
+    let (sim, first, _) = connected_pair(&dir_one).await;
+    first.start_capture().await.expect("start capture");
+
+    first.disconnect().await.expect("disconnect");
+
+    wait_for(Duration::from_secs(1), "the device to be free", || {
+        !sim.stats().connected
+    })
+    .await;
+    let second = second_pc(&dir_two, &sim).await;
+    second
+        .pair(sim_id(), KEY.to_owned(), false)
+        .await
+        .expect("connect without takeover");
+    assert!(is_connected(&second));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn shutdown_frees_the_device_at_once() {
+    // Property: a client that shuts down sends DISCONNECT, so the device does
+    // not wait out its idle timeout.
+    let dir = TempDir::new("shutdown");
+    let (sim, client, _) = connected_pair(&dir).await;
+    client.start_capture().await.expect("start capture");
+
+    client.shutdown().await;
+
+    wait_for(Duration::from_secs(1), "the device to be free", || {
+        !sim.stats().connected
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_taken_over_client_can_take_the_device_back() {
+    // Property: the taken device stays listed (it is probed, since it no
+    // longer broadcasts), a plain connect is refused naming the new holder
+    // in the device list, and a confirmed takeover with a fresh nonce leaves TakenOver; the other
+    // PC is then the one taken over.
+    let dir_one = TempDir::new("taken");
+    let dir_two = TempDir::new("taker");
+    let (sim, first, _) = connected_pair(&dir_one).await;
+    let second = second_pc(&dir_two, &sim).await;
+    second
+        .pair(sim_id(), KEY.to_owned(), true)
+        .await
+        .expect("take over");
+    wait_for(LIMIT, "the first client to be taken over", || {
+        taken_over_by(&first).is_some()
+    })
+    .await;
+
+    wait_for(LIMIT, "the busy device to be listed again", || {
+        sees_sim(&first) && first.devices()[0].active
+    })
+    .await;
+    assert_eq!(
+        first.connect(sim_id(), false).await,
+        Err(ClientError::InUse {
+            holder: "second-pc".to_owned()
+        })
+    );
+    assert_eq!(first.devices()[0].in_use_by.as_deref(), Some("second-pc"));
+
+    first.connect(sim_id(), true).await.expect("take it back");
+
+    assert!(is_connected(&first));
+    wait_for(LIMIT, "the second client to be taken over", || {
+        taken_over_by(&second) == Some(Some("test-pc".to_owned()))
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn disconnect_is_not_held_up_by_a_pending_change() {
+    // Property: DISCONNECT does not wait for the state lock, so it frees the
+    // device while a slow START is still outstanding.
+    let dir = TempDir::new("pending");
+    let port = reserve_port();
+    let sim = start_sim(port, None, |c| c.command_delay_ms = 2000);
+    let client = start_client(dir.path(), port, sim.control_addr(), |_| {}).await;
+    wait_for(LIMIT, "the simulator to be listed", || sees_sim(&client)).await;
+    client
+        .pair(sim_id(), KEY.to_owned(), false)
+        .await
+        .expect("pair");
+
+    let (_, disconnected) = tokio::join!(client.start_capture(), async {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        client.disconnect().await.expect("disconnect");
+        wait_for(Duration::from_secs(1), "the device to be free", || {
+            !sim.stats().connected
+        })
+        .await;
+    });
+    let () = disconnected;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_restarting_device_is_reconnected() {
+    // Property: after REBOOT the device announces RESTART; the client goes
+    // Offline and, once the device is back, reconnects by itself.
+    let dir = TempDir::new("restart");
+    let (sim, client, _) = connected_pair(&dir).await;
+    let accepted = sim.stats().handshakes_accepted;
+
+    client.reboot().await.expect("reboot");
+
+    wait_for(LIMIT, "the Offline state", || is_offline(&client)).await;
+    wait_for(Duration::from_secs(12), "the reconnection", || {
+        is_connected(&client)
+    })
+    .await;
+    assert!(sim.stats().handshakes_accepted > accepted);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -135,11 +303,9 @@ async fn waiting_instances_send_only_needed_probes() {
     let (sim, first, port) = connected_pair(&dir).await;
 
     // Resting next to a broadcasting device: no probes.
-    // The protocol has no goodbye, so the device stays busy (and is probed)
-    // until its idle timeout ends the connection and it broadcasts again.
-    // Right after the disconnect the device is searched for (its entry is
-    // older than two intervals): unicast and broadcast probes must not share
-    // a tick.
+    // DISCONNECT frees the device at once and it broadcasts again. Right
+    // after the disconnect the device may be searched for (its entry is older
+    // than two intervals): unicast and broadcast probes must not share a tick.
     tokio::time::sleep(Duration::from_millis(700)).await;
     let before = sim.stats();
     first.disconnect().await.expect("disconnect");
@@ -151,10 +317,6 @@ async fn waiting_instances_send_only_needed_probes() {
     assert_eq!(
         after.control_dropped, before.control_dropped,
         "nothing dropped while the device was searched for"
-    );
-    assert!(
-        after.probes_answered > before.probes_answered,
-        "it was probed"
     );
 
     tokio::time::sleep(Duration::from_millis(500)).await;
@@ -171,7 +333,7 @@ async fn waiting_instances_send_only_needed_probes() {
     );
 
     // A second instance watching the device the first one holds.
-    first.connect(sim_id()).await.expect("connect again");
+    first.connect(sim_id(), false).await.expect("connect again");
     let second = start_client(dir.path(), port, sim.control_addr(), |_| {}).await;
     wait_for(LIMIT, "the busy device to be listed", || sees_sim(&second)).await;
 

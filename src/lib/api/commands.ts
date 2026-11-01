@@ -34,6 +34,17 @@ export function toError(reason: unknown): Error {
     return new Error(String(reason))
 }
 
+/**
+ * Whether a command error is the device's `IN_USE` refusal, the one failure that offers a takeover. Commands reject
+ * with text only, so this matches the start of `ClientError::InUse`'s message (crates/client/src/error.rs); keep the
+ * two in sync.
+ *
+ * @param message The error text, as `Action.error` holds it.
+ */
+export function isInUseError(message: string | null): boolean {
+    return message?.startsWith('device in use by ') ?? false
+}
+
 /** `invoke` with the rejection normalized to `Error`. */
 async function call<T>(command: string, args?: Record<string, unknown>): Promise<T> {
     try {
@@ -58,11 +69,17 @@ export const getStats = () => call<StatsView>('get_stats')
 /** Broadcast a PROBE. */
 export const probe = () => call<void>('probe')
 
-/** Pair with a discovered device using its key (16 to 63 bytes). */
-export const pair = (deviceId: string, key: string) => call<void>('pair', { deviceId, key })
+/**
+ * Pair with a discovered device using its key (16 to 63 bytes). `takeover` ends another PC's connection to the
+ * device; send it only after the user has confirmed.
+ */
+export const pair = (deviceId: string, key: string, takeover = false) => call<void>('pair', { deviceId, key, takeover })
 
-/** Connect to a paired device. */
-export const connect = (deviceId: string) => call<void>('connect', { deviceId })
+/**
+ * Connect to a paired device. `takeover` ends another PC's connection to the device; send it only after the user
+ * has confirmed. Without it, a device held by another PC is refused.
+ */
+export const connect = (deviceId: string, takeover = false) => call<void>('connect', { deviceId, takeover })
 
 /** Disconnect from the active device. */
 export const disconnect = () => call<void>('disconnect')

@@ -329,3 +329,11 @@ pub fn drift_is(frame: &FrameUpdate, k: i64) -> bool {
 
     frame.pixels == codec::reconstruct(&sim::synthetic_frame(frame.stream, index))
 }
+
+/// `Some(by)` while the session is `TakenOver`, else `None`.
+pub fn taken_over_by(client: &Client) -> Option<Option<String>> {
+    match client.session().state {
+        SessionState::TakenOver { by } => Some(by),
+        _ => None,
+    }
+}

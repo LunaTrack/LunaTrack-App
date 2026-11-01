@@ -156,7 +156,7 @@ slice to be consumed):
 | `DeviceInfo` | `DEVICE_INFO` result; `IMAGE_*` flag constants. |
 | `UpdateBegin` / `UpdateTicket` | `UPDATE_BEGIN` tail / result (TCP port and token). |
 | `UpdateStatus` | `UPDATE_STATUS` result and `EVENT` `UPDATE_PROGRESS`; `UpdateState` and `UpdateError` enums. |
-| `LogLine`, `Event` | `LOG` and `EVENT` bodies. Unknown events decode as `Event::Other`. A `LogLine` is one part of a line: `part` holds the index and `LOG_PART_MORE`, and `text` is raw bytes, because a part may end inside a UTF-8 character; the client joins the parts before decoding. |
+| `LogLine`, `Event` | `LOG` and `EVENT` bodies. Unknown events decode as `Event::Other`. `Event::ConnectionEnding` keeps its reason as the raw byte; `EndingReason::from_wire` maps it, an unknown value to `Idle` as the spec asks. A `LogLine` is one part of a line: `part` holds the index and `LOG_PART_MORE`, and `text` is raw bytes, because a part may end inside a UTF-8 character; the client joins the parts before decoding. |
 | `LogRead`, `LogChunk` | `LOG_READ` tail; the log chunk of its `ACK` result and of `LOG_DATA` (at most 237 data bytes). `LogArea` names the four stored logs. The chunk data is a record stream that `parse_records` splits into `LogRecord`s (`Line`, `Boot`, `Fault`, `Gap`, `Unknown`); a record cut at the end of a chunk is left for the next one. |
 
 The small enums (`ConfigOp`, `FaultCode`, `UpdateState`, `UpdateError`,
@@ -215,8 +215,8 @@ Direction rules ([`c2s_rules`](../crates/protocol/src/control/codec.rs),
 
 | Decoder (receiver) | Allowed types and flags | Trailer | Wrong-direction types |
 | --- | --- | --- | --- |
-| `decode_c2s` (server, the C5) | Session requests (`0x02`–`0x0C`) and `PING`: flags `0`. `HANDSHAKE`: `FLAG_MODE` and `FLAG_ENCRYPT_DATA` only. `PROBE`: flags `0` | Yes, except `PROBE` | `DISCOVERY`, `ACK`, `NACK`, `EPOCH_STARTED`, `LOG`, `EVENT`, `LOG_DATA` |
-| `decode_s2c` (client, the PC) | `DISCOVERY`, `LOG`, `EVENT`, `LOG_DATA`: flags `0`. `HANDSHAKE`: `RESPONSE` or `RESPONSE\|NACK`. `PING`, `ACK`, `EPOCH_STARTED`: `RESPONSE`. `NACK`: `RESPONSE\|NACK` | Yes, except `DISCOVERY` | Session requests (`0x02`–`0x0C`), `PROBE` |
+| `decode_c2s` (server, the C5) | Session requests (`0x02`–`0x0D`) and `PING`: flags `0`. `HANDSHAKE`: `FLAG_MODE`, `FLAG_ENCRYPT_DATA` and `FLAG_TAKEOVER` only. `PROBE`: flags `0` | Yes, except `PROBE` | `DISCOVERY`, `ACK`, `NACK`, `EPOCH_STARTED`, `LOG`, `EVENT`, `LOG_DATA` |
+| `decode_s2c` (client, the PC) | `DISCOVERY`, `LOG`, `EVENT`, `LOG_DATA`: flags `0`. `HANDSHAKE`: `RESPONSE` or `RESPONSE\|NACK`. `PING`, `ACK`, `EPOCH_STARTED`: `RESPONSE`. `NACK`: `RESPONSE\|NACK` | Yes, except `DISCOVERY` | Session requests (`0x02`–`0x0D`), `PROBE` |
 
 Because `PING` and `HANDSHAKE` exist in both directions, decoding one with the
 wrong direction's flags gives `BadFlags`, not `WrongDirection`.

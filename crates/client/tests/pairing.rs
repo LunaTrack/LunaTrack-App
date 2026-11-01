@@ -88,7 +88,10 @@ async fn pairing_persists_the_session_but_not_the_key() {
     let client = start_client(dir.path(), port, sim.control_addr(), |_| {}).await;
     wait_for(LIMIT, "the simulator to be listed", || sees_sim(&client)).await;
 
-    client.pair(sim_id(), KEY.to_owned()).await.expect("pair");
+    client
+        .pair(sim_id(), KEY.to_owned(), false)
+        .await
+        .expect("pair");
 
     assert!(is_connected(&client));
     let view = &client.devices()[0];
@@ -116,7 +119,7 @@ async fn wrong_key_is_rejected_and_nothing_is_stored() {
     wait_for(LIMIT, "the simulator to be listed", || sees_sim(&client)).await;
 
     let error = client
-        .pair(sim_id(), "WRONGKEYWRONGKEYWRONGKEY".to_owned())
+        .pair(sim_id(), "WRONGKEYWRONGKEYWRONGKEY".to_owned(), false)
         .await
         .expect_err("a wrong key must fail");
 
@@ -136,7 +139,7 @@ async fn short_keys_are_refused_before_any_traffic() {
     let client = start_client(dir.path(), port, sim.control_addr(), |_| {}).await;
 
     let error = client
-        .pair(sim_id(), "short".to_owned())
+        .pair(sim_id(), "short".to_owned(), false)
         .await
         .expect_err("too short");
 
@@ -159,7 +162,10 @@ async fn a_restarted_client_reconnects_with_the_stored_session() {
         let sim = start_sim(port, Some(store.clone()), |_| {});
         let client = start_client(&state, port, sim.control_addr(), |_| {}).await;
         wait_for(LIMIT, "the simulator to be listed", || sees_sim(&client)).await;
-        client.pair(sim_id(), KEY.to_owned()).await.expect("pair");
+        client
+            .pair(sim_id(), KEY.to_owned(), false)
+            .await
+            .expect("pair");
         client.shutdown().await;
 
         std::fs::read_to_string(state.join("devices.json")).expect("registry file")
@@ -190,7 +196,10 @@ async fn a_restarted_client_reconnects_with_the_stored_session() {
         "no automatic reconnect after disconnect"
     );
 
-    client.connect(sim_id()).await.expect("explicit connect");
+    client
+        .connect(sim_id(), false)
+        .await
+        .expect("explicit connect");
     assert!(is_connected(&client));
     assert_eq!(sim.stats().handshakes_accepted, 2);
 }
@@ -204,7 +213,10 @@ async fn forgetting_a_device_removes_it_from_the_file() {
     let sim = start_sim(port, None, |_| {});
     let client = start_client(dir.path(), port, sim.control_addr(), |_| {}).await;
     wait_for(LIMIT, "the simulator to be listed", || sees_sim(&client)).await;
-    client.pair(sim_id(), KEY.to_owned()).await.expect("pair");
+    client
+        .pair(sim_id(), KEY.to_owned(), false)
+        .await
+        .expect("pair");
 
     client.forget(sim_id()).await.expect("forget");
 
@@ -213,5 +225,8 @@ async fn forgetting_a_device_removes_it_from_the_file() {
     let file: serde_json::Value = serde_json::from_str(&text).expect("valid JSON");
     assert!(file["devices"].as_array().expect("array").is_empty());
     assert!(client.devices().iter().all(|d| !d.paired && !d.connected));
-    assert_eq!(client.connect(sim_id()).await, Err(ClientError::NotPaired));
+    assert_eq!(
+        client.connect(sim_id(), false).await,
+        Err(ClientError::NotPaired)
+    );
 }

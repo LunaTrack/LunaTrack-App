@@ -98,6 +98,9 @@ export function sessionSummary(
             // The backend reports `discovered` whenever it sees any device but has no session, so the session itself is not connected.
             case 'discovered':
                 return 'idle'
+            // Another PC took the device over, or this device's session was connected elsewhere: the device is in use by someone else.
+            case 'takenOver':
+                return 'inUseElsewhere'
             case 'idle':
             case 'offline':
                 // The session lost the device because another PC took it over.
