@@ -25,10 +25,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use protocol::{
-    CAMERA_CONFIGURED, CAMERA_FAULT, CONFIRM_VALUE, CaptureState, Configure, ControlError,
-    DeviceAction, DeviceId, DeviceInfo, EndingReason, Event, LogChunk, LogLevel as DeviceLevel,
-    LogRead, MAX_IDENTITY_BYTES, ReasonCode, RequestKind, SessionId, SessionList, StatusResult,
-    UpdateBegin, UpdateStatus, UpdateTicket, validate_device_key,
+    CONFIRM_VALUE, CaptureState, Configure, ControlError, DeviceAction, DeviceId, DeviceInfo,
+    EndingReason, Event, LogChunk, LogLevel as DeviceLevel, LogRead, MAX_IDENTITY_BYTES,
+    ReasonCode, RequestKind, SessionId, SessionList, StatusResult, UpdateBegin, UpdateStatus,
+    UpdateTicket, validate_device_key,
 };
 use sha2::{Digest, Sha256};
 use tokio::sync::{MutexGuard, broadcast};
@@ -41,8 +41,8 @@ use crate::control::{
 use crate::discovery::{DiscoveredDevice, Discovery};
 use crate::error::ClientError;
 use crate::events::{
-    CaptureView, ClientEvent, DeviceView, FrameUpdate, LogLevel, LogLine, SessionState,
-    SessionView, StatsView, StreamStatsView,
+    CaptureView, ClientEvent, DeviceView, FrameUpdate, LeftOutReason, LogLevel, LogLine,
+    SessionState, SessionView, StatsView, StreamStatsView,
 };
 use crate::firmware;
 use crate::receiver::{DataReceiver, ReceiverSnapshot};
@@ -117,10 +117,10 @@ pub(crate) struct SessionData {
     /// outcome arrives on the next one.
     pub latest_update: Option<UpdateStatus>,
 
-    /// Cameras the device leaves out of capture (faulted, or not set up), as
-    /// far as this connection has learned. The receiver ignores their silence.
-    /// Like the counters, it starts over with every connection.
-    pub cameras_out: [bool; CAMERAS],
+    /// Cameras the device leaves out of capture and why, as far as this
+    /// connection has learned. The receiver ignores their silence. Like the
+    /// counters, it starts over with every connection.
+    pub cameras_out: [Option<LeftOutReason>; CAMERAS],
 }
 
 /// How a `PONG` compares with the epoch the client follows.
@@ -251,7 +251,7 @@ impl Client {
                 last_restart_reason: None,
                 takeover_noted: false,
                 latest_update: None,
-                cameras_out: [false; CAMERAS],
+                cameras_out: [None; CAMERAS],
             }),
             events: broadcast::channel(EVENT_CAPACITY).0,
             published: Mutex::new(Published::default()),
@@ -664,6 +664,11 @@ fn camera_fault_name(fault: u8) -> &'static str {
     }
 }
 
+/// Which cameras are left out, for the receiver.
+fn out_mask(cameras: &[Option<LeftOutReason>; CAMERAS]) -> [bool; CAMERAS] {
+    cameras.map(|reason| reason.is_some())
+}
+
 /// The name of a `DATA_ENCRYPTION` policy value.
 fn policy_name(policy: u8) -> String {
     match policy {
@@ -912,7 +917,8 @@ impl Inner {
                     decode_fps: rates.decode_fps[stream],
                     frames_forwarded: snapshot.forwarded[stream],
                     frames_superseded: snapshot.superseded[stream],
-                    excluded: session.cameras_out[stream],
+                    excluded: session.cameras_out[stream].is_some(),
+                    excluded_reason: session.cameras_out[stream],
                 }
             })
             .collect();
@@ -1510,7 +1516,7 @@ impl Inner {
         session.rtt_ms = None;
 
         // The receiver's pipelines were just rebuilt without the mark.
-        session.cameras_out = [false; CAMERAS];
+        session.cameras_out = [None; CAMERAS];
     }
 
     /// Records a failed handshake.
@@ -1936,6 +1942,7 @@ impl Inner {
             Event::CameraFault { camera, fault } => self.camera_left_out(
                 generation,
                 usize::from(*camera),
+                LeftOutReason::from_fault(*fault),
                 &format!("{} (fault {fault})", camera_fault_name(*fault)),
             ),
 
@@ -1975,8 +1982,9 @@ impl Inner {
 
     /// Records that the device leaves `camera` out of capture and warns, once
     /// per connection and camera. `generation` is the connection the news
-    /// belongs to; news of an older one is dropped.
-    fn camera_left_out(&self, generation: u64, camera: usize, why: &str) {
+    /// belongs to; news of an older one is dropped. The event's reason replaces
+    /// the generic one a `STATUS` may have given first.
+    fn camera_left_out(&self, generation: u64, camera: usize, reason: LeftOutReason, why: &str) {
         if camera >= CAMERAS {
             return;
         }
@@ -1987,11 +1995,11 @@ impl Inner {
                 return;
             }
 
-            let newly = !session.cameras_out[camera];
-            session.cameras_out[camera] = true;
+            let newly = session.cameras_out[camera].is_none();
+            session.cameras_out[camera] = Some(reason);
             if newly {
                 // Sent under the lock, so masks reach the receiver in order.
-                self.receiver.set_excluded(session.cameras_out);
+                self.receiver.set_excluded(out_mask(&session.cameras_out));
             }
 
             newly
@@ -2031,26 +2039,28 @@ impl Inner {
             let before = session.cameras_out;
 
             for (camera, status) in cameras.into_iter().enumerate() {
-                let faulted = status & CAMERA_FAULT != 0;
-                let out = faulted || status & CAMERA_CONFIGURED == 0;
-
-                if out && !before[camera] {
-                    newly.push((camera, if faulted { "faulted" } else { "not set up" }));
-                }
-                if out || !following {
-                    session.cameras_out[camera] = out;
+                match LeftOutReason::from_status(status) {
+                    Some(reason) => {
+                        if before[camera].is_none() {
+                            newly.push((camera, reason));
+                        }
+                        session.cameras_out[camera] =
+                            Some(LeftOutReason::after_status(before[camera], reason));
+                    }
+                    None if !following => session.cameras_out[camera] = None,
+                    None => {}
                 }
             }
 
-            if session.cameras_out != before {
-                self.receiver.set_excluded(session.cameras_out);
+            if out_mask(&session.cameras_out) != out_mask(&before) {
+                self.receiver.set_excluded(out_mask(&session.cameras_out));
             }
         }
 
-        for (camera, why) in newly {
+        for (camera, reason) in newly {
             self.log(
                 LogLevel::Warn,
-                format!("camera {camera} left out of capture: {why}"),
+                format!("camera {camera} left out of capture: {reason}"),
             );
         }
     }
@@ -2062,9 +2072,9 @@ impl Inner {
             return;
         }
 
-        if session.cameras_out != [false; CAMERAS] {
-            session.cameras_out = [false; CAMERAS];
-            self.receiver.set_excluded(session.cameras_out);
+        if session.cameras_out != [None; CAMERAS] {
+            session.cameras_out = [None; CAMERAS];
+            self.receiver.set_excluded(out_mask(&session.cameras_out));
         }
     }
 

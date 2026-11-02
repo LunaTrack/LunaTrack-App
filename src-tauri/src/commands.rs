@@ -9,7 +9,7 @@ use calib::{
     Calibration, Domain, FilterMode, FilterTuning, JobKind, MonotoneCubic, ParamSpec, Point,
     Preset, normalize_points, param_specs, presets, resolve_params,
 };
-use client::{DeviceView, SessionView, StatsView, parse_device_id};
+use client::{DeviceView, SessionView, StatsView, StatusView, parse_device_id};
 use serde::Serialize;
 use std::collections::BTreeMap;
 use tauri::State;
@@ -206,13 +206,12 @@ pub async fn restart_capture(state: State<'_, AppState>) -> CommandResult<u16> {
     Ok(state.client()?.restart_capture().await?)
 }
 
-/// The device's `STATUS` result bytes as lower-case hex. The client decodes
-/// them; the UI keeps showing hex until it gets a status view.
+/// The device's decoded `STATUS` result.
 #[tauri::command]
-pub async fn get_status(state: State<'_, AppState>) -> CommandResult<String> {
+pub async fn get_status(state: State<'_, AppState>) -> CommandResult<StatusView> {
     let status = state.client()?.status().await?;
 
-    Ok(to_hex(&status.encode()))
+    Ok(StatusView::from(&status))
 }
 
 /// Where the app listens, for display and troubleshooting.
@@ -378,9 +377,4 @@ pub async fn set_sim_tracker_rate(state: State<'_, AppState>, hz: f32) -> Comman
 #[tauri::command]
 pub async fn get_calibration_stats(state: State<'_, AppState>) -> CommandResult<CalibrationStats> {
     Ok(state.calibration().stats())
-}
-
-/// Lower-case hex of `bytes`, two digits per byte.
-pub fn to_hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }

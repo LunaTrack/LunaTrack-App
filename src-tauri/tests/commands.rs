@@ -6,7 +6,7 @@ use std::path::Path;
 
 use client::{Client, ClientConfig};
 use facial_v2_pc_lib::commands::{
-    CommandError, get_build_info, get_network_info, list_devices, parse_id, to_hex,
+    CommandError, get_build_info, get_network_info, list_devices, parse_id,
 };
 use facial_v2_pc_lib::frames::FrameHub;
 use facial_v2_pc_lib::state::AppState;
@@ -46,13 +46,6 @@ fn errors_serialize_as_plain_strings() {
     let json = serde_json::to_value(CommandError("boom".to_owned())).expect("serialize");
 
     assert_eq!(json, "boom");
-}
-
-#[test]
-fn status_bytes_are_hex_encoded() {
-    // Property: two lower-case digits per byte, no separators.
-    assert_eq!(to_hex(&[0x00, 0xab, 0x7f]), "00ab7f");
-    assert_eq!(to_hex(&[]), "");
 }
 
 #[test]

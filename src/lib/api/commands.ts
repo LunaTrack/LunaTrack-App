@@ -19,6 +19,7 @@ import type {
     SimFaults,
     SimStarted,
     StatsView,
+    StatusView,
     UiSettings
 } from './types'
 
@@ -99,8 +100,8 @@ export const stopCapture = () => call<void>('stop_capture')
 /** Restart capture; resolves with the new epoch. */
 export const restartCapture = () => call<number>('restart_capture')
 
-/** Raw device status as lower-case hex. */
-export const getStatus = () => call<string>('get_status')
+/** The device's decoded status. */
+export const getStatus = () => call<StatusView>('get_status')
 
 /** Bound discovery and control addresses plus the data port. */
 export const getNetworkInfo = () => call<NetworkInfo>('get_network_info')

@@ -274,7 +274,7 @@ Status: done and merged to main. These have no milestone number of their own in 
 
 ## Open / deferred
 
-- UI for the M10 backend: a setting to turn data encryption off, device settings and camera tuning (configure), device info, session list and revoke, firmware update with its self-test outcome, a decoded STATUS view (the app still shows STATUS as hex), and a warning for a camera left out of capture.
+- UI for the M10 backend: a setting to turn data encryption off, device settings and camera tuning (configure), device info, session list and revoke, and firmware update with its self-test outcome. The decoded STATUS view and the warning for a camera left out of capture are done (`feature/status-view`).
 - A deband or dither filter on decoded frames, only if banding is found to hurt tracking.
 - Camera data authentication: the amended v2 encrypts records (confidentiality only); authenticity would need a new record format.
 - Forget is still PC-local; revoking the session on the C5 (`REVOKE_SESSION`) is available in the client but not wired to the UI.

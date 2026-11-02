@@ -1,6 +1,8 @@
 <script lang="ts">
     import { m } from '$lib/paraglide/messages'
     import { client } from '$lib/state/client.svelte'
+    import { cameraWarning, leftOutLabel } from '$lib/state/status'
+    import { Badge } from '$lib/ui'
     import CameraView from './CameraView.svelte'
 
     interface Props {
@@ -12,12 +14,16 @@
     let { stream, title }: Props = $props()
 
     const stats = $derived(client.stats?.streams[stream] ?? null)
+    const warning = $derived(cameraWarning(stats, client.session))
 </script>
 
 <section class="card">
     <header>
         <h2>{title}</h2>
-        <p>{m.tracking_camera_number({ number: stream + 1 })}</p>
+
+        {#if warning !== null}
+            <Badge tone="warn">{leftOutLabel(warning)}</Badge>
+        {/if}
     </header>
 
     <CameraView {stream} label={title} />
@@ -51,21 +57,16 @@
 
     header {
         display: flex;
-        align-items: baseline;
+        align-items: center;
         justify-content: space-between;
-        /* At large text sizes the camera number drops below the title instead of squeezing it */
+        /* At large text sizes the warning drops below the title instead of squeezing it */
         flex-wrap: wrap;
-        column-gap: var(--s-3);
+        gap: var(--s-1) var(--s-3);
     }
 
     h2 {
         font-size: var(--fs-xl);
         white-space: nowrap;
-    }
-
-    header p {
-        color: var(--ink-faint);
-        font-size: var(--fs-xs);
     }
 
     dl {

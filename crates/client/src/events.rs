@@ -7,7 +7,10 @@
 use std::fmt;
 
 use codec::FRAME_PIXELS;
-use protocol::CaptureState;
+use protocol::{
+    CAMERA_CONFIGURED, CAMERA_FAULT, CAMERA_PRESENT, CaptureState, DATA_FLAG_ENCRYPTED,
+    StatusResult,
+};
 use serde::Serialize;
 
 /// One event for subscribers of [`Client::subscribe`](crate::Client::subscribe).
@@ -201,6 +204,225 @@ pub struct StreamStatsView {
     /// The device left this camera out of capture (a fault, or a failed
     /// bring-up), so its silence is expected (per connection).
     pub excluded: bool,
+
+    /// Why the camera is left out, while `excluded` is set.
+    pub excluded_reason: Option<LeftOutReason>,
+}
+
+/// Why the device leaves a camera out of capture.
+///
+/// `STATUS` only tells [`Absent`](Self::Absent), [`NotSetUp`](Self::NotSetUp)
+/// and [`Faulted`](Self::Faulted). The precise fault comes with `EVENT`
+/// `CAMERA_FAULT`, so a client that missed the event shows the generic reason.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LeftOutReason {
+    /// The sensor did not answer its probe.
+    Absent,
+    /// The sensor answered but is not configured.
+    NotSetUp,
+    /// The sensor faulted, for a reason this client did not hear.
+    Faulted,
+    /// The SCCB bus did not complete a transaction.
+    SccbTimeout,
+    /// The I2C mux did not accept the channel.
+    MuxFailed,
+    /// A written register did not read back.
+    VerifyFailed,
+    /// The sensor answers but delivered no frames after a start.
+    NoFrames,
+}
+
+impl LeftOutReason {
+    /// The reason a camera byte of `STATUS` gives, or `None` for a camera in
+    /// capture: the AG32 leaves out a camera that is faulted or not configured.
+    /// An absent camera also has the fault bit, so absence is tested first.
+    pub fn from_status(camera: u8) -> Option<Self> {
+        if camera & CAMERA_FAULT == 0 && camera & CAMERA_CONFIGURED != 0 {
+            None
+        } else if camera & CAMERA_PRESENT == 0 {
+            Some(Self::Absent)
+        } else if camera & CAMERA_FAULT != 0 {
+            Some(Self::Faulted)
+        } else {
+            Some(Self::NotSetUp)
+        }
+    }
+
+    /// The reason to keep after a `STATUS` says `status`, given the one known
+    /// `before`. Only "faulted" can hide what an event told; anything else in
+    /// a `STATUS` is news, such as a camera that came back wrong after a reset
+    /// whose `AG32_REBOOTED` was lost.
+    pub(crate) fn after_status(before: Option<Self>, status: Self) -> Self {
+        match before {
+            Some(
+                precise @ (Self::SccbTimeout
+                | Self::MuxFailed
+                | Self::VerifyFailed
+                | Self::NoFrames),
+            ) if status == Self::Faulted => precise,
+            _ => status,
+        }
+    }
+
+    /// The reason for a camera fault code of `EVENT` `CAMERA_FAULT`.
+    pub fn from_fault(code: u8) -> Self {
+        match code {
+            1 => Self::Absent,
+            2 => Self::SccbTimeout,
+            3 => Self::MuxFailed,
+            4 => Self::VerifyFailed,
+            5 => Self::NoFrames,
+            _ => Self::Faulted,
+        }
+    }
+}
+
+impl fmt::Display for LeftOutReason {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Absent => "not found",
+            Self::NotSetUp => "not set up",
+            Self::Faulted => "faulted",
+            Self::SccbTimeout => "SCCB timeout",
+            Self::MuxFailed => "mux failed",
+            Self::VerifyFailed => "register verify failed",
+            Self::NoFrames => "no frames",
+        })
+    }
+}
+
+/// What `STATUS` says about one camera.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CameraStatusView {
+    /// The C5 has no AG32 status yet.
+    Unknown,
+    /// In capture.
+    Working,
+    /// Left out of capture: the sensor did not answer.
+    Absent,
+    /// Left out of capture: the sensor is not configured.
+    NotSetUp,
+    /// Left out of capture: the sensor faulted.
+    Faulted,
+}
+
+/// The decoded `STATUS` result.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StatusView {
+    /// Capture state.
+    pub capture: CaptureView,
+
+    /// Capture epoch.
+    pub epoch: u16,
+
+    /// The data records of this connection are encrypted.
+    pub encrypted: bool,
+
+    /// State of each camera.
+    pub cameras: [CameraStatusView; 3],
+
+    /// Wi-Fi signal strength in dBm.
+    pub rssi_dbm: i8,
+
+    /// Wi-Fi primary channel.
+    pub channel: u8,
+
+    /// Wi-Fi PHY mode, by name.
+    pub phy: &'static str,
+
+    /// Lowest free heap of the C5 since boot, in bytes.
+    pub min_free_heap: u32,
+
+    /// The device's counters.
+    pub counters: StatusCountersView,
+}
+
+/// The counters of `STATUS`. Those of the AG32 wrap modulo 2^32.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StatusCountersView {
+    /// C5 records forwarded.
+    pub forwarded: u32,
+    /// C5 records dropped (no PC, or send failure after retries).
+    pub dropped: u32,
+    /// C5 send retries (lwIP out of buffers).
+    pub send_retries: u32,
+    /// C5 READY-low events.
+    pub ready_low: u32,
+    /// C5 UART link errors (timeouts and bad frames).
+    pub uart_errors: u32,
+    /// AG32 records sent.
+    pub ag32_records_sent: u32,
+    /// AG32 SPI errors.
+    pub ag32_spi_errors: u32,
+    /// AG32 source overruns.
+    pub ag32_source_overruns: u32,
+    /// AG32 queue overruns.
+    pub ag32_queue_overruns: u32,
+    /// AG32 CRC errors.
+    pub ag32_crc_errors: u32,
+    /// AG32 DMA errors.
+    pub ag32_dma_errors: u32,
+    /// AG32 control errors (CRC and format).
+    pub ag32_control_errors: u32,
+}
+
+impl From<&StatusResult> for StatusView {
+    fn from(status: &StatusResult) -> Self {
+        // All zero means the C5 has no AG32 status yet, not three dead cameras.
+        let known = status.cameras != [0; 3];
+
+        let cameras = status.cameras.map(|camera| {
+            if !known {
+                return CameraStatusView::Unknown;
+            }
+
+            match LeftOutReason::from_status(camera) {
+                None => CameraStatusView::Working,
+                Some(LeftOutReason::Absent) => CameraStatusView::Absent,
+                Some(LeftOutReason::NotSetUp) => CameraStatusView::NotSetUp,
+                Some(_) => CameraStatusView::Faulted,
+            }
+        });
+
+        let phy = match status.phy {
+            0 => "11a",
+            1 => "HT20",
+            2 => "HT40",
+            3 => "VHT20",
+            4 => "HE20",
+            5 => "11b/g",
+            _ => "other",
+        };
+
+        Self {
+            capture: status.capture_state.into(),
+            epoch: status.capture_epoch,
+            encrypted: status.data_flags & DATA_FLAG_ENCRYPTED != 0,
+            cameras,
+            rssi_dbm: status.rssi_dbm,
+            channel: status.channel,
+            phy,
+            min_free_heap: status.min_free_heap,
+            counters: StatusCountersView {
+                forwarded: status.forwarded,
+                dropped: status.dropped,
+                send_retries: status.send_retries,
+                ready_low: status.ready_low,
+                uart_errors: status.uart_errors,
+                ag32_records_sent: status.ag32_records_sent,
+                ag32_spi_errors: status.ag32_spi_errors,
+                ag32_source_overruns: status.ag32_source_overruns,
+                ag32_queue_overruns: status.ag32_queue_overruns,
+                ag32_crc_errors: status.ag32_crc_errors,
+                ag32_dma_errors: status.ag32_dma_errors,
+                ag32_control_errors: status.ag32_control_errors,
+            },
+        }
+    }
 }
 
 /// Counters of the control session.
@@ -297,6 +519,115 @@ impl fmt::Debug for FrameUpdate {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A `STATUS` result as the spec lays it out, with `cameras` at offset 52.
+    fn status_bytes(cameras: [u8; 3]) -> Vec<u8> {
+        let mut bytes = vec![2]; // RUNNING
+        bytes.extend_from_slice(&7u16.to_le_bytes());
+        bytes.push(DATA_FLAG_ENCRYPTED);
+
+        // Twelve counters holding 1 to 12, in the order of the table.
+        for counter in 1u32..=12 {
+            bytes.extend_from_slice(&counter.to_le_bytes());
+        }
+
+        bytes.extend_from_slice(&cameras);
+        bytes.push(-52i8 as u8);
+        bytes.push(36);
+        bytes.push(4);
+        bytes.extend_from_slice(&180_224u32.to_le_bytes());
+        assert_eq!(bytes.len(), 62);
+
+        bytes
+    }
+
+    fn view_of(cameras: [u8; 3]) -> StatusView {
+        StatusView::from(&StatusResult::decode(&status_bytes(cameras)).expect("decode"))
+    }
+
+    #[test]
+    fn status_view_follows_the_spec_layout() {
+        // Property: every field lands in its place, the counters in spec order.
+        let working = CAMERA_PRESENT | CAMERA_CONFIGURED;
+        let view = view_of([working, working, working]);
+
+        assert_eq!(view.capture, CaptureView::Running);
+        assert_eq!(view.epoch, 7);
+        assert!(view.encrypted);
+        assert_eq!(view.rssi_dbm, -52);
+        assert_eq!(view.channel, 36);
+        assert_eq!(view.phy, "HE20");
+        assert_eq!(view.min_free_heap, 180_224);
+        assert_eq!(view.counters.forwarded, 1);
+        assert_eq!(view.counters.uart_errors, 5);
+        assert_eq!(view.counters.ag32_records_sent, 6);
+        assert_eq!(view.counters.ag32_control_errors, 12);
+    }
+
+    #[test]
+    fn status_view_names_the_state_of_each_camera() {
+        // Property: absence wins over the fault bit an absent camera also has.
+        let view = view_of([
+            CAMERA_FAULT,
+            CAMERA_PRESENT,
+            CAMERA_PRESENT | CAMERA_CONFIGURED | CAMERA_FAULT,
+        ]);
+
+        assert_eq!(
+            view.cameras,
+            [
+                CameraStatusView::Absent,
+                CameraStatusView::NotSetUp,
+                CameraStatusView::Faulted
+            ]
+        );
+    }
+
+    #[test]
+    fn a_configured_camera_without_a_fault_is_in_capture() {
+        // Property: the AG32's rule decides, whatever the present bit says.
+        assert_eq!(LeftOutReason::from_status(CAMERA_CONFIGURED), None);
+        assert_eq!(
+            LeftOutReason::from_status(CAMERA_PRESENT | CAMERA_CONFIGURED),
+            None
+        );
+    }
+
+    #[test]
+    fn status_keeps_a_precise_reason_and_replaces_the_rest() {
+        // Property: "faulted" adds nothing to an event's reason, while a generic
+        // reason, or a state that only a reset explains, follows the STATUS.
+        use LeftOutReason::{Absent, Faulted, NoFrames, NotSetUp};
+
+        assert_eq!(LeftOutReason::after_status(None, Faulted), Faulted);
+        assert_eq!(
+            LeftOutReason::after_status(Some(NoFrames), Faulted),
+            NoFrames
+        );
+        assert_eq!(LeftOutReason::after_status(Some(NoFrames), Absent), Absent);
+        assert_eq!(
+            LeftOutReason::after_status(Some(Absent), NotSetUp),
+            NotSetUp
+        );
+        assert_eq!(LeftOutReason::after_status(Some(Absent), Faulted), Faulted);
+    }
+
+    #[test]
+    fn status_view_does_not_call_an_unread_status_dead_cameras() {
+        // Property: all zero means the C5 has no AG32 status yet.
+        assert_eq!(view_of([0; 3]).cameras, [CameraStatusView::Unknown; 3]);
+    }
+
+    #[test]
+    fn left_out_reason_maps_every_camera_fault_code() {
+        // Property: the codes of CONTROL_UART.md, and a later code stays a fault.
+        assert_eq!(LeftOutReason::from_fault(1), LeftOutReason::Absent);
+        assert_eq!(LeftOutReason::from_fault(2), LeftOutReason::SccbTimeout);
+        assert_eq!(LeftOutReason::from_fault(3), LeftOutReason::MuxFailed);
+        assert_eq!(LeftOutReason::from_fault(4), LeftOutReason::VerifyFailed);
+        assert_eq!(LeftOutReason::from_fault(5), LeftOutReason::NoFrames);
+        assert_eq!(LeftOutReason::from_fault(99), LeftOutReason::Faulted);
+    }
 
     #[test]
     fn session_events_serialize_with_camel_case_tags() {
