@@ -4,7 +4,9 @@ mod common;
 
 use std::time::Duration;
 
-use client::{Client, LogLevel, SessionState, StreamStatsView};
+use client::{
+    CameraStatusView, Client, LeftOutReason, LogLevel, SessionState, StatusView, StreamStatsView,
+};
 use codec::reconstruct;
 use common::*;
 use sim::{CameraBehavior, FaultConfig, SimHandle, synthetic_frame};
@@ -26,6 +28,11 @@ async fn connected_pair(
         .expect("pair");
 
     (sim, client)
+}
+
+/// Why the device leaves `camera` out of capture, as far as the client knows.
+fn reason_of(client: &Client, camera: usize) -> Option<LeftOutReason> {
+    client.stats().streams[camera].excluded_reason
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -363,6 +370,12 @@ async fn a_camera_the_device_reports_out_is_no_stall() {
     assert_eq!(lines.count(LogLevel::Warn, "left out of capture"), 1);
     let excluded: Vec<bool> = client.stats().streams.iter().map(|s| s.excluded).collect();
     assert_eq!(excluded, [false, true, false]);
+
+    // The event told why, and a later STATUS, which only knows "faulted", keeps it.
+    assert_eq!(reason_of(&client, 1), Some(LeftOutReason::NoFrames));
+    client.status().await.expect("status");
+    assert_eq!(reason_of(&client, 1), Some(LeftOutReason::NoFrames));
+    assert_eq!(reason_of(&client, 0), None);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -388,12 +401,24 @@ async fn a_camera_that_failed_its_bring_up_is_known_from_status() {
     assert_eq!(epoch_of(&client), Some(epoch));
     assert_eq!(log.count(2), 0);
     assert_eq!(
-        lines.count(LogLevel::Warn, "camera 2 left out of capture: faulted"),
+        lines.count(LogLevel::Warn, "camera 2 left out of capture: not found"),
         1
     );
     assert_eq!(lines.count(LogLevel::Warn, "left out of capture"), 1);
     let excluded: Vec<bool> = client.stats().streams.iter().map(|s| s.excluded).collect();
     assert_eq!(excluded, [false, false, true]);
+    assert_eq!(reason_of(&client, 2), Some(LeftOutReason::Absent));
+
+    // The decoded STATUS says the same.
+    let status = StatusView::from(&client.status().await.expect("status"));
+    assert_eq!(
+        status.cameras,
+        [
+            CameraStatusView::Working,
+            CameraStatusView::Working,
+            CameraStatusView::Absent
+        ]
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

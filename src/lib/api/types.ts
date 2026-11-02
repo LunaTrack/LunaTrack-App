@@ -78,6 +78,43 @@ export interface StreamStatsView {
     framesSuperseded: number
     /** The device left this camera out of capture (fault or failed bring-up), so it sends nothing. */
     excluded: boolean
+    /** Why the camera is left out, while `excluded` is set. */
+    excludedReason: LeftOutReason | null
+}
+
+/** Why the device leaves a camera out of capture. STATUS only tells the first three; an event tells the rest. */
+export type LeftOutReason = 'absent' | 'notSetUp' | 'faulted' | 'sccbTimeout' | 'muxFailed' | 'verifyFailed' | 'noFrames'
+
+/** What STATUS says about one camera. */
+export type CameraStatusView = 'unknown' | 'working' | 'absent' | 'notSetUp' | 'faulted'
+
+/** The decoded STATUS result. */
+export interface StatusView {
+    capture: CaptureView
+    epoch: number
+    encrypted: boolean
+    cameras: CameraStatusView[]
+    rssiDbm: number
+    channel: number
+    phy: string
+    minFreeHeap: number
+    counters: StatusCountersView
+}
+
+/** The counters of STATUS. */
+export interface StatusCountersView {
+    forwarded: number
+    dropped: number
+    sendRetries: number
+    readyLow: number
+    uartErrors: number
+    ag32RecordsSent: number
+    ag32SpiErrors: number
+    ag32SourceOverruns: number
+    ag32QueueOverruns: number
+    ag32CrcErrors: number
+    ag32DmaErrors: number
+    ag32ControlErrors: number
 }
 
 /** Control-plane statistics. */

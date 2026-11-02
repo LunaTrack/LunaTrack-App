@@ -8,6 +8,7 @@
     import { client } from '$lib/state/client.svelte'
     import { statusLabel, type DeviceStatus } from '$lib/state/status'
     import { Badge, Button, Panel, Switch } from '$lib/ui'
+    import DeviceStatusGroup from './DeviceStatusGroup.svelte'
     import { formatRelative, lastSeenMs, primaryAction } from './devices'
     import ForgetDialog from './ForgetDialog.svelte'
     import PairDialog from './PairDialog.svelte'
@@ -147,6 +148,13 @@
                 {seen === null ? m.devices_detail_never() : formatRelative(seen, now, getLocale())}
             </dd>
         </dl>
+
+        {#if device.connected}
+            <!-- Keyed so a reading never shows under another device's name -->
+            {#key device.deviceId}
+                <DeviceStatusGroup />
+            {/key}
+        {/if}
 
         {#if device.paired}
             <div class="auto">

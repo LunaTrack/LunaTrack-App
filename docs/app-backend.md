@@ -41,7 +41,7 @@ The Svelte frontend (M6) uses these commands, and M7 drove them end to end; see 
 | [`config.rs`](../crates/client/src/config.rs) | `ClientConfig`, `Timing`, `DEFAULT_DISCOVERY_PORT`, `DEFAULT_CONTROL_PORT`. |
 | [`error.rs`](../crates/client/src/error.rs) | `ClientError`. It serializes to its `Display` text. `reason_name` maps a reason code to its spec name. |
 | [`packets.rs`](../crates/client/src/packets.rs) | DEBUG lines for control packets and drops (section 11.6). Private. |
-| [`events.rs`](../crates/client/src/events.rs) | UI-facing types: `ClientEvent`, `DeviceView`, `SessionState`, `SessionView`, `StatsView`, `StreamStatsView`, `ControlStatsView`, `LogLine`, `LogLevel`, `CaptureView`, `FrameUpdate`. |
+| [`events.rs`](../crates/client/src/events.rs) | UI-facing types: `ClientEvent`, `DeviceView`, `SessionState`, `SessionView`, `StatsView`, `StreamStatsView`, `ControlStatsView`, `LeftOutReason`, `StatusView`, `CameraStatusView`, `StatusCountersView`, `LogLine`, `LogLevel`, `CaptureView`, `FrameUpdate`. |
 | [`registry.rs`](../crates/client/src/registry.rs) | `Registry` (the `devices.json` file), `KnownDevice`, `format_device_id`, `parse_device_id`. |
 | [`discovery.rs`](../crates/client/src/discovery.rs) | `Discovery`: the discovery and probe sockets, the table of heard devices, probes and fresh nonces. |
 | [`control.rs`](../crates/client/src/control.rs) | `ControlClient`: the control socket, handshakes, session requests, pending-txid routing. `Connection`, `Credential`, `HandshakeParams`, `Established`, `RequestResult`. |
@@ -467,21 +467,23 @@ The AG32 leaves a camera out of capture when it failed its bring-up or later
 reported a fault (`NO_FRAMES` is the usual one: the camera answers on SCCB but
 sends no frames, as camera 1 of the bench board does). That stream is silent by
 design, so its silence must not trip the stall rule of 7.4. The session keeps
-`cameras_out`, three flags per connection, and passes them to the receiver
+`cameras_out`, a `LeftOutReason` or nothing per camera and connection, and passes which are set to the receiver
 (`DataReceiver::set_excluded`), which tells each worker (`WorkerMsg::Exclude`).
 `StreamPipeline::check` of an excluded stream returns `None`, whatever its
 monitor sees. The flag is not part of an epoch, so a restart keeps it. A frame
 that does arrive from an excluded camera is still decoded. `StatsView` shows
-the flags as `excluded` per stream (8.4).
+them as `excluded` and `excludedReason` per stream (8.4).
 
-Where the flags come from:
+Where they come from:
 
 - `EVENT` `CAMERA_FAULT` marks its camera and logs one `Warn` line, for example
   `camera 1 left out of capture: no frames (fault 5)`.
 - The camera bytes of `STATUS` (spec: bit 0 present, bit 1 configured, bit 2
   fault) mark every camera that is faulted or not configured, which is how the
-  AG32 itself decides, and log `camera N left out of capture: faulted` or
-  `not set up`. An all-zero answer is ignored: it means the C5 has no AG32
+  AG32 itself decides, and log `camera N left out of capture:` with `not found`
+  (no present bit), `faulted` or `not set up`. `faulted` does not replace a
+  precise reason from an event; any other answer replaces the reason, without a
+  second log line. An all-zero answer is ignored: it means the C5 has no AG32
   status yet. While an epoch is followed an answer can only add cameras, since
   a camera comes back only with an AG32 reset and an answer may predate an
   event; otherwise it replaces the set.
@@ -491,9 +493,9 @@ Where the flags come from:
   `status()` applies its answer the same way. A failed read leaves the earlier
   knowledge in place.
 
-A camera is warned about once per connection. The flags start over with every
+A camera is warned about once per connection. The reasons start over with every
 connection (`reset_stats`) and with `AG32_REBOOTED`; the next `START` finds the
-camera again. The UI shows no warning yet except the log line.
+camera again. The UI shows the reason as a badge on the camera card.
 
 ## 8. Data plane
 
@@ -527,9 +529,9 @@ The index does not count frames that were superseded or dropped before the UI. A
 `decodeFps` is the change in `framesDecoded` per second. `chunksLost`, `duplicates`
 and `stale` come from the sequencer, the frame counters from the pipeline,
 `framesForwarded` and `framesSuperseded` from the forwarder (4.4), and the
-datagram counts from the receiver. `excluded` is the session's `cameras_out` flag
-of the stream (7.6), so the UI can leave a silent camera out of its mean frame
-rate. `control` holds `pingRttMs`, `restarts` and
+datagram counts from the receiver. `excluded` and `excludedReason` come from the
+session's `cameras_out` entry of the stream (7.6), so the UI can leave a silent
+camera out of its mean frame rate and say why. `control` holds `pingRttMs`, `restarts` and
 `lastRestartReason`.
 
 **Counters are per connection.** They persist across epochs and automatic
@@ -622,6 +624,7 @@ interface StreamStatsView {
   framesForwarded: number;
   framesSuperseded: number;
   excluded: boolean;           // left out of capture (7.6)
+  excludedReason: 'absent' | 'notSetUp' | 'faulted' | 'sccbTimeout' | 'muxFailed' | 'verifyFailed' | 'noFrames' | null; // why, while excluded (7.6)
 }
 
 interface ControlStatsView {
@@ -673,7 +676,7 @@ Every command is registered in `lib.rs` through `tauri::generate_handler!`. The 
 | `start_capture` | none | `number` (epoch) | Not connected: `not connected`. Timeout: `no response from the device`. |
 | `stop_capture` | none | `void` | As above. |
 | `restart_capture` | none | `number` (epoch) | As above. |
-| `get_status` | none | `string` (lower-case hex) | The 62-byte `STATUS` result, encoded from the typed `StatusResult`. The UI does not decode it yet (section 14). |
+| `get_status` | none | `StatusView` (`crates/client/src/events.rs`; mirrored in `src/lib/api/types.ts`) | The decoded `STATUS` result: capture state, epoch, encryption, per-camera state, Wi-Fi figures, lowest free heap and the counters. A camera is `unknown` while the C5 has no AG32 status yet. |
 | `get_network_info` | none | `{ discoveryAddr: string; controlAddr: string; dataPort: number }` | Addresses as bound, for example `0.0.0.0:47530`. |
 | `subscribe_frames` | `channel: Channel<ArrayBuffer>` | `void` | Replaces the earlier subscriber. Frame layout in 10.4. |
 | `unsubscribe_frames` | none | `void` | Drops the current channel; frames are discarded until the next `subscribe_frames`. Succeeds when nobody is subscribed. |
@@ -867,7 +870,7 @@ Counted from the sources (`#[test]` and `#[tokio::test]`).
 
 | File | Tests | What it covers |
 | --- | --- | --- |
-| `crates/client/src/events.rs` (unit) | 2 | Serde shape of `ClientEvent` and `SessionState` (adjacent and internal tags, camelCase). `ClientError` serializes to its text. |
+| `crates/client/src/events.rs` (unit) | 8 | Serde shape of `ClientEvent` and `SessionState` (adjacent and internal tags, camelCase). `ClientError` serializes to its text. `StatusView` follows the spec layout from hand-built bytes and names each camera's state. Camera fault codes map to reasons; a `STATUS` keeps a precise reason and replaces the rest. |
 | `crates/client/src/util.rs` (unit) | 1 | The log throttle lets one line per interval and kind through and counts the rest. |
 | `crates/client/src/registry.rs` (unit) | 4 | Save and load round trip, no temp file left, damaged file untouched, forget persists, device id hex. |
 | `crates/client/src/control.rs` (unit) | 2 | Unsolicited `LOG`/`EVENT` txids must grow; a datagram from a foreign endpoint, another `conn_id` or with a bad trailer is dropped without advancing the counter. |
@@ -879,12 +882,12 @@ Counted from the sources (`#[test]` and `#[tokio::test]`).
 | `crates/client/tests/capture.rs` | 10 | Statistics are kept after a disconnect and reset by the next connection. Frames of all streams equal the reference reconstruction, and stop with capture. Sustained loss causes a restart, and frames resume. Isolated loss does not restart. Foreign datagrams are counted and ignored. A running device without a known epoch gets a restart. A stopped device ends the followed epoch. A camera the device reports out (`CAMERA_FAULT`) or shows faulted in `STATUS` is warned about once and causes no stall restart, and the client forgets it after an AG32 reboot. |
 | `crates/client/tests/e2e.rs` | 6 | M7 gaps, through a recording relay between client and simulator: replayed genuine replies change nothing, a replayed handshake accept does not hijack a new handshake, wrong-tag replies are ignored, mixed isolated faults cost no restart, a restarted simulator is reconnected with the stored session (capture needs an explicit start), repeated sustained loss restarts at a bounded rate. See [e2e.md](e2e.md). |
 | `crates/client/tests/soak.rs` | 1 (ignored) | Long run with low isolated faults; run on demand (`SOAK_SECS`). |
-| **client total** | **49** (+1 ignored) | |
-| `src-tauri/tests/commands.rs` | 5 | Device id validation. Errors serialize as bare strings. Status bytes are hex. Commands answer through a mock app. A failed startup is reported. |
+| **client total** | **55** (+1 ignored) | |
+| `src-tauri/tests/commands.rs` | 4 | Device id validation. Errors serialize as bare strings. Commands answer through a mock app. A failed startup is reported. |
 | `src-tauri/tests/frames.rs` | 3 | Packed frame layout and offsets. Header size keeps pixels word-aligned. Frames stop after `unsubscribe` and resume after a new `subscribe`. |
 | `src-tauri/tests/sim.rs` | 2 | Only with `--features embedded-sim` (`#![cfg(feature = "embedded-sim")]`). Loopback target for an unspecified address. Missing fault fields default to zero. |
 | `src-tauri/tests/full_path.rs` | 1 | Only with `--features embedded-sim`. Real commands in user order (embedded sim, pair, subscribe, start) deliver exact frames on the channel, and `client-event` order is devices, connected, stats. |
-| **src-tauri total** | **11** (8 without the feature) | |
+| **src-tauri total** | **10** (7 without the feature) | |
 
 `crates/client/tests/common/mod.rs` is a helper module with no tests. It starts the simulator and clients on loopback, reserves ports, and waits for conditions.
 
@@ -908,7 +911,7 @@ Each item is checked against the source. Items marked **(spec)** come from the p
 2. **Plaintext session key on disk.** `devices.json` stores `session_key` in plaintext (section 5.3). The simulator's own session store is a separate file, not reviewed here. Moving the key into the OS keychain is a possible later step.
 3. **The device key crosses IPC as a string and is not wiped.** `pair` takes the key as a `String`. The client keeps it in a `Credential::Key` while handshakes retry, and then drops it. Nothing zeroes it.
 4. **The holder's name is unverified (spec).** An `IN_USE` refusal is unauthenticated, so `inUseBy` and the error text may be forged; the UI says so. A `TAKEN_OVER` name is authenticated as coming from the C5, but it is still only what the other PC called itself.
-5. **`STATUS` not decoded in the UI.** `get_status` returns the 62-byte result of the spec as hex, re-encoded from the typed `StatusResult` (section 6.8). The layout is the spec's, and the simulator's values for it are described in [sim-crate section 6.8](sim-crate.md#68-decisions-where-the-spec-is-silent). The UI has no view of it yet.
+5. **A camera's precise fault can be missed (spec).** `STATUS` carries only the present, configured and fault bits; the fault code comes with `EVENT` `CAMERA_FAULT`, which is best effort and not repeated on a new connection. A client that missed it shows a generic `excludedReason`: `absent` for a camera without the present bit, whatever stopped its probe (also a mux failure or an SCCB timeout), otherwise `faulted` or `notSetUp`.
 6. **Typed requests not exposed.** The `Client` has methods for the configure requests, the device actions, the firmware update and the `LOG` and `EVENT` handling (sections 6.6 to 6.8). No command or screen uses them yet, so a user cannot change a setting, reboot the C5 or update its firmware from the application.
 7. **`BUSY` for recovering is never reported.** `require_connection(true)` is used by every public capture call and by `status`. So the `Busy("capture is restarting")` error is unreachable from the UI. A user's start, stop or restart during recovery waits for the state lock and succeeds. That success ends the recovery, which may be the intended behaviour, but it is not documented.
 8. **Restart reasons are `Debug` text.** `recovering.reason` and `lastRestartReason` carry the `Debug` form of `RestartReason`. It is not a stable format.

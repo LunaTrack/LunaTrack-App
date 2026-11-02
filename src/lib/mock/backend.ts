@@ -141,7 +141,8 @@ export function installBackend(scenario: string | null): void {
                 decodeFps: 30 + jitter() * 2,
                 framesForwarded: counter * 3,
                 framesSuperseded: Math.floor(counter / 500),
-                excluded: false
+                excluded: false,
+                excludedReason: null
             })),
             control: { pingRttMs: 3 + Math.random() * 2, restarts: 1, lastRestartReason: 'EpochChange' },
             badDatagrams: 0,
@@ -159,7 +160,30 @@ export function installBackend(scenario: string | null): void {
         get_session: () => session,
         get_stats: statsView,
         get_network_info: () => ({ discoveryAddr: '0.0.0.0:4200', controlAddr: '0.0.0.0:4210', dataPort: 4220 }),
-        get_status: () => '0102030405060708',
+        get_status: () => ({
+            capture: session.state.kind === 'connected' ? session.state.capture : 'stopped',
+            epoch,
+            encrypted: false,
+            cameras: ['working', 'working', 'working'],
+            rssiDbm: -52,
+            channel: 36,
+            phy: 'HE20',
+            minFreeHeap: 180224,
+            counters: {
+                forwarded: 0,
+                dropped: 0,
+                sendRetries: 0,
+                readyLow: 0,
+                uartErrors: 0,
+                ag32RecordsSent: 0,
+                ag32SpiErrors: 0,
+                ag32SourceOverruns: 0,
+                ag32QueueOverruns: 0,
+                ag32CrcErrors: 0,
+                ag32DmaErrors: 0,
+                ag32ControlErrors: 0
+            }
+        }),
         get_ui_settings: () => settings,
         set_ui_settings: args => (settings = args.settings as UiSettings),
 

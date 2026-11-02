@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import type { DeviceView, SessionState, SessionView } from '../api/types'
-import { deviceStatus, sessionSummary } from './status'
+import type { DeviceView, SessionState, SessionView, StreamStatsView } from '../api/types'
+import { cameraWarning, deviceStatus, sessionSummary } from './status'
 
 const device = (patch: Partial<DeviceView> = {}): DeviceView => ({
     deviceId: 'a1',
@@ -26,6 +26,47 @@ const session = (state: SessionState, deviceId: string | null = 'a1'): SessionVi
 
 const running: SessionState = { kind: 'connected', capture: 'running', epoch: 7 }
 const stopped: SessionState = { kind: 'connected', capture: 'stopped', epoch: null }
+
+describe('cameraWarning', () => {
+    const stats = (patch: Partial<StreamStatsView>): StreamStatsView => ({
+        stream: 0,
+        recordsPerS: 0,
+        chunksLost: 0,
+        duplicates: 0,
+        stale: 0,
+        framesDecoded: 0,
+        framesDiscarded: 0,
+        windowDecoded: 0,
+        windowDiscarded: 0,
+        decodeFps: 0,
+        framesForwarded: 0,
+        framesSuperseded: 0,
+        excluded: false,
+        excludedReason: null,
+        ...patch
+    })
+
+    const noFrames = stats({ excluded: true, excludedReason: 'noFrames' })
+
+    it('says nothing about a camera in capture', () => {
+        expect(cameraWarning(stats({}), session(running))).toBeNull()
+        expect(cameraWarning(null, session(running))).toBeNull()
+    })
+
+    it('gives the reason of a camera left out', () => {
+        expect(cameraWarning(noFrames, session(running))).toBe('noFrames')
+        expect(cameraWarning(noFrames, session({ kind: 'recovering', reason: 'x' }))).toBe('noFrames')
+    })
+
+    it('falls back to a fault when no reason is known', () => {
+        expect(cameraWarning(stats({ excluded: true }), session(stopped))).toBe('faulted')
+    })
+
+    it('drops the warning once the session lost its device, though the statistics stay', () => {
+        expect(cameraWarning(noFrames, session({ kind: 'offline' }))).toBeNull()
+        expect(cameraWarning(noFrames, null)).toBeNull()
+    })
+})
 
 describe('deviceStatus', () => {
     // Property: the most specific state wins, so a running capture is never shown as plain "connected".

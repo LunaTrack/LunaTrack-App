@@ -32,7 +32,7 @@ The colours are deliberately low in saturation (tuned after the first review), s
 
 - **Gmarket Sans** (`--font-display`): page titles (`--fs-3xl`, Medium 500, tight −0.02em), panel and section headings, and the wordmark (Bold 700, splash only).
 - **Pretendard Variable** (`--font-body`): everything else. Live numbers use the `num` class (tabular figures) so they do not jitter.
-- Monospace (`--font-code`) is used only for raw data, such as the STATUS hex.
+- Monospace (`--font-code`) is used only for raw data.
 - The scale is a 1.25 ratio: `--fs-xs` 0.8, `--fs-sm` 0.9, `--fs-md` 1, `--fs-lg` 1.25, `--fs-xl` 1.5625, `--fs-2xl` 1.953 and `--fs-3xl` 2.441 rem.
 - **Text size setting:** the root is `calc(14px * var(--font-scale))`, so every `rem` follows Settings → Appearance → Text size (85–130 %, in steps of 5). It is a stepper, not a slider: text that resizes under a dragged thumb moves the thumb away from the pointer. The value is stored by the backend in `ui_settings.json`.
 - Copy is in sentence case. There are no all-caps labels and no eyebrow labels above headings.

@@ -1,5 +1,5 @@
 import { m } from '$lib/paraglide/messages'
-import type { DeviceView, SessionView } from '../api/types'
+import type { CameraStatusView, CaptureView, DeviceView, LeftOutReason, SessionView, StreamStatsView } from '../api/types'
 import type { Tone } from '../ui/tone'
 
 /** What a device list row says about a device. */
@@ -123,6 +123,70 @@ export function sessionSummary(
     const tone: Tone = stateKind === 'connected' ? 'info' : TONES[stateKind]
 
     return { tone, name, stateKind, fps: mean === null ? null : Math.round(mean) }
+}
+
+/**
+ * The warning a camera card shows, if any.
+ *
+ * Statistics outlive a connection, so a camera only counts as left out while the session has its device.
+ *
+ * @param stats The camera's statistics.
+ * @param session The session snapshot, if any.
+ * @returns Why the device leaves the camera out of capture, or null.
+ */
+export function cameraWarning(stats: StreamStatsView | null, session: SessionView | null): LeftOutReason | null {
+    const kind = session?.state.kind
+    if (!stats?.excluded || (kind !== 'connected' && kind !== 'recovering')) return null
+
+    return stats.excludedReason ?? 'faulted'
+}
+
+/** Localized text of why a camera is left out. Messages are not reactive, so call this while rendering. */
+export function leftOutLabel(reason: LeftOutReason): string {
+    switch (reason) {
+        case 'absent':
+            return m.camera_out_absent()
+        case 'notSetUp':
+            return m.camera_out_not_set_up()
+        case 'faulted':
+            return m.camera_out_faulted()
+        case 'sccbTimeout':
+            return m.camera_out_sccb_timeout()
+        case 'muxFailed':
+            return m.camera_out_mux_failed()
+        case 'verifyFailed':
+            return m.camera_out_verify_failed()
+        case 'noFrames':
+            return m.camera_out_no_frames()
+    }
+}
+
+/** Localized text of what STATUS says about a camera. Messages are not reactive, so call this while rendering. */
+export function cameraStatusLabel(status: CameraStatusView): string {
+    switch (status) {
+        case 'unknown':
+            return m.status_camera_unknown()
+        case 'working':
+            return m.status_camera_working()
+        default:
+            return leftOutLabel(status)
+    }
+}
+
+/** Localized text of a capture state. Messages are not reactive, so call this while rendering. */
+export function captureLabel(capture: CaptureView): string {
+    switch (capture) {
+        case 'stopped':
+            return m.status_capture_stopped()
+        case 'starting':
+            return m.status_capture_starting()
+        case 'running':
+            return m.status_capture_running()
+        case 'stopping':
+            return m.status_capture_stopping()
+        case 'fault':
+            return m.status_capture_fault()
+    }
 }
 
 /** Localized text of a status kind. Messages are not reactive, so call this while rendering. */
