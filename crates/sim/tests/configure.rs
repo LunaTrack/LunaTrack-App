@@ -4,8 +4,8 @@ mod common;
 
 use common::*;
 use protocol::{
-    CONFIRM_VALUE, ConfigEntry, ConfigOp, ControlType, PARAM_WILDCARD, ReasonCode, RequestKind,
-    S2C, TARGET_GLOBAL, capture_param as cp, device_param as dp,
+    CONFIRM_VALUE, ConfigEntry, ConfigOp, ControlType, DeviceAction, PARAM_WILDCARD, ReasonCode,
+    RequestKind, S2C, TARGET_GLOBAL, capture_param as cp, device_param as dp,
 };
 
 const CAPTURE: ControlType = ControlType::ConfigureCapture;
@@ -294,11 +294,210 @@ fn raw_reg_needs_debug_enable_and_reads_back() {
     );
 }
 
+/// Restarts the device, so only saved values remain, and connects again.
+fn reboot_and_reconnect(rig: &Rig, mut pc: Pc) -> Pc {
+    let reply = pc.call(RequestKind::DeviceAction(DeviceAction::Reboot));
+    ack_result(reply, ControlType::DeviceAction);
+    std::thread::sleep(RESTART_WAIT);
+
+    reconnect(rig)
+}
+
+/// `GET` of one value of the capture domain.
+fn capture_value(pc: &mut Pc, param: u8, target: u8) -> i32 {
+    let result = configure_result(
+        pc.configure_capture(ConfigOp::Get, vec![num(param, target, 0)]),
+        CAPTURE,
+    );
+
+    numeric_values(&result)[0]
+}
+
+#[test]
+fn a_named_save_keeps_every_other_saved_value() {
+    // Property: after a restart a named camera has its new values, while
+    // another camera and an unnamed parameter have what was stored before,
+    // not the factory values or their unsaved changes.
+    let (rig, mut pc) = connected(|_| {});
+
+    configure_result(
+        pc.configure_capture(
+            ConfigOp::Set,
+            vec![num(cp::GAIN, 0, 30), num(cp::GAIN, 2, 31)],
+        ),
+        CAPTURE,
+    );
+    configure_result(pc.configure_capture(ConfigOp::Save, Vec::new()), CAPTURE);
+
+    configure_result(
+        pc.configure_capture(
+            ConfigOp::Set,
+            vec![
+                num(cp::GAIN, 0, 40),
+                num(cp::GAIN, 1, 41),
+                num(cp::GAIN, 2, 42),
+                num(cp::CONTRAST, 2, 150),
+            ],
+        ),
+        CAPTURE,
+    );
+    let save = configure_result(
+        pc.configure_capture(ConfigOp::Save, vec![wildcard(1), num(cp::CONTRAST, 2, 0)]),
+        CAPTURE,
+    );
+    assert_eq!((save.op, save.entries.len()), (ConfigOp::Save, 0));
+
+    let mut pc = reboot_and_reconnect(&rig, pc);
+
+    assert_eq!(capture_value(&mut pc, cp::GAIN, 0), 30);
+    assert_eq!(capture_value(&mut pc, cp::GAIN, 1), 41);
+    assert_eq!(capture_value(&mut pc, cp::CONTRAST, 2), 150);
+    assert_eq!(capture_value(&mut pc, cp::GAIN, 2), 31);
+}
+
+#[test]
+fn saving_part_of_the_window_saves_all_of_it() {
+    // Property: ROI_X alone also persists the scale it is valid under, so the
+    // saved profile never holds a window its saved scale would refuse.
+    let (rig, mut pc) = connected(|_| {});
+
+    configure_result(
+        pc.configure_capture(
+            ConfigOp::Set,
+            vec![
+                num(cp::ROI_SCALE, 1, 1),
+                num(cp::ROI_X, 1, 400),
+                num(cp::ROI_Y, 1, 200),
+            ],
+        ),
+        CAPTURE,
+    );
+    configure_result(
+        pc.configure_capture(ConfigOp::Save, vec![num(cp::ROI_X, 1, 0)]),
+        CAPTURE,
+    );
+
+    let mut pc = reboot_and_reconnect(&rig, pc);
+
+    assert_eq!(capture_value(&mut pc, cp::ROI_SCALE, 1), 1);
+    assert_eq!(capture_value(&mut pc, cp::ROI_X, 1), 400);
+    assert_eq!(capture_value(&mut pc, cp::ROI_Y, 1), 200);
+}
+
+#[test]
+fn a_refused_save_persists_nothing() {
+    // Property: one bad entry keeps the valid ones before it from being saved,
+    // and detail names the bad one; the same holds for the device domain.
+    let (rig, mut pc) = connected(|_| {});
+
+    configure_result(
+        pc.configure_capture(ConfigOp::Set, vec![num(cp::GAIN, 0, 40)]),
+        CAPTURE,
+    );
+    configure_result(
+        pc.configure_device(
+            ConfigOp::Set,
+            vec![num(dp::STATUS_LED_BRIGHTNESS, TARGET_GLOBAL, 99)],
+        ),
+        DEVICE,
+    );
+    let bad = pc.configure_capture(
+        ConfigOp::Save,
+        vec![num(cp::GAIN, 0, 0), num(cp::RAW_REG, 0, 0)],
+    );
+    assert_eq!(nack_of(bad), (ReasonCode::InvalidParam, 1));
+
+    let wrong_target = pc.configure_capture(ConfigOp::Save, vec![num(cp::GAIN, TARGET_GLOBAL, 0)]);
+    assert_eq!(nack_of(wrong_target), (ReasonCode::InvalidParam, 0));
+
+    let wrong_wildcard = pc.configure_capture(ConfigOp::Save, vec![wildcard(3)]);
+    assert_eq!(nack_of(wrong_wildcard), (ReasonCode::InvalidParam, 0));
+
+    let string_entry = pc.configure_capture(
+        ConfigOp::Save,
+        vec![num(cp::GAIN, 0, 0), ConfigEntry::text(cp::GAIN, "")],
+    );
+    assert_eq!(nack_of(string_entry), (ReasonCode::InvalidParam, 1));
+
+    let confirm = pc.configure_device(
+        ConfigOp::Save,
+        vec![
+            num(dp::STATUS_LED_BRIGHTNESS, TARGET_GLOBAL, 0),
+            num(dp::CONFIRM, TARGET_GLOBAL, 0),
+        ],
+    );
+    assert_eq!(nack_of(confirm), (ReasonCode::InvalidParam, 1));
+
+    let mut pc = reboot_and_reconnect(&rig, pc);
+
+    assert_eq!(capture_value(&mut pc, cp::GAIN, 0), 20);
+
+    let device = configure_result(
+        pc.configure_device(
+            ConfigOp::Get,
+            vec![num(dp::STATUS_LED_BRIGHTNESS, TARGET_GLOBAL, 0)],
+        ),
+        DEVICE,
+    );
+    assert_eq!(numeric_values(&device), vec![32]);
+}
+
+#[test]
+fn a_named_device_save_keeps_the_other_settings() {
+    // Property: saving one device setting leaves an unsaved change of another
+    // volatile, and the name is saved through its string entry.
+    let (rig, mut pc) = connected(|_| {});
+
+    configure_result(
+        pc.configure_device(
+            ConfigOp::Set,
+            vec![
+                num(dp::STATUS_LED_BRIGHTNESS, TARGET_GLOBAL, 99),
+                num(dp::LOG_FORWARD, TARGET_GLOBAL, 3),
+                ConfigEntry::text(dp::DEVICE_NAME, "bench"),
+            ],
+        ),
+        DEVICE,
+    );
+    configure_result(
+        pc.configure_device(
+            ConfigOp::Save,
+            vec![
+                num(dp::STATUS_LED_BRIGHTNESS, TARGET_GLOBAL, 0),
+                ConfigEntry::text(dp::DEVICE_NAME, ""),
+            ],
+        ),
+        DEVICE,
+    );
+
+    let mut pc = reboot_and_reconnect(&rig, pc);
+    let values = configure_result(
+        pc.configure_device(
+            ConfigOp::Get,
+            vec![
+                num(dp::STATUS_LED_BRIGHTNESS, TARGET_GLOBAL, 0),
+                num(dp::LOG_FORWARD, TARGET_GLOBAL, 0),
+                ConfigEntry::text(dp::DEVICE_NAME, ""),
+            ],
+        ),
+        DEVICE,
+    );
+
+    assert_eq!(
+        values.entries,
+        [
+            num(dp::STATUS_LED_BRIGHTNESS, TARGET_GLOBAL, 99),
+            num(dp::LOG_FORWARD, TARGET_GLOBAL, 0),
+            ConfigEntry::text(dp::DEVICE_NAME, "bench"),
+        ]
+    );
+}
+
 #[test]
 fn save_and_reset_manage_the_boot_defaults() {
-    // Property: SAVE and RESET without entries answer count 0; SAVE with
-    // entries is malformed; RESET with a camera wildcard restores only that
-    // camera.
+    // Property: SAVE and RESET without entries answer count 0; a SAVE naming
+    // something that is no setting is refused; RESET with a camera wildcard
+    // restores only that camera.
     let (_rig, mut pc) = connected(|_| {});
 
     configure_result(
@@ -311,7 +510,7 @@ fn save_and_reset_manage_the_boot_defaults() {
     let save = configure_result(pc.configure_capture(ConfigOp::Save, Vec::new()), CAPTURE);
     assert_eq!((save.op, save.entries.len()), (ConfigOp::Save, 0));
 
-    let bad = pc.configure_capture(ConfigOp::Save, vec![num(cp::GAIN, 0, 1)]);
+    let bad = pc.configure_capture(ConfigOp::Save, vec![num(cp::ACTUAL_GAIN, 0, 0)]);
     assert_eq!(nack_of(bad), (ReasonCode::InvalidParam, 0));
 
     configure_result(

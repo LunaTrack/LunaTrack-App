@@ -432,6 +432,65 @@ fn describe(def: &ParamDef, target: u8) -> String {
     }
 }
 
+/// Whether a `SAVE` entry names the device name.
+fn names_device_name(domain: Domain, entry: &ConfigEntry) -> bool {
+    matches!(
+        entry,
+        ConfigEntry::Text { param, .. }
+            if domain == Domain::Device && (*param == PARAM_WILDCARD || *param == dp::DEVICE_NAME)
+    )
+}
+
+/// The numeric values a `SAVE` entry names, or the refusal of entry `index`.
+/// The crop window's range depends on the scale, so naming one of its
+/// parameters names all three.
+fn saved_keys(domain: Domain, entry: &ConfigEntry, index: usize) -> Result<Vec<(u8, u8)>, Failure> {
+    const ROI: [u8; 3] = [cp::ROI_SCALE, cp::ROI_X, cp::ROI_Y];
+
+    let refuse = || Failure::at(ReasonCode::InvalidParam, index, "not a saved parameter");
+
+    let (param, target) = match entry {
+        ConfigEntry::Numeric { param, target, .. } => (*param, *target),
+        ConfigEntry::Text { .. } if names_device_name(domain, entry) => return Ok(Vec::new()),
+        ConfigEntry::Text { .. } => return Err(refuse()),
+    };
+
+    // Which parameters of the target are settings: not read-only, not RAW_REG.
+    let saved = |def: &ParamDef| {
+        let right_target = match def.kind {
+            Camera => target < CAMERAS,
+            Global => target == TARGET_GLOBAL,
+            Text => false,
+        };
+
+        right_target && !def.read_only && def.id != cp::RAW_REG
+    };
+
+    if param == PARAM_WILDCARD {
+        if !domain.targets().contains(&target) {
+            return Err(refuse());
+        }
+
+        return Ok(domain
+            .defs()
+            .iter()
+            .filter(|def| saved(def))
+            .map(|def| (def.id, target))
+            .collect());
+    }
+
+    let def = domain
+        .find(param)
+        .filter(|def| saved(def))
+        .ok_or_else(refuse)?;
+
+    if domain == Domain::Capture && ROI.contains(&def.id) {
+        return Ok(ROI.iter().map(|&id| (id, target)).collect());
+    }
+
+    Ok(vec![(def.id, target)])
+}
+
 /// Both domains' current and saved values plus the debug register map.
 pub(crate) struct ParamStore {
     /// Name of a factory-fresh device.
@@ -886,17 +945,33 @@ impl ParamStore {
     // SAVE and RESET
 
     fn save(&mut self, domain: Domain, entries: &[ConfigEntry]) -> Result<Applied, Failure> {
-        if !entries.is_empty() {
-            return Err(Failure::at(
-                ReasonCode::InvalidParam,
-                0,
-                "SAVE takes no entries",
-            ));
-        }
+        let current = self.values(domain).clone();
+
+        // Without entries everything is saved. With entries the named values go
+        // over what is stored, and only once every entry is known to be valid.
+        let saved = if entries.is_empty() {
+            current
+        } else {
+            let mut saved = match domain {
+                Domain::Capture => self.capture_saved.clone(),
+                Domain::Device => self.device_saved.clone(),
+            };
+
+            for (index, entry) in entries.iter().enumerate() {
+                for key in saved_keys(domain, entry, index)? {
+                    saved.numeric.insert(key, current.get(key.0, key.1));
+                }
+                if names_device_name(domain, entry) {
+                    saved.name.clone_from(&current.name);
+                }
+            }
+
+            saved
+        };
 
         match domain {
-            Domain::Capture => self.capture_saved = self.capture.clone(),
-            Domain::Device => self.device_saved = self.device.clone(),
+            Domain::Capture => self.capture_saved = saved,
+            Domain::Device => self.device_saved = saved,
         }
 
         Ok(Applied {
