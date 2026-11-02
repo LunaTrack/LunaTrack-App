@@ -450,7 +450,7 @@ operations of `CONFIGURE_CAPTURE` and `CONFIGURE_DEVICE`:
 - `SET` validates every entry, applies none if one is invalid, and changes the
   values in effect. A change to a *stopped* parameter needs capture `STOPPED`,
   otherwise the reply is `INVALID_STATE`.
-- `SAVE` stores the values of its domain as the boot defaults.
+- `SAVE` stores the values of its domain as the boot defaults. Entries limit it to the named targets and parameters, and the other saved values stay; naming one of `ROI_SCALE`, `ROI_X` and `ROI_Y` names all three.
 - `RESET` restores the factory values, or those of the named targets.
 
 Only a few parameters have an effect on the simulated device:
@@ -681,7 +681,7 @@ doctest. The doctest in `lib.rs` is `no_run`, so it compiles but does not run.
 | [`synth.rs`](../crates/sim/src/synth.rs) (unit) | 1 | Frames are deterministic, differ per stream, and change with the index. |
 | [`update.rs`](../crates/sim/src/update.rs) (unit) | 2 | A self-test confirms the new identity. A restart during the self-test rolls back. |
 | [`tests/control.rs`](../crates/sim/tests/control.rs) | 8 | Discovery nonces, probe answers, rate limit and filter. Key pairing and session resume. Rejection codes and check order. Retransmission gets the cached response. Forged, foreign, wrong-conn and txid-0 packets get no reply; a duplicate gets identical bytes. PING, STATUS (62-byte result), BUSY, cached EPOCH_STARTED. A store in a missing directory still issues a usable nonzero session and counts one write error. |
-| [`tests/configure.rs`](../crates/sim/tests/configure.rs) | 8 | Wildcard GET, rounding on SET, invalid entries apply nothing, stopped parameters, lowering `DATA_ENCRYPTION` needs `CONFIRM`, `RAW_REG` needs `DEBUG_ENABLE`, SAVE and RESET, and the device name in `DISCOVERY`. |
+| [`tests/configure.rs`](../crates/sim/tests/configure.rs) | 12 | Wildcard GET, rounding on SET, invalid entries apply nothing, stopped parameters, lowering `DATA_ENCRYPTION` needs `CONFIRM`, `RAW_REG` needs `DEBUG_ENABLE`, SAVE and RESET, and the device name in `DISCOVERY`. |
 | [`tests/device.rs`](../crates/sim/tests/device.rs) | 8 | `DEVICE_INFO`, list and revoke sessions, `REBOOT_AG32`, `REBOOT`, the setup silence, `FACTORY_RESET` with `CONFIRM`, discovery disabled while `PROBE` still answers, unknown action. |
 | [`tests/encryption.rs`](../crates/sim/tests/encryption.rs) | 4 | `data_flags` per policy and request flag. Encrypted records decrypt and parse. A plaintext connection sends plaintext. A lowered policy needs `CONFIRM` and affects only later connections. |
 | [`tests/data.rs`](../crates/sim/tests/data.rs) | 2 | Exact frames for all three cameras after START. RESTART and START numbering. STOP silences data, and the epoch survives it. |

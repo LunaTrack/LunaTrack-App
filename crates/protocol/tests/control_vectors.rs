@@ -3,12 +3,12 @@ use protocol::{
     Auth, C2S, CaptureState, ConfigEntry, ConfigOp, Configure, ConnKey, ControlError, ControlType,
     DataRecord, DeviceAction, DeviceId, DeviceInfo, EndingReason, Event, HandshakeMode,
     HandshakeRequest, HandshakeResponse, LOG_PART_MORE, LogArea, LogChunk, LogLevel, LogLine,
-    LogRead, LogRecord, LogSource, Nonce, ReasonCode, RequestKind, S2C, SessionEntry, SessionId,
-    SessionKey, SessionList, SessionRequest, StatusResult, TARGET_GLOBAL, UpdateBegin, UpdateError,
-    UpdateState, UpdateStatus, UpdateTicket, capture_param, decode_c2s, decode_s2c, decrypt_record,
-    derive_conn_key, derive_data_key, derive_session_key, device_param, encode_c2s, encode_record,
-    encode_s2c, encrypt_record, parse_records, validate_device_key, verify_handshake,
-    verify_message,
+    LogRead, LogRecord, LogSource, Nonce, PARAM_WILDCARD, ReasonCode, RequestKind, S2C,
+    SessionEntry, SessionId, SessionKey, SessionList, SessionRequest, StatusResult, TARGET_GLOBAL,
+    UpdateBegin, UpdateError, UpdateState, UpdateStatus, UpdateTicket, capture_param, decode_c2s,
+    decode_s2c, decrypt_record, derive_conn_key, derive_data_key, derive_session_key, device_param,
+    encode_c2s, encode_record, encode_s2c, encrypt_record, parse_records, validate_device_key,
+    verify_handshake, verify_message,
 };
 use sha2::{Digest, Sha256};
 
@@ -465,6 +465,33 @@ fn cases() -> Vec<Case> {
             1,
             2,
             session(CONN_ID_2, RequestKind::Ping),
+            Cred::Conn2,
+        ),
+        case(
+            "save_2",
+            1,
+            3,
+            session(
+                CONN_ID_2,
+                RequestKind::ConfigureCapture(Configure {
+                    op: ConfigOp::Save,
+                    entries: vec![
+                        ConfigEntry::numeric(PARAM_WILDCARD, 2, 0),
+                        ConfigEntry::numeric(capture_param::ROI_X, 1, 0),
+                    ],
+                }),
+            ),
+            Cred::Conn2,
+        ),
+        case(
+            "ack_save_2",
+            1,
+            3,
+            Msg::S2c(S2C::Ack {
+                conn_id: CONN_ID_2,
+                request_type: ControlType::ConfigureCapture,
+                result: vec![ConfigOp::Save as u8, 0],
+            }),
             Cred::Conn2,
         ),
         case(
