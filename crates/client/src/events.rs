@@ -28,6 +28,24 @@ pub enum ClientEvent {
 
     /// A log line.
     Log(LogLine),
+
+    /// The device's settings changed without a request of this client.
+    Device(DeviceEvent),
+}
+
+/// A device notice that makes the settings a UI shows stale.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum DeviceEvent {
+    /// Another connection changed a domain: 0 capture, 1 device.
+    ConfigChanged {
+        /// The domain that changed.
+        domain: u8,
+    },
+
+    /// The AG32 restarted and got the saved profile, so unsaved capture values
+    /// are gone.
+    Ag32Rebooted,
 }
 
 /// A device as the UI sees it: discovered, paired or both.

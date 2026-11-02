@@ -25,10 +25,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use protocol::{
-    CONFIRM_VALUE, CaptureState, Configure, ControlError, DeviceAction, DeviceId, DeviceInfo,
-    EndingReason, Event, LogChunk, LogLevel as DeviceLevel, LogRead, MAX_IDENTITY_BYTES,
-    ReasonCode, RequestKind, SessionId, SessionList, StatusResult, UpdateBegin, UpdateStatus,
-    UpdateTicket, validate_device_key,
+    CONFIRM_VALUE, CaptureState, ConfigEntry, ConfigOp, Configure, ControlError, DeviceAction,
+    DeviceId, DeviceInfo, EndingReason, Event, LogChunk, LogLevel as DeviceLevel, LogRead,
+    MAX_IDENTITY_BYTES, ReasonCode, RequestKind, SessionId, SessionList, StatusResult, UpdateBegin,
+    UpdateStatus, UpdateTicket, capture_param, device_param, validate_device_key,
 };
 use sha2::{Digest, Sha256};
 use tokio::sync::{MutexGuard, broadcast};
@@ -36,13 +36,14 @@ use tokio::task::JoinHandle;
 
 use crate::config::ClientConfig;
 use crate::control::{
-    Connection, ControlClient, Credential, Established, HandshakeParams, RequestResult, Unsolicited,
+    Connection, ControlClient, Credential, Established, HandshakeParams, RequestResult, StateGuard,
+    Unsolicited,
 };
 use crate::discovery::{DiscoveredDevice, Discovery};
 use crate::error::ClientError;
 use crate::events::{
-    CaptureView, ClientEvent, DeviceView, FrameUpdate, LeftOutReason, LogLevel, LogLine,
-    SessionState, SessionView, StatsView, StreamStatsView,
+    CaptureView, ClientEvent, DeviceEvent, DeviceView, FrameUpdate, LeftOutReason, LogLevel,
+    LogLine, SessionState, SessionView, StatsView, StreamStatsView,
 };
 use crate::firmware;
 use crate::receiver::{DataReceiver, ReceiverSnapshot};
@@ -68,6 +69,17 @@ const CAMERAS: usize = 3;
 /// Shortens `ms` to a duration.
 fn ms(value: u64) -> Duration {
     Duration::from_millis(value)
+}
+
+/// What [`Client::set_roi_scale`] did once capture was out of the way.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RoiScaleOutcome {
+    /// The values now in effect, or why the device refused them.
+    pub set: Result<Configure, ClientError>,
+
+    /// The new epoch, or why capture did not come back. `None` when capture was
+    /// not running, so nothing had to restart.
+    pub restart: Option<Result<u16, ClientError>>,
 }
 
 /// The device the session is about.
@@ -487,7 +499,36 @@ impl Client {
             .request_ack(RequestKind::ConfigureDevice(request))
             .await?;
 
-        decoded("CONFIGURE_DEVICE", Configure::decode(&acked.bytes))
+        let reply = decoded("CONFIGURE_DEVICE", Configure::decode(&acked.bytes))?;
+        self.inner.adopt_device_name(&reply);
+
+        Ok(reply)
+    }
+
+    /// Changes a camera's crop: `ROI_SCALE`, which needs capture stopped, and the
+    /// window. Moving the window during capture is allowed but corrupts frames
+    /// for a moment, which reads as loss, so a move comes here too. Running
+    /// capture is stopped and started again around the `SET`, even when the
+    /// device refuses it.
+    ///
+    /// The error is the failed `STOP`, in which case nothing else was sent.
+    pub async fn set_roi_scale(
+        &self,
+        camera: u8,
+        scale: i32,
+        x: i32,
+        y: i32,
+    ) -> Result<RoiScaleOutcome, ClientError> {
+        self.inner
+            .set_roi_scale(Configure {
+                op: ConfigOp::Set,
+                entries: vec![
+                    ConfigEntry::numeric(capture_param::ROI_SCALE, camera, scale),
+                    ConfigEntry::numeric(capture_param::ROI_X, camera, x),
+                    ConfigEntry::numeric(capture_param::ROI_Y, camera, y),
+                ],
+            })
+            .await
     }
 
     /// Reads the device identity: firmware versions, uptime, faults and the
@@ -1935,6 +1976,17 @@ impl Inner {
 
                 // Its cameras are brought up again; the next start reads them.
                 self.forget_cameras_out(generation);
+                let _ = self
+                    .events
+                    .send(ClientEvent::Device(DeviceEvent::Ag32Rebooted));
+            }
+
+            Event::ConfigChanged { domain } => {
+                let _ = self
+                    .events
+                    .send(ClientEvent::Device(DeviceEvent::ConfigChanged {
+                        domain: *domain,
+                    }));
             }
 
             // The AG32 leaves a faulted camera out of capture, so its stream
@@ -1973,7 +2025,7 @@ impl Inner {
                 ),
             ),
 
-            // Faults, config changes and unknown events are in the log above.
+            // Faults and unknown events are in the log above.
             _ => {}
         }
     }
@@ -2110,6 +2162,19 @@ impl Inner {
             return Err(ClientError::Disconnected);
         }
 
+        self.change_capture_locked(&guard, &conn, generation, kind)
+            .await
+    }
+
+    /// [`change_capture`](Self::change_capture) for a caller that already holds
+    /// the state lock.
+    async fn change_capture_locked(
+        &self,
+        guard: &StateGuard<'_>,
+        conn: &Arc<Connection>,
+        generation: u64,
+        kind: RequestKind,
+    ) -> Result<u16, ClientError> {
         let name = match kind {
             RequestKind::Start => "START",
             RequestKind::Stop => "STOP",
@@ -2117,10 +2182,7 @@ impl Inner {
         };
         tracing::info!(request = name, generation, "capture change requested");
 
-        let result = self
-            .control
-            .request_locked(&guard, &conn, kind.clone())
-            .await;
+        let result = self.control.request_locked(guard, conn, kind.clone()).await;
 
         // Apply the answer before releasing the lock, so no other capture
         // change can interleave with it.
@@ -2149,6 +2211,107 @@ impl Inner {
 
             (_, other) => Err(request_error(other)),
         }
+    }
+
+    /// Runs a `SET` of `ROI_SCALE` between a `STOP` and a `START`, holding the
+    /// state lock so no other capture change can interleave.
+    async fn set_roi_scale(&self, request: Configure) -> Result<RoiScaleOutcome, ClientError> {
+        let (conn, generation) = self.require_connection(false)?;
+
+        let is_running = || {
+            matches!(
+                lock(&self.session).state,
+                SessionState::Connected {
+                    capture: CaptureView::Running,
+                    ..
+                }
+            )
+        };
+
+        // Asked before the lock, like any start: the device leaves out the
+        // cameras it knows to be unusable.
+        if is_running() {
+            self.refresh_cameras().await;
+        }
+
+        let guard = self.control.lock_state().await;
+        if lock(&self.session).generation != generation {
+            return Err(ClientError::Disconnected);
+        }
+
+        // Read under the lock: capture may have changed while waiting for it.
+        let running = is_running();
+
+        if running {
+            self.change_capture_locked(&guard, &conn, generation, RequestKind::Stop)
+                .await?;
+        }
+
+        let set = match self
+            .control
+            .request_locked(&guard, &conn, RequestKind::ConfigureCapture(request))
+            .await
+        {
+            RequestResult::Ack(bytes) => decoded("CONFIGURE_CAPTURE", Configure::decode(&bytes)),
+            other => Err(request_error(other)),
+        };
+
+        // A refused SET changed nothing, and the user still wants capture.
+        let restart = if running {
+            Some(
+                self.change_capture_locked(&guard, &conn, generation, RequestKind::Start)
+                    .await,
+            )
+        } else {
+            None
+        };
+
+        Ok(RoiScaleOutcome { set, restart })
+    }
+
+    /// Takes the device name from a configure reply, for this run and the
+    /// registry. A connected device announces no new name, and another PC may
+    /// have changed it too.
+    fn adopt_device_name(&self, reply: &Configure) {
+        let Some(name) = reply.entries.iter().find_map(|entry| match entry {
+            ConfigEntry::Text { param, value } if *param == device_param::DEVICE_NAME => {
+                Some(value)
+            }
+            _ => None,
+        }) else {
+            return;
+        };
+
+        let device_id = {
+            let mut session = lock(&self.session);
+            let Some(active) = session.active.as_mut() else {
+                return;
+            };
+
+            if active.name == *name {
+                return;
+            }
+            active.name.clone_from(name);
+
+            active.device_id
+        };
+
+        self.discovery.rename(&device_id, name);
+
+        {
+            let mut registry = lock(&self.registry);
+            let known = registry.get(&device_id).cloned();
+
+            if let Some(mut known) = known {
+                known.name.clone_from(name);
+
+                if let Err(error) = registry.upsert(known) {
+                    tracing::warn!(%error, "cannot save the new device name");
+                }
+            }
+        }
+
+        self.publish_all();
     }
 
     // ----- shutdown ----------------------------------------------------------

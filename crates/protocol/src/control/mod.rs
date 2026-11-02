@@ -6,6 +6,7 @@
 pub mod bodies;
 pub mod codec;
 pub mod keys;
+pub mod params;
 pub mod records;
 pub mod replay;
 mod summary;

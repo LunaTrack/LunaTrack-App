@@ -1,9 +1,14 @@
 <script lang="ts">
+    import Crop from '@lucide/svelte/icons/crop'
+    import Settings from '@lucide/svelte/icons/settings'
     import { m } from '$lib/paraglide/messages'
     import { client } from '$lib/state/client.svelte'
     import { cameraWarning, leftOutLabel } from '$lib/state/status'
-    import { Badge } from '$lib/ui'
+    import { captureOf } from '$lib/state/config'
+    import { Badge, Button } from '$lib/ui'
+    import CameraSettingsPopup from './CameraSettingsPopup.svelte'
     import CameraView from './CameraView.svelte'
+    import RoiPopup from './RoiPopup.svelte'
 
     interface Props {
         /** Camera 0 to 2. */
@@ -15,6 +20,10 @@
 
     const stats = $derived(client.stats?.streams[stream] ?? null)
     const warning = $derived(cameraWarning(stats, client.session))
+    const connected = $derived(captureOf(client.session) !== null)
+
+    let settingsOpen = $state(false)
+    let roiOpen = $state(false)
 </script>
 
 <section class="card">
@@ -27,6 +36,18 @@
     </header>
 
     <CameraView {stream} label={title} />
+
+    <div class="buttons">
+        <Button variant="secondary" disabled={!connected} onclick={() => (settingsOpen = true)}>
+            {#snippet icon()}<Settings size="1em" aria-hidden="true" />{/snippet}
+            {m.config_camera_settings()}
+        </Button>
+
+        <Button variant="secondary" disabled={!connected} onclick={() => (roiOpen = true)}>
+            {#snippet icon()}<Crop size="1em" aria-hidden="true" />{/snippet}
+            {m.config_crop()}
+        </Button>
+    </div>
 
     <dl>
         <dt>{m.tracking_stat_decoded_fps()}</dt>
@@ -42,7 +63,14 @@
         <dd class="num">{stats?.framesDiscarded ?? '-'}</dd>
     </dl>
 
-    <!-- Per-camera settings, such as exposure, will go here once the device supports them -->
+    <!-- Mounted while open: a popup loads its values and starts its timers when it appears -->
+    {#if settingsOpen}
+        <CameraSettingsPopup camera={stream} {title} bind:open={settingsOpen} />
+    {/if}
+
+    {#if roiOpen}
+        <RoiPopup camera={stream} {title} bind:open={roiOpen} />
+    {/if}
 </section>
 
 <style>
@@ -67,6 +95,12 @@
     h2 {
         font-size: var(--fs-xl);
         white-space: nowrap;
+    }
+
+    .buttons {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--s-2);
     }
 
     dl {

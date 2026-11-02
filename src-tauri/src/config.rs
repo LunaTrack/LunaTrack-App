@@ -1,0 +1,233 @@
+//! The configure requests as the frontend sees them: parameter descriptions,
+//! values and a typed refusal.
+
+use client::{ClientError, NO_DETAIL, RoiScaleOutcome};
+use protocol::{CAPTURE_PARAMS, ConfigEntry, DEVICE_PARAMS, ParamDef, ParamKind, TARGET_STRING};
+use serde::{Deserialize, Serialize};
+
+/// The two configure commands of the protocol.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ConfigDomain {
+    /// `CONFIGURE_CAPTURE`: cameras and LEDs.
+    Capture,
+
+    /// `CONFIGURE_DEVICE`: Wi-Fi, name, logging and the like.
+    Device,
+}
+
+/// A number, or a string for the one text parameter.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(untagged)]
+pub enum ConfigValue {
+    /// A numeric parameter.
+    Number(i32),
+
+    /// A string parameter.
+    Text(String),
+}
+
+/// One parameter value of one target. String entries have target `0xFE`.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct ConfigItem {
+    /// Parameter number.
+    pub param: u8,
+
+    /// Camera index, `0xFF` for global or `0xFE` for a string.
+    pub target: u8,
+
+    /// The value.
+    pub value: ConfigValue,
+}
+
+impl From<&ConfigEntry> for ConfigItem {
+    fn from(entry: &ConfigEntry) -> Self {
+        match entry {
+            ConfigEntry::Numeric {
+                param,
+                target,
+                value,
+            } => Self {
+                param: *param,
+                target: *target,
+                value: ConfigValue::Number(*value),
+            },
+            ConfigEntry::Text { param, value } => Self {
+                param: *param,
+                target: TARGET_STRING,
+                value: ConfigValue::Text(value.clone()),
+            },
+        }
+    }
+}
+
+impl From<ConfigItem> for ConfigEntry {
+    fn from(item: ConfigItem) -> Self {
+        match item.value {
+            ConfigValue::Number(value) => Self::numeric(item.param, item.target, value),
+            ConfigValue::Text(value) => Self::text(item.param, value),
+        }
+    }
+}
+
+/// A parameter and target to save, with no value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+pub struct ConfigKey {
+    /// Parameter number, `0xFF` for every saved parameter of the target.
+    pub param: u8,
+
+    /// Camera index or `0xFF` for global.
+    pub target: u8,
+}
+
+/// Which targets a parameter exists on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ConfigParamKind {
+    /// One value, target `0xFF`.
+    Global,
+
+    /// One value per camera.
+    Camera,
+
+    /// A string.
+    Text,
+}
+
+/// One row of the parameter table.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConfigParamSpec {
+    /// Parameter number.
+    pub id: u8,
+
+    /// Name as the spec writes it.
+    pub name: &'static str,
+
+    /// Which targets it exists on.
+    pub kind: ConfigParamKind,
+
+    /// Smallest valid value; the length limit's start for a string.
+    pub min: i32,
+
+    /// Largest valid value; the length limit for a string.
+    pub max: i32,
+
+    /// Factory default.
+    pub default: i32,
+
+    /// A change needs capture stopped.
+    pub stopped: bool,
+
+    /// Answers `GET` only.
+    pub read_only: bool,
+}
+
+impl From<&ParamDef> for ConfigParamSpec {
+    fn from(def: &ParamDef) -> Self {
+        Self {
+            id: def.id,
+            name: def.name,
+            kind: match def.kind {
+                ParamKind::Global => ConfigParamKind::Global,
+                ParamKind::Camera => ConfigParamKind::Camera,
+                ParamKind::Text => ConfigParamKind::Text,
+            },
+            min: def.min,
+            max: def.max,
+            default: def.default,
+            stopped: def.stopped,
+            read_only: def.read_only,
+        }
+    }
+}
+
+/// The parameter table of both domains.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ConfigParamSpecs {
+    /// `CONFIGURE_CAPTURE` parameters.
+    pub capture: Vec<ConfigParamSpec>,
+
+    /// `CONFIGURE_DEVICE` parameters.
+    pub device: Vec<ConfigParamSpec>,
+}
+
+/// The table the protocol crate holds, for the frontend.
+pub fn param_specs() -> ConfigParamSpecs {
+    ConfigParamSpecs {
+        capture: CAPTURE_PARAMS.iter().map(ConfigParamSpec::from).collect(),
+        device: DEVICE_PARAMS.iter().map(ConfigParamSpec::from).collect(),
+    }
+}
+
+/// A failed configure request. Forms need the reason to decide between keeping
+/// the last confirmed values and reading them again, and `detail` to mark the
+/// offending field.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ConfigError {
+    /// The spec's reason name; `TIMEOUT` when the device did not answer, and
+    /// `LOCAL` for a failure that never reached it.
+    pub reason: String,
+
+    /// Index of the offending entry, when the device named one.
+    pub detail: Option<u8>,
+
+    /// Text for people.
+    pub text: String,
+}
+
+impl From<ClientError> for ConfigError {
+    fn from(error: ClientError) -> Self {
+        let text = error.to_string();
+
+        match error {
+            ClientError::Nack { reason, detail, .. } => Self {
+                reason: reason.name().to_owned(),
+                detail: (detail != NO_DETAIL).then_some(detail),
+                text,
+            },
+            ClientError::Timeout => Self {
+                reason: "TIMEOUT".to_owned(),
+                detail: None,
+                text,
+            },
+            _ => Self {
+                reason: "LOCAL".to_owned(),
+                detail: None,
+                text,
+            },
+        }
+    }
+}
+
+/// The result of `set_roi_scale`: both parts can fail separately.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoiScaleResult {
+    /// The values now in effect, when the device took them.
+    pub values: Option<Vec<ConfigItem>>,
+
+    /// Why the device did not take them.
+    pub set_error: Option<ConfigError>,
+
+    /// Why capture did not come back, if it had to restart.
+    pub restart_error: Option<ConfigError>,
+}
+
+impl From<RoiScaleOutcome> for RoiScaleResult {
+    fn from(outcome: RoiScaleOutcome) -> Self {
+        let (values, set_error) = match outcome.set {
+            Ok(reply) => (
+                Some(reply.entries.iter().map(ConfigItem::from).collect()),
+                None,
+            ),
+            Err(error) => (None, Some(error.into())),
+        };
+
+        Self {
+            values,
+            set_error,
+            restart_error: outcome.restart.and_then(Result::err).map(ConfigError::from),
+        }
+    }
+}

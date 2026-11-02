@@ -3,6 +3,7 @@
     import CalibrationSection from '$lib/components/settings/CalibrationSection.svelte'
     import ConnectionSection from '$lib/components/settings/ConnectionSection.svelte'
     import DeveloperSection from '$lib/components/settings/DeveloperSection.svelte'
+    import DeviceSection from '$lib/components/settings/DeviceSection.svelte'
     import SettingsNav from '$lib/components/settings/SettingsNav.svelte'
     import Page from '$lib/components/shell/Page.svelte'
     import { Panel } from '$lib/ui'
@@ -21,6 +22,8 @@
                     <AppearanceSection />
                 {:else if data.section === 'connection'}
                     <ConnectionSection />
+                {:else if data.section === 'device'}
+                    <DeviceSection />
                 {:else if data.section === 'calibration'}
                     <CalibrationSection />
                 {:else}

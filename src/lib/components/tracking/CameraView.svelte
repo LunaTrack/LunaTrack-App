@@ -1,11 +1,20 @@
 <script lang="ts">
     import CameraOff from '@lucide/svelte/icons/camera-off'
+    import { untrack } from 'svelte'
     import { FRAME_SIDE } from '$lib/api/frames'
     import { m } from '$lib/paraglide/messages'
-    import { grayToRgba } from '$lib/render'
-    import { frameRates, takeFrame } from '$lib/state/frames.svelte'
+    import { FramePainter } from '$lib/render'
+    import { FrameReader, frameRates, viewHold } from '$lib/state/frames.svelte'
+    import { settings } from '$lib/state/settings.svelte'
 
-    let { stream, label }: { stream: number; label: string } = $props()
+    interface Props {
+        stream: number
+        label: string
+        /** Keeps drawing while a popup holds the views: this is the popup's own view. */
+        solo?: boolean
+    }
+
+    let { stream, label, solo = false }: Props = $props()
 
     /** Without a new frame for this long the picture counts as gone, so a stopped capture shows the placeholder. */
     const STALE_MS = 1000
@@ -15,31 +24,53 @@
     // Updated only when it changes, never per frame.
     let live = $state(false)
 
+    const paused = $derived(!solo && viewHold.held)
     const fps = $derived(Math.round(frameRates.fps[stream] ?? 0))
 
     $effect(() => {
         const ctx = canvas?.getContext('2d')
         if (!ctx) return
 
-        // One ImageData reused for every frame.
-        const image = ctx.createImageData(FRAME_SIDE, FRAME_SIDE)
+        // One painter reused for every frame.
+        const painter = new FramePainter(ctx, FRAME_SIDE)
+        const reader = new FrameReader(stream)
         let handle = 0
         let lastDraw = 0
+        let lastPixels: Uint8Array | null = null
+
+        // Untracked: a changed view is the draw loop's business, and rerunning this effect would lose the picture.
+        let lastView = untrack(() => settings.value.cameraViews[stream])
 
         const draw = () => {
             handle = requestAnimationFrame(draw)
 
             // Skip the work unless a new frame arrived since the last tick.
-            const frame = takeFrame(stream)
+            const frame = reader.next()
+            const view = settings.value.cameraViews[stream]
+
             if (frame === null) {
-                if (live && performance.now() - lastDraw > STALE_MS) live = false
+                if (live && performance.now() - lastDraw > STALE_MS) {
+                    live = false
+                } else if (live && lastPixels !== null && view !== lastView) {
+                    // A changed rotation shows at once, also at a low frame rate.
+                    painter.paint(lastPixels, view)
+                    lastView = view
+                }
 
                 return
             }
 
-            grayToRgba(frame.pixels, image.data)
-            ctx.putImageData(image, 0, 0)
+            // Held: the popup above is what is being watched.
+            if (!solo && viewHold.held) {
+                if (live) live = false
 
+                return
+            }
+
+            painter.paint(frame.pixels, view)
+
+            lastPixels = frame.pixels
+            lastView = view
             lastDraw = performance.now()
             live = true
         }
@@ -57,7 +88,7 @@
     {:else}
         <div class="none">
             <CameraOff size="2rem" aria-hidden="true" />
-            {m.tracking_no_picture()}
+            {paused ? m.tracking_view_paused() : m.tracking_no_picture()}
         </div>
     {/if}
 </div>

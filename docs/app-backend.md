@@ -41,7 +41,7 @@ The Svelte frontend (M6) uses these commands, and M7 drove them end to end; see 
 | [`config.rs`](../crates/client/src/config.rs) | `ClientConfig`, `Timing`, `DEFAULT_DISCOVERY_PORT`, `DEFAULT_CONTROL_PORT`. |
 | [`error.rs`](../crates/client/src/error.rs) | `ClientError`. It serializes to its `Display` text. `reason_name` maps a reason code to its spec name. |
 | [`packets.rs`](../crates/client/src/packets.rs) | DEBUG lines for control packets and drops (section 11.6). Private. |
-| [`events.rs`](../crates/client/src/events.rs) | UI-facing types: `ClientEvent`, `DeviceView`, `SessionState`, `SessionView`, `StatsView`, `StreamStatsView`, `ControlStatsView`, `LeftOutReason`, `StatusView`, `CameraStatusView`, `StatusCountersView`, `LogLine`, `LogLevel`, `CaptureView`, `FrameUpdate`. |
+| [`events.rs`](../crates/client/src/events.rs) | UI-facing types: `ClientEvent`, `DeviceView`, `SessionState`, `SessionView`, `StatsView`, `StreamStatsView`, `ControlStatsView`, `LeftOutReason`, `StatusView`, `CameraStatusView`, `StatusCountersView`, `DeviceEvent`, `LogLine`, `LogLevel`, `CaptureView`, `FrameUpdate`. |
 | [`registry.rs`](../crates/client/src/registry.rs) | `Registry` (the `devices.json` file), `KnownDevice`, `format_device_id`, `parse_device_id`. |
 | [`discovery.rs`](../crates/client/src/discovery.rs) | `Discovery`: the discovery and probe sockets, the table of heard devices, probes and fresh nonces. |
 | [`control.rs`](../crates/client/src/control.rs) | `ControlClient`: the control socket, handshakes, session requests, pending-txid routing. `Connection`, `Credential`, `HandshakeParams`, `Established`, `RequestResult`. |
@@ -566,6 +566,10 @@ The serializable types in `events.rs` use camelCase field names. `FrameUpdate` i
 
 `ClientError` serializes to its `Display` string, not to an object.
 
+The configure commands (`get_config`, `read_config`, `set_config`, `save_config`, `set_roi_scale`) are the exception: they reject with `ConfigError { reason, detail, text }`, so a form can tell a refusal from a failure and mark the entry `detail` names. `reason` is the spec's name, `TIMEOUT` without an answer, or `LOCAL` for a failure that never reached the device.
+
+`DeviceEvent` is `{ kind: "configChanged", domain }` for a change from another connection, or `{ kind: "ag32Rebooted" }`. A device name in a configure reply updates the session, the discovery table and the registry, since a connected C5 does not broadcast.
+
 ### 9.2 TypeScript sketch
 
 ```ts
@@ -574,6 +578,7 @@ type ClientEvent =
   | { type: "devices"; data: DeviceView[] }
   | { type: "session"; data: SessionView }
   | { type: "stats"; data: StatsView }
+  | { type: "device"; data: DeviceEvent }
   | { type: "log"; data: LogLine };
 
 interface DeviceView {
@@ -677,6 +682,13 @@ Every command is registered in `lib.rs` through `tauri::generate_handler!`. The 
 | `stop_capture` | none | `void` | As above. |
 | `restart_capture` | none | `number` (epoch) | As above. |
 | `get_status` | none | `StatusView` (`crates/client/src/events.rs`; mirrored in `src/lib/api/types.ts`) | The decoded `STATUS` result: capture state, epoch, encryption, per-camera state, Wi-Fi figures, lowest free heap and the counters. A camera is `unknown` while the C5 has no AG32 status yet. |
+| `config_param_specs` | none | `{ capture: ConfigParamSpec[]; device: ConfigParamSpec[] }` | The parameter table of `crates/protocol/src/control/params.rs`, which a test holds against `CONFIG_PARAMS.md`. |
+| `get_config` | `domain: "capture" \| "device"` | `ConfigItem[]` | Every value of the domain. Capture takes one request per target, since all of them exceed one reply. |
+| `read_config` | `domain`, `items: ConfigItem[]` | `ConfigItem[]` | `GET` of the named entries. `RAW_REG` reads the register its value names. |
+| `set_config` | `domain`, `items: ConfigItem[]` | `ConfigItem[]` | `SET`: all or none, except `FAILED`. Returns the values in effect. |
+| `save_config` | `domain`, `keys: { param, target }[]` | `void` | `SAVE` of the named values, or the whole domain when empty. |
+| `set_roi_scale` | `camera`, `scale`, `x`, `y` | `{ values: ConfigItem[] \| null; setError: ConfigError \| null; restartError: ConfigError \| null }` | Sets the crop scale and window, also for a move at the same scale, under the state lock, stopping and restarting running capture even when the `SET` fails. Rejects if the `STOP` fails, and then nothing else was sent. |
+| `enter_setup` | none | `void` | Restarts the device into setup mode, which ends the connection. |
 | `get_network_info` | none | `{ discoveryAddr: string; controlAddr: string; dataPort: number }` | Addresses as bound, for example `0.0.0.0:47530`. |
 | `subscribe_frames` | `channel: Channel<ArrayBuffer>` | `void` | Replaces the earlier subscriber. Frame layout in 10.4. |
 | `unsubscribe_frames` | none | `void` | Drops the current channel; frames are discarded until the next `subscribe_frames`. Succeeds when nobody is subscribed. |
@@ -871,6 +883,8 @@ Counted from the sources (`#[test]` and `#[tokio::test]`).
 | File | Tests | What it covers |
 | --- | --- | --- |
 | `crates/client/src/events.rs` (unit) | 8 | Serde shape of `ClientEvent` and `SessionState` (adjacent and internal tags, camelCase). `ClientError` serializes to its text. `StatusView` follows the spec layout from hand-built bytes and names each camera's state. Camera fault codes map to reasons; a `STATUS` keeps a precise reason and replaces the rest. |
+| `crates/client/tests/config.rs` | 7 | The crop scale restarts running capture, also after a refused `SET`, and leaves stopped capture stopped. A plain `SET` of it during capture is refused. A new name reaches the device list. Device notices become events. Forms' `GET` requests read every target. |
+| `crates/protocol/tests/config_params.rs` | 3 | The parameter table matches `CONFIG_PARAMS.md`: names, numbers, targets, when, ranges and defaults. |
 | `crates/client/src/util.rs` (unit) | 1 | The log throttle lets one line per interval and kind through and counts the rest. |
 | `crates/client/src/registry.rs` (unit) | 4 | Save and load round trip, no temp file left, damaged file untouched, forget persists, device id hex. |
 | `crates/client/src/control.rs` (unit) | 2 | Unsolicited `LOG`/`EVENT` txids must grow; a datagram from a foreign endpoint, another `conn_id` or with a bad trailer is dropped without advancing the counter. |
@@ -912,7 +926,7 @@ Each item is checked against the source. Items marked **(spec)** come from the p
 3. **The device key crosses IPC as a string and is not wiped.** `pair` takes the key as a `String`. The client keeps it in a `Credential::Key` while handshakes retry, and then drops it. Nothing zeroes it.
 4. **The holder's name is unverified (spec).** An `IN_USE` refusal is unauthenticated, so `inUseBy` and the error text may be forged; the UI says so. A `TAKEN_OVER` name is authenticated as coming from the C5, but it is still only what the other PC called itself.
 5. **A camera's precise fault can be missed (spec).** `STATUS` carries only the present, configured and fault bits; the fault code comes with `EVENT` `CAMERA_FAULT`, which is best effort and not repeated on a new connection. A client that missed it shows a generic `excludedReason`: `absent` for a camera without the present bit, whatever stopped its probe (also a mux failure or an SCCB timeout), otherwise `faulted` or `notSetUp`.
-6. **Typed requests not exposed.** The `Client` has methods for the configure requests, the device actions, the firmware update and the `LOG` and `EVENT` handling (sections 6.6 to 6.8). No command or screen uses them yet, so a user cannot change a setting, reboot the C5 or update its firmware from the application.
+6. **Some typed requests not exposed.** The configure requests have commands and forms. The `Client` also has methods for the device actions, the firmware update and the `LOG` handling (sections 6.6 to 6.8), which no command or screen uses yet, so a user cannot reboot the C5 or update its firmware from the application.
 7. **`BUSY` for recovering is never reported.** `require_connection(true)` is used by every public capture call and by `status`. So the `Busy("capture is restarting")` error is unreachable from the UI. A user's start, stop or restart during recovery waits for the state lock and succeeds. That success ends the recovery, which may be the intended behaviour, but it is not documented.
 8. **Restart reasons are `Debug` text.** `recovering.reason` and `lastRestartReason` carry the `Debug` form of `RestartReason`. It is not a stable format.
 9. **Port-in-use startup failure on Windows is unverified.** `lib.rs` documents "the discovery port is taken by another instance" as a startup failure. The discovery socket sets `SO_REUSEADDR`. On Windows that option can let a second socket bind the same UDP port, so a second instance might start instead of failing. This was not tested.

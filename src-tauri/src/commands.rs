@@ -9,13 +9,19 @@ use calib::{
     Calibration, Domain, FilterMode, FilterTuning, JobKind, MonotoneCubic, ParamSpec, Point,
     Preset, normalize_points, param_specs, presets, resolve_params,
 };
-use client::{DeviceView, SessionView, StatsView, StatusView, parse_device_id};
+use client::{
+    Client, ClientError, DeviceView, SessionView, StatsView, StatusView, parse_device_id,
+};
+use protocol::{ConfigEntry, ConfigOp, Configure, PARAM_WILDCARD, TARGET_GLOBAL, device_param};
 use serde::Serialize;
 use std::collections::BTreeMap;
 use tauri::State;
 use tauri::ipc::{Channel, InvokeResponseBody};
 
 use crate::calibration::{CalibrationEdit, CalibrationStats, LayoutInfo, LiveSnapshot};
+use crate::config::{
+    ConfigDomain, ConfigError, ConfigItem, ConfigKey, ConfigParamSpecs, RoiScaleResult,
+};
 use crate::settings::UiSettings;
 use crate::state::AppState;
 
@@ -212,6 +218,134 @@ pub async fn get_status(state: State<'_, AppState>) -> CommandResult<StatusView>
     let status = state.client()?.status().await?;
 
     Ok(StatusView::from(&status))
+}
+
+/// Sends one configure request to the command of `domain`.
+async fn configure(
+    client: &Client,
+    domain: ConfigDomain,
+    op: ConfigOp,
+    entries: Vec<ConfigEntry>,
+) -> Result<Vec<ConfigItem>, ClientError> {
+    let request = Configure { op, entries };
+
+    let reply = match domain {
+        ConfigDomain::Capture => client.configure_capture(request).await?,
+        ConfigDomain::Device => client.configure_device(request).await?,
+    };
+
+    Ok(reply.entries.iter().map(ConfigItem::from).collect())
+}
+
+/// The client, or the failure as a configure error.
+fn config_client(state: &AppState) -> Result<std::sync::Arc<Client>, ConfigError> {
+    state.client().map_err(|error| ConfigError {
+        reason: "LOCAL".to_owned(),
+        detail: None,
+        text: error,
+    })
+}
+
+/// The parameter table, so the UI builds its forms from one source.
+#[tauri::command]
+pub async fn config_param_specs() -> CommandResult<ConfigParamSpecs> {
+    Ok(crate::config::param_specs())
+}
+
+/// Every current value of a domain.
+#[tauri::command]
+pub async fn get_config(
+    state: State<'_, AppState>,
+    domain: ConfigDomain,
+) -> Result<Vec<ConfigItem>, ConfigError> {
+    let client = config_client(&state)?;
+
+    if domain == ConfigDomain::Device {
+        let entries = vec![
+            ConfigEntry::numeric(PARAM_WILDCARD, TARGET_GLOBAL, 0),
+            ConfigEntry::text(device_param::DEVICE_NAME, ""),
+        ];
+
+        return Ok(configure(&client, domain, ConfigOp::Get, entries).await?);
+    }
+
+    // One target per request: the values of all of them exceed one reply.
+    let mut items = Vec::new();
+    for target in [TARGET_GLOBAL, 0, 1, 2] {
+        let entries = vec![ConfigEntry::numeric(PARAM_WILDCARD, target, 0)];
+
+        items.extend(configure(&client, domain, ConfigOp::Get, entries).await?);
+    }
+
+    Ok(items)
+}
+
+/// The current values of the named entries. `RAW_REG` reads the register its
+/// value names.
+#[tauri::command]
+pub async fn read_config(
+    state: State<'_, AppState>,
+    domain: ConfigDomain,
+    items: Vec<ConfigItem>,
+) -> Result<Vec<ConfigItem>, ConfigError> {
+    let client = config_client(&state)?;
+    let entries = items.into_iter().map(ConfigEntry::from).collect();
+
+    Ok(configure(&client, domain, ConfigOp::Get, entries).await?)
+}
+
+/// Applies values, all or none, and returns those now in effect.
+#[tauri::command]
+pub async fn set_config(
+    state: State<'_, AppState>,
+    domain: ConfigDomain,
+    items: Vec<ConfigItem>,
+) -> Result<Vec<ConfigItem>, ConfigError> {
+    let client = config_client(&state)?;
+    let entries = items.into_iter().map(ConfigEntry::from).collect();
+
+    Ok(configure(&client, domain, ConfigOp::Set, entries).await?)
+}
+
+/// Persists the named values as boot defaults, or the whole domain when `keys`
+/// is empty.
+#[tauri::command]
+pub async fn save_config(
+    state: State<'_, AppState>,
+    domain: ConfigDomain,
+    keys: Vec<ConfigKey>,
+) -> Result<(), ConfigError> {
+    let client = config_client(&state)?;
+    let entries = keys
+        .into_iter()
+        .map(|key| ConfigEntry::numeric(key.param, key.target, 0))
+        .collect();
+
+    configure(&client, domain, ConfigOp::Save, entries).await?;
+
+    Ok(())
+}
+
+/// Changes a camera's crop scale and window, restarting capture if it runs.
+#[tauri::command]
+pub async fn set_roi_scale(
+    state: State<'_, AppState>,
+    camera: u8,
+    scale: i32,
+    x: i32,
+    y: i32,
+) -> Result<RoiScaleResult, ConfigError> {
+    let client = config_client(&state)?;
+    let outcome = client.set_roi_scale(camera, scale, x, y).await?;
+
+    Ok(outcome.into())
+}
+
+/// Restarts the device into setup mode, where its own page takes the Wi-Fi
+/// credentials. They are never sent over the unencrypted control connection.
+#[tauri::command]
+pub async fn enter_setup(state: State<'_, AppState>) -> CommandResult<()> {
+    Ok(state.client()?.enter_setup().await?)
 }
 
 /// Where the app listens, for display and troubleshooting.

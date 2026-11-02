@@ -1,18 +1,23 @@
 <script lang="ts">
+    import Settings from '@lucide/svelte/icons/settings'
     import { goto } from '$app/navigation'
     import { restartCapture, startCapture, stopCapture } from '$lib/api/commands'
     import { m } from '$lib/paraglide/messages'
+    import { captureOf } from '$lib/state/config'
     import { Action } from '$lib/state/action.svelte'
     import { client } from '$lib/state/client.svelte'
     import { frameRates } from '$lib/state/frames.svelte'
     import { captureAvailability } from '$lib/state/reducer'
     import { sessionSummary, statusLabel } from '$lib/state/status'
     import { Badge, Button, Panel, Segmented, Switch } from '$lib/ui'
+    import CaptureSettingsPopup from './CaptureSettingsPopup.svelte'
 
     const action = new Action()
 
-    const state = $derived(client.session?.state ?? null)
-    const available = $derived(captureAvailability(state))
+    let settingsOpen = $state(false)
+
+    const session = $derived(client.session?.state ?? null)
+    const available = $derived(captureAvailability(session))
     const summary = $derived(
         sessionSummary(
             client.session,
@@ -23,8 +28,8 @@
     )
 
     // A recovering session still has its device, so the controls stay and the status says what is going on.
-    const hasDevice = $derived(state?.kind === 'connected' || state?.kind === 'recovering')
-    const epoch = $derived(state?.kind === 'connected' ? state.epoch : null)
+    const hasDevice = $derived(session?.kind === 'connected' || session?.kind === 'recovering')
+    const epoch = $derived(session?.kind === 'connected' ? session.epoch : null)
 </script>
 
 <Panel>
@@ -51,6 +56,17 @@
                 {m.tracking_restart()}
             </Button>
         </div>
+
+        <div class="settings">
+            <Button variant="secondary" disabled={captureOf(client.session) === null} onclick={() => (settingsOpen = true)}>
+                {#snippet icon()}<Settings size="1em" aria-hidden="true" />{/snippet}
+                {m.config_capture_settings()}
+            </Button>
+        </div>
+
+        {#if settingsOpen}
+            <CaptureSettingsPopup bind:open={settingsOpen} />
+        {/if}
     {:else}
         <div class="none">
             <p>{m.tracking_not_connected()}</p>
@@ -101,6 +117,11 @@
         display: flex;
         flex-wrap: wrap;
         gap: var(--s-2);
+    }
+
+    /* Apart from the capture buttons: it changes settings, not what capture is doing */
+    .settings {
+        padding-top: var(--s-2);
     }
 
     .none {

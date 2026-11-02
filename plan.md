@@ -265,6 +265,7 @@ Status: done and merged to main. These have no milestone number of their own in 
 - **`nu3357` quantizer (2026-10-31):** the `codec` crate follows the new quantizer with Rice K=0. Banding was accepted on the bench.
 - **Connection lifecycle (hdl M8):** `DISCONNECT`, `IN_USE`, the `TAKEOVER` flag and `EVENT` `CONNECTION_ENDING` in the protocol crate, client, simulator and UI (take-over confirmation, "taken over by" notice).
 - **Named `SAVE` (hdl M9):** `SAVE` entries name a target or single parameters, and the other saved values stay. The protocol crate's vectors and the simulator follow it; the UI uses it from U2. `Client::configure_capture` and `configure_device` already carry the entries.
+- **Device configuration (U2):** every parameter of `CONFIG_PARAMS.md` except `DATA_ENCRYPTION` has a control: per-camera settings and framing popups, a global capture popup and Settings > Device, with a developer mode that hides the low-level parts. The parameter table moved to the protocol crate, and a test holds it against the spec.
 
 ## Verification commands
 

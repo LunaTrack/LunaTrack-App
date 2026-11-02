@@ -4,6 +4,11 @@ import type {
     Calibration,
     CalibrationEdit,
     CalibrationStats,
+    ConfigDomain,
+    ConfigError,
+    ConfigItem,
+    ConfigKey,
+    ConfigParamSpecs,
     DeviceView,
     Domain,
     FilterMode,
@@ -15,6 +20,7 @@ import type {
     NetworkInfo,
     Point,
     Preset,
+    RoiScaleResult,
     SessionView,
     SimFaults,
     SimStarted,
@@ -102,6 +108,46 @@ export const restartCapture = () => call<number>('restart_capture')
 
 /** The device's decoded status. */
 export const getStatus = () => call<StatusView>('get_status')
+
+/**
+ * A configure command's rejection as its typed error. Other failures, such as a command that does not exist, become a
+ * local error.
+ *
+ * @param reason The rejection value.
+ */
+export function toConfigError(reason: unknown): ConfigError {
+    if (typeof reason === 'object' && reason !== null && 'reason' in reason && 'text' in reason) {
+        return reason as ConfigError
+    }
+
+    return { reason: 'LOCAL', detail: null, text: toError(reason).message }
+}
+
+/** `invoke` that keeps a configure command's typed error, which `call` would flatten. */
+const configCall = <T>(command: string, args?: Record<string, unknown>) => invoke<T>(command, args)
+
+/** The parameter table of both domains. */
+export const configParamSpecs = () => call<ConfigParamSpecs>('config_param_specs')
+
+/** Every current value of a domain. Rejects with a {@link ConfigError}. */
+export const getConfig = (domain: ConfigDomain) => configCall<ConfigItem[]>('get_config', { domain })
+
+/** The current values of the named entries. Rejects with a {@link ConfigError}. */
+export const readConfig = (domain: ConfigDomain, items: ConfigItem[]) =>
+    configCall<ConfigItem[]>('read_config', { domain, items })
+
+/** Applies values, all or none, and returns those now in effect. Rejects with a {@link ConfigError}. */
+export const setConfig = (domain: ConfigDomain, items: ConfigItem[]) => configCall<ConfigItem[]>('set_config', { domain, items })
+
+/** Persists the named values, or the whole domain when `keys` is empty. Rejects with a {@link ConfigError}. */
+export const saveConfig = (domain: ConfigDomain, keys: ConfigKey[]) => configCall<void>('save_config', { domain, keys })
+
+/** Changes a camera's crop scale and window, restarting capture if it runs. Rejects with a {@link ConfigError}. */
+export const setRoiScale = (camera: number, scale: number, x: number, y: number) =>
+    configCall<RoiScaleResult>('set_roi_scale', { camera, scale, x, y })
+
+/** Restarts the device into setup mode, which ends the connection. */
+export const enterSetup = () => call<void>('enter_setup')
 
 /** Bound discovery and control addresses plus the data port. */
 export const getNetworkInfo = () => call<NetworkInfo>('get_network_info')

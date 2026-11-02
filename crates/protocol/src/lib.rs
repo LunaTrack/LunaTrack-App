@@ -37,6 +37,7 @@ pub use control::keys::{
     ConnKey, DEVICE_KEY_LEN, DataKey, KeyError, SessionKey, derive_conn_key, derive_data_key,
     derive_session_key, validate_device_key,
 };
+pub use control::params::{CAPTURE_PARAMS, DEVICE_PARAMS, Kind as ParamKind, ParamDef};
 pub use control::records::{LogRecord, RECORD_HEADER_BYTES, parse_records};
 pub use control::replay::{ReplayVerdict, ReplayWindow};
 pub use control::types::*;

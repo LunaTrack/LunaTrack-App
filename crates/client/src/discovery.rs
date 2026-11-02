@@ -168,6 +168,21 @@ impl Discovery {
         }
     }
 
+    /// Takes a name learned over the connection: a connected C5 does not
+    /// broadcast, so the table would keep showing the old one.
+    pub fn rename(&self, id: &DeviceId, name: &str) {
+        let mut table = lock(&self.table);
+        let Some(device) = table.devices.get_mut(id) else {
+            return;
+        };
+
+        if device.name != name {
+            name.clone_into(&mut device.name);
+            drop(table);
+            self.changes.send_modify(|n| *n += 1);
+        }
+    }
+
     /// Drops the entry of `id`, so only a new `DISCOVERY` brings it back.
     ///
     /// Used when a connection is lost: the old `active` flag says nothing

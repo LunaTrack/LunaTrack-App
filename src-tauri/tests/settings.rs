@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use facial_v2_pc_lib::settings::UiSettings;
+use facial_v2_pc_lib::settings::{CameraView, UiSettings};
 
 /// Removes the temp directory when the test ends, also on a panic.
 struct TempDir(PathBuf);
@@ -35,6 +35,8 @@ fn saved_settings_load_back_unchanged() {
         font_scale: 1.15,
         locale: "ko".to_owned(),
         reduce_motion: true,
+        developer_mode: true,
+        ..UiSettings::default()
     };
 
     settings.save(&dir.0).expect("saves");
@@ -97,6 +99,24 @@ fn unknown_locale_falls_back_to_english() {
 }
 
 #[test]
+fn camera_views_are_forced_into_range() {
+    // Property: a hand-edited file cannot give the canvas an angle outside a
+    // turn, a zoom that hides the picture or text that is not a color.
+    let mut settings = UiSettings::default();
+    settings.camera_views[1] = CameraView {
+        rotation_deg: -90,
+        zoom_percent: 9000,
+        pad_color: "red; drop".to_owned(),
+    };
+
+    let view = &settings.normalized().camera_views[1];
+
+    assert_eq!(view.rotation_deg, 270);
+    assert_eq!(view.zoom_percent, 400);
+    assert_eq!(view.pad_color, "#000000");
+}
+
+#[test]
 fn missing_and_unknown_fields_are_tolerated() {
     // Property: a file from another version loads: absent fields default and
     // extra fields are ignored.
@@ -110,6 +130,7 @@ fn missing_and_unknown_fields_are_tolerated() {
     let loaded = UiSettings::load(&dir.0);
 
     assert!(loaded.reduce_motion);
+    assert!(!loaded.developer_mode);
     assert_eq!(loaded.font_scale, 1.0);
     assert_eq!(loaded.locale, "en");
 }

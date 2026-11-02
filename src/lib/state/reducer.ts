@@ -28,6 +28,9 @@ export function reduceClientEvent(snapshot: ClientSnapshot, event: ClientEvent):
             return { ...snapshot, stats: event.data }
         case 'log':
             return { ...snapshot, log: appendLog(snapshot.log, event.data) }
+        case 'device':
+            // A notice for the configuration forms; nothing here depends on it.
+            return snapshot
     }
 }
 

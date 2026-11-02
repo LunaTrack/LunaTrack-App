@@ -1,4 +1,4 @@
-import type { UiSettings } from '../api/types'
+import type { CameraViewSettings, UiSettings } from '../api/types'
 
 /** Allowed font scale; mirrors `FONT_SCALE_RANGE` in src-tauri/src/settings.rs. */
 export const FONT_SCALE_RANGE = { min: 0.85, max: 1.3 } as const
@@ -6,8 +6,22 @@ export const FONT_SCALE_RANGE = { min: 0.85, max: 1.3 } as const
 /** Languages with messages; the first is the fallback. Mirrors `SUPPORTED_LOCALES` in the backend. */
 export const SUPPORTED_LOCALES = ['en', 'ko'] as const
 
+/** Allowed rotation of a camera view. */
+export const ROTATION_RANGE = { min: 0, max: 359 } as const
+
+/** Allowed zoom of a camera view; mirrors `VIEW_ZOOM_RANGE` in the backend. */
+export const ZOOM_RANGE = { min: 25, max: 400 } as const
+
+const DEFAULT_VIEW: CameraViewSettings = { rotationDeg: 0, zoomPercent: 100, padColor: '#000000' }
+
 /** Settings used before the backend answers. */
-export const DEFAULT_SETTINGS: UiSettings = { fontScale: 1, locale: 'en', reduceMotion: false }
+export const DEFAULT_SETTINGS: UiSettings = {
+    fontScale: 1,
+    locale: 'en',
+    reduceMotion: false,
+    developerMode: false,
+    cameraViews: [DEFAULT_VIEW, DEFAULT_VIEW, DEFAULT_VIEW]
+}
 
 /**
  * Force a font scale into its allowed range.

@@ -1,5 +1,5 @@
 import { getUiSettings, setUiSettings, toError } from '../api/commands'
-import type { UiSettings } from '../api/types'
+import type { CameraViewSettings, UiSettings } from '../api/types'
 import { applyLocale } from '../i18n'
 import { clampFontScale, DEFAULT_SETTINGS, normalizeLocale } from './settings'
 
@@ -43,6 +43,19 @@ class SettingsStore {
         } catch (error) {
             return toError(error).message
         }
+    }
+
+    /**
+     * Change how one camera is shown.
+     *
+     * @param camera Camera 0 to 2.
+     * @param patch Fields to change.
+     * @returns An error message if saving failed; the change stays applied for this session.
+     */
+    setCameraView(camera: number, patch: Partial<CameraViewSettings>): Promise<string | null> {
+        const cameraViews = this.value.cameraViews.map((view, index) => (index === camera ? { ...view, ...patch } : view))
+
+        return this.update({ cameraViews })
     }
 
     /** Push the current settings into the document: font scale, motion, language. */
