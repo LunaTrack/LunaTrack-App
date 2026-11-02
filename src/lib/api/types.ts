@@ -1,6 +1,15 @@
 // TypeScript mirrors of the Rust serde types. Keep in sync with crates/client/src/events.rs and src-tauri/src/{commands,sim}.rs.
 
 /** Display preferences, persisted by the backend (`UiSettings` in src-tauri/src/settings.rs). */
+export interface CameraViewSettings {
+    /** Clockwise, 0 to 359. */
+    rotationDeg: number
+    /** 100 is one frame pixel per canvas pixel. */
+    zoomPercent: number
+    /** Fills what the turned or shrunk frame leaves empty, as `#rrggbb`. */
+    padColor: string
+}
+
 export interface UiSettings {
     /** Multiplier of the base font size, 0.85 to 1.3. */
     fontScale: number
@@ -8,6 +17,10 @@ export interface UiSettings {
     locale: string
     /** Disable animations and transitions. */
     reduceMotion: boolean
+    /** Show the tools and parameters meant for development. */
+    developerMode: boolean
+    /** How each camera is shown on this PC. */
+    cameraViews: CameraViewSettings[]
 }
 
 /** One device as seen by the client (`DeviceView`). */
@@ -150,6 +163,64 @@ export type ClientEvent =
     | { type: 'session'; data: SessionView }
     | { type: 'stats'; data: StatsView }
     | { type: 'log'; data: LogLine }
+    | { type: 'device'; data: DeviceEvent }
+
+/** A device notice that makes shown settings stale. */
+export type DeviceEvent = { kind: 'configChanged'; domain: number } | { kind: 'ag32Rebooted' }
+
+/** The two configure requests. */
+export type ConfigDomain = 'capture' | 'device'
+
+/** A parameter value: a number, or text for the one string parameter. */
+export type ConfigScalar = number | string
+
+/** One parameter value of one target: a camera, 0xFF for global or 0xFE for a string. */
+export interface ConfigItem {
+    param: number
+    target: number
+    value: ConfigScalar
+}
+
+/** A parameter and target to save; `param` 0xFF means every saved parameter of the target. */
+export interface ConfigKey {
+    param: number
+    target: number
+}
+
+/** A failed configure request. */
+export interface ConfigError {
+    /** The spec's reason name; `TIMEOUT` without an answer; `LOCAL` when it never reached the device. */
+    reason: string
+    /** Index of the offending entry, when the device named one. */
+    detail: number | null
+    text: string
+}
+
+/** One row of the parameter table. */
+export interface ConfigParamSpec {
+    id: number
+    name: string
+    kind: 'global' | 'camera' | 'text'
+    min: number
+    max: number
+    default: number
+    /** A change needs capture stopped. */
+    stopped: boolean
+    readOnly: boolean
+}
+
+/** The parameter table of both domains. */
+export interface ConfigParamSpecs {
+    capture: ConfigParamSpec[]
+    device: ConfigParamSpec[]
+}
+
+/** Result of `set_roi_scale`: the change and the restart can fail separately. */
+export interface RoiScaleResult {
+    values: ConfigItem[] | null
+    setError: ConfigError | null
+    restartError: ConfigError | null
+}
 
 /** Result of `get_build_info`. */
 export interface BuildInfo {

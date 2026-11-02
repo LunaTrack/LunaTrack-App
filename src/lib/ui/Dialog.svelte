@@ -1,23 +1,37 @@
 <script lang="ts">
+    import X from '@lucide/svelte/icons/x'
     import { Dialog } from 'bits-ui'
     import type { Snippet } from 'svelte'
+    import { m } from '$lib/paraglide/messages'
 
     interface Props {
         open: boolean
         title: string
         children?: Snippet
         actions?: Snippet
+        /** A wider form with a close button; its body scrolls when it does not fit the window. */
+        wide?: boolean
+        /** Twice as wide again, for a form beside a large picture. Implies `wide`. */
+        extraWide?: boolean
     }
 
-    let { open = $bindable(), title, children, actions }: Props = $props()
+    let { open = $bindable(), title, children, actions, wide = false, extraWide = false }: Props = $props()
+
+    const roomy = $derived(wide || extraWide)
 </script>
 
 <Dialog.Root bind:open>
     <Dialog.Portal>
         <Dialog.Overlay class="lt-overlay" />
 
-        <Dialog.Content class="lt-dialog">
+        <Dialog.Content class={['lt-dialog', roomy && 'lt-dialog-wide', extraWide && 'lt-dialog-extra-wide']}>
             <Dialog.Title class="lt-dialog-title">{title}</Dialog.Title>
+
+            {#if roomy}
+                <Dialog.Close class="lt-dialog-close" aria-label={m.dialog_close()}>
+                    <X size="1.1rem" aria-hidden="true" />
+                </Dialog.Close>
+            {/if}
 
             {#if children}
                 <div class="lt-dialog-body">{@render children()}</div>
@@ -67,6 +81,42 @@
 
         &[data-state='closed'] {
             animation: pop-out 140ms var(--ease) forwards;
+        }
+    }
+
+    /* Wide enough for the largest crop area at normal text size */
+    :global(.lt-dialog-wide) {
+        width: min(46rem, calc(100vw - 2 * var(--s-6)));
+        max-height: calc(100vh - 2 * var(--s-6));
+        grid-template-rows: auto minmax(0, 1fr);
+        grid-template-columns: minmax(0, 1fr);
+
+        & :global(.lt-dialog-body) {
+            overflow-x: hidden;
+            overflow-y: auto;
+        }
+    }
+
+    :global(.lt-dialog-extra-wide) {
+        width: min(92rem, calc(100vw - 2 * var(--s-6)));
+    }
+
+    :global(.lt-dialog-close) {
+        position: absolute;
+        top: var(--s-4);
+        right: var(--s-4);
+        display: grid;
+        place-items: center;
+        width: 2rem;
+        height: 2rem;
+        border: 0;
+        border-radius: var(--r-control);
+        background: none;
+        color: var(--ink-dim);
+
+        &:hover {
+            background: var(--twilight);
+            color: var(--ink);
         }
     }
 

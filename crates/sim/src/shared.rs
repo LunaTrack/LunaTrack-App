@@ -4,7 +4,7 @@ use std::net::SocketAddr;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use protocol::{CaptureState, DataKey};
+use protocol::{CaptureState, DataKey, Event};
 
 use crate::config::{FaultConfig, LogSink};
 
@@ -137,6 +137,9 @@ pub(crate) struct Shared {
     /// Whether each camera sends records. A camera that does not never
     /// produces a frame.
     pub streams: [bool; 3],
+
+    /// Events a test asked for, sent on the next tick to the connected PC.
+    pub events: Mutex<Vec<Event>>,
 }
 
 /// Locks a mutex, ignoring poisoning: the guarded data are plain counters and
@@ -155,6 +158,7 @@ impl Shared {
             shutdown: AtomicBool::new(false),
             log,
             streams,
+            events: Mutex::new(Vec::new()),
         }
     }
 

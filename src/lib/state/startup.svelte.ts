@@ -1,3 +1,4 @@
+import { onDeviceEvent, onReconnected } from './config.svelte'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { toError } from '../api/commands'
 import { listenClientEvents } from '../api/events'
@@ -96,7 +97,14 @@ class StartupStore {
 
         // Listen before reading snapshots so no event falls into the gap.
         this.stepIndex = 2
-        const off = await listenClientEvents(event => client.handle(event))
+        const off = await listenClientEvents(event => {
+            const wasConnected = client.session?.state.kind === 'connected'
+
+            client.handle(event)
+
+            if (event.type === 'device') onDeviceEvent(event.data)
+            if (event.type === 'session' && !wasConnected && event.data.state.kind === 'connected') onReconnected()
+        })
         if (this.disposed) {
             off()
 

@@ -125,6 +125,12 @@ impl SimHandle {
         *lock(&self.shared.faults) = faults.sanitized();
     }
 
+    /// Sends `event` to the connected PC, for notices the simulator has no
+    /// other reason to send, such as a change from another connection.
+    pub fn send_event(&self, event: protocol::Event) {
+        lock(&self.shared.events).push(event);
+    }
+
     /// Snapshot of the counters and live state.
     pub fn stats(&self) -> SimStats {
         lock(&self.shared.stats).clone()

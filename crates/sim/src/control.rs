@@ -54,7 +54,7 @@ use rand::rngs::StdRng;
 
 use crate::config::{CameraBehavior, SimConfig, chance, secure_fill};
 use crate::params::{NO_DETAIL, ParamStore};
-use crate::shared::Shared;
+use crate::shared::{Shared, lock};
 use crate::store::SessionStore;
 use crate::update::UpdateCtl;
 
@@ -284,6 +284,11 @@ impl Server {
         self.check_cameras(now);
         self.update.tick(now);
         self.pump_update_progress();
+
+        let events = std::mem::take(&mut *lock(&self.shared.events));
+        for event in events {
+            self.send_event(event);
+        }
 
         if self.restart.as_ref().is_some_and(|r| now >= r.at)
             && let Some(restart) = self.restart.take()

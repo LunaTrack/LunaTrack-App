@@ -8,6 +8,7 @@
 
 pub mod calibration;
 pub mod commands;
+pub mod config;
 pub mod frames;
 pub mod settings;
 #[cfg(feature = "embedded-sim")]
@@ -201,6 +202,13 @@ pub fn run() {
         commands::stop_capture,
         commands::restart_capture,
         commands::get_status,
+        commands::config_param_specs,
+        commands::get_config,
+        commands::read_config,
+        commands::set_config,
+        commands::save_config,
+        commands::set_roi_scale,
+        commands::enter_setup,
         commands::get_network_info,
         commands::get_ui_settings,
         commands::set_ui_settings,
@@ -238,6 +246,13 @@ pub fn run() {
         commands::stop_capture,
         commands::restart_capture,
         commands::get_status,
+        commands::config_param_specs,
+        commands::get_config,
+        commands::read_config,
+        commands::set_config,
+        commands::save_config,
+        commands::set_roi_scale,
+        commands::enter_setup,
         commands::get_network_info,
         commands::get_ui_settings,
         commands::set_ui_settings,

@@ -19,6 +19,52 @@ pub const FONT_SCALE_RANGE: (f32, f32) = (0.85, 1.3);
 /// Languages the UI has messages for; the first is the fallback.
 pub const SUPPORTED_LOCALES: [&str; 2] = ["en", "ko"];
 
+/// Allowed zoom of a camera view, in percent.
+pub const VIEW_ZOOM_RANGE: (i32, i32) = (25, 400);
+
+/// How one camera is shown on this PC. The device knows nothing of it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CameraView {
+    /// Clockwise rotation, 0 to 359 degrees.
+    pub rotation_deg: i32,
+
+    /// 100 shows one frame pixel per canvas pixel.
+    pub zoom_percent: i32,
+
+    /// Fills what the turned or shrunk frame leaves empty, as `#rrggbb`.
+    pub pad_color: String,
+}
+
+impl Default for CameraView {
+    fn default() -> Self {
+        Self {
+            rotation_deg: 0,
+            zoom_percent: 100,
+            pad_color: "#000000".to_owned(),
+        }
+    }
+}
+
+impl CameraView {
+    /// The view with every field forced into its valid range.
+    fn normalized(mut self) -> Self {
+        self.rotation_deg = self.rotation_deg.rem_euclid(360);
+        self.zoom_percent = self
+            .zoom_percent
+            .clamp(VIEW_ZOOM_RANGE.0, VIEW_ZOOM_RANGE.1);
+
+        let is_color = self.pad_color.len() == 7
+            && self.pad_color.starts_with('#')
+            && self.pad_color[1..].bytes().all(|b| b.is_ascii_hexdigit());
+        if !is_color {
+            self.pad_color = Self::default().pad_color;
+        }
+
+        self
+    }
+}
+
 /// What the user can change about how the UI looks.
 ///
 /// Missing fields take their defaults and unknown fields are ignored, so files
@@ -34,6 +80,12 @@ pub struct UiSettings {
 
     /// Disables animations and transitions.
     pub reduce_motion: bool,
+
+    /// Shows the tools and parameters meant for development.
+    pub developer_mode: bool,
+
+    /// How each camera is shown.
+    pub camera_views: [CameraView; 3],
 }
 
 impl Default for UiSettings {
@@ -42,6 +94,8 @@ impl Default for UiSettings {
             font_scale: 1.0,
             locale: SUPPORTED_LOCALES[0].to_owned(),
             reduce_motion: false,
+            developer_mode: false,
+            camera_views: Default::default(),
         }
     }
 }
@@ -60,6 +114,8 @@ impl UiSettings {
         if !SUPPORTED_LOCALES.contains(&self.locale.as_str()) {
             self.locale = Self::default().locale;
         }
+
+        self.camera_views = self.camera_views.map(CameraView::normalized);
 
         self
     }

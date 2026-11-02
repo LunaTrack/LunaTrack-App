@@ -1,0 +1,400 @@
+import { untrack } from 'svelte'
+import { configParamSpecs, getConfig, readConfig, saveConfig, setConfig, setRoiScale, toConfigError } from '../api/commands'
+import type {
+    ConfigDomain,
+    ConfigError,
+    ConfigItem,
+    ConfigKey,
+    ConfigParamSpec,
+    ConfigParamSpecs,
+    ConfigScalar,
+    DeviceEvent
+} from '../api/types'
+import { configKey, failureAction, LatestSender, mergeItems, offendingKey, type ConfigValues } from './config'
+
+/** The parameter table, fetched once from the backend. */
+class ParamSpecs {
+    private table = $state.raw<ConfigParamSpecs | null>(null)
+
+    /** Fetch the table if that has not happened; a failure leaves the next form to try again. */
+    async load(): Promise<void> {
+        if (this.table !== null) return
+
+        try {
+            this.table = await configParamSpecs()
+        } catch {
+            this.table = null
+        }
+    }
+
+    /** The row of a parameter, once the table is here. */
+    of(domain: ConfigDomain, param: number): ConfigParamSpec | undefined {
+        return this.table?.[domain].find(spec => spec.id === param)
+    }
+}
+
+/** The parameter table. */
+export const paramSpecs = new ParamSpecs()
+
+/** The values of one domain as the device last confirmed them, with the immediate changes on their way. */
+export class ConfigStore {
+    /** Values the device confirmed. */
+    confirmed = $state.raw<ConfigValues>(new Map())
+
+    /** Immediate values not answered yet; shown over the confirmed ones so a dragged control does not jump. */
+    private inFlight = $state.raw<ConfigValues>(new Map())
+
+    /** The last failure. */
+    error = $state.raw<ConfigError | null>(null)
+
+    /** The entry the last failure named. */
+    errorKey = $state<number | null>(null)
+
+    private users = 0
+
+    // Which values changed when: a read that began before a change must not bring the older value back.
+    private writes = 0
+    private readonly lastWrite = new Map<number, number>()
+
+    // The error shown came from a load, so the next good load ends it. Other failures wait for the user's next action.
+    private errorFromLoad = false
+    private readonly senders = new Map<number, LatestSender<ConfigItem>>()
+
+    constructor(private readonly domain: ConfigDomain) {}
+
+    /**
+     * Mark a form as showing this domain, and load it. A notice reloads the domain only while a form shows it.
+     *
+     * @returns A function that ends the use.
+     */
+    acquire(): () => void {
+        this.users++
+
+        // Forms call this from an effect, which must not come to depend on what loading reads.
+        untrack(() => {
+            // A failure of an earlier form means nothing to this one.
+            this.clearError()
+
+            void paramSpecs.load()
+            void this.load()
+        })
+
+        return () => {
+            this.users--
+        }
+    }
+
+    /** The value to show. */
+    value(param: number, target: number): ConfigScalar | undefined {
+        const key = configKey(param, target)
+
+        return this.inFlight.get(key) ?? this.confirmed.get(key)
+    }
+
+    /** The value to show, as a number; `fallback` until it is known. */
+    numeric(param: number, target: number, fallback = 0): number {
+        const value = this.value(param, target)
+
+        return typeof value === 'number' ? value : fallback
+    }
+
+    /** The failure text of one entry, if the last failure named it. */
+    errorOf(param: number, target: number): string | null {
+        return this.errorKey === configKey(param, target) ? (this.error?.text ?? null) : null
+    }
+
+    /** Forget the last failure. */
+    clearError(): void {
+        this.error = null
+        this.errorKey = null
+        this.errorFromLoad = false
+    }
+
+    /** Read every value of the domain. A failure stays in `error`; the old values remain. */
+    async load(): Promise<void> {
+        const since = this.writes
+
+        try {
+            this.adoptRead(await getConfig(this.domain), since)
+
+            if (this.errorFromLoad) this.clearError()
+        } catch (error) {
+            this.error = toConfigError(error)
+            this.errorFromLoad = true
+        }
+    }
+
+    /**
+     * Refresh the given entries. A failure shows nowhere: the callers poll or try again.
+     *
+     * @returns Whether the values are the device's.
+     */
+    async refresh(keys: readonly ConfigKey[]): Promise<boolean> {
+        const since = this.writes
+
+        try {
+            const items = keys.map(key => ({ ...key, value: 0 }))
+
+            this.adoptRead(await readConfig(this.domain, items), since)
+
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    /** Reload after a notice from the device, if a form shows this domain. */
+    reloadIfShown(): void {
+        if (this.users > 0) void this.load()
+    }
+
+    /**
+     * Send values right away, without waiting for a button. Newer values replace unsent ones for the same parameter.
+     *
+     * @param target Requests of one target go one at a time.
+     * @param items The values.
+     */
+    setLive(target: number, items: readonly ConfigItem[]): void {
+        this.clearError()
+
+        const inFlight = new Map(this.inFlight)
+        const batch = new Map<number, ConfigItem>()
+
+        for (const item of items) {
+            const key = configKey(item.param, item.target)
+
+            inFlight.set(key, item.value)
+            batch.set(key, item)
+        }
+        this.inFlight = inFlight
+
+        this.senderOf(target).send(batch)
+    }
+
+    /**
+     * Apply values at once, all or none, and show what the device made of them.
+     *
+     * @returns The failure, or null.
+     */
+    async apply(items: readonly ConfigItem[]): Promise<ConfigError | null> {
+        this.clearError()
+
+        try {
+            this.adoptWrite(await setConfig(this.domain, [...items]))
+
+            return null
+        } catch (error) {
+            return this.fail(items, toConfigError(error))
+        }
+    }
+
+    /**
+     * Persist values in effect as boot defaults, once the immediate ones have gone out.
+     *
+     * @param keys What to persist; empty for the whole domain.
+     * @returns The failure, or null.
+     */
+    async save(keys: readonly ConfigKey[]): Promise<ConfigError | null> {
+        this.clearError()
+        await this.settled()
+
+        try {
+            await saveConfig(this.domain, [...keys])
+
+            return null
+        } catch (error) {
+            const failure = toConfigError(error)
+            this.error = failure
+
+            return failure
+        }
+    }
+
+    /**
+     * Change a camera's crop scale and window. Capture restarts if it runs.
+     *
+     * @returns The failure of the change or of the restart, or null.
+     */
+    async setScale(camera: number, scale: number, x: number, y: number): Promise<ConfigError | null> {
+        this.clearError()
+        await this.settled()
+
+        try {
+            const result = await setRoiScale(camera, scale, x, y)
+
+            if (result.values !== null) this.adoptWrite(result.values)
+
+            if (result.setError !== null) return await this.fail([], result.setError)
+
+            this.error = result.restartError
+
+            return result.restartError
+        } catch (error) {
+            const failure = toConfigError(error)
+            this.error = failure
+
+            return failure
+        }
+    }
+
+    /** Resolves once every immediate value has gone out. */
+    async settled(): Promise<void> {
+        await Promise.all([...this.senders.values()].map(sender => sender.settled()))
+    }
+
+    private senderOf(target: number): LatestSender<ConfigItem> {
+        let sender = this.senders.get(target)
+
+        if (sender === undefined) {
+            sender = new LatestSender(batch => this.deliver(target, batch))
+            this.senders.set(target, sender)
+        }
+
+        return sender
+    }
+
+    private async deliver(target: number, batch: ConfigItem[]): Promise<void> {
+        try {
+            this.adoptWrite(await setConfig(this.domain, batch))
+        } catch (error) {
+            await this.fail(batch, toConfigError(error))
+        }
+
+        // Whatever the device answered is now the truth, unless a newer value is waiting to go out.
+        const sender = this.senderOf(target)
+        const inFlight = new Map(this.inFlight)
+
+        for (const item of batch) {
+            const key = configKey(item.param, item.target)
+
+            if (!sender.isQueued(key)) inFlight.delete(key)
+        }
+        this.inFlight = inFlight
+    }
+
+    /** Take values a change answered with. */
+    private adoptWrite(items: readonly ConfigItem[]): void {
+        this.writes++
+
+        for (const item of items) this.lastWrite.set(configKey(item.param, item.target), this.writes)
+
+        this.confirmed = mergeItems(this.confirmed, items)
+    }
+
+    /** Take values a read begun at `since` answered with, except those changed meanwhile. */
+    private adoptRead(items: readonly ConfigItem[], since: number): void {
+        const current = items.filter(item => (this.lastWrite.get(configKey(item.param, item.target)) ?? 0) <= since)
+
+        this.confirmed = mergeItems(this.confirmed, current)
+    }
+
+    private async fail(items: readonly ConfigItem[], failure: ConfigError): Promise<ConfigError> {
+        this.error = failure
+        this.errorKey = offendingKey(items, failure)
+
+        if (failureAction(failure.reason) === 'reload') {
+            // Keep the failure on screen; a failed reload must not replace it.
+            await this.load()
+            this.error = failure
+            this.errorFromLoad = false
+        }
+
+        return failure
+    }
+}
+
+/** Edits a form holds back until its Apply button. */
+export class ConfigDraft {
+    private edits = $state.raw<ReadonlyMap<number, ConfigItem>>(new Map())
+
+    /** Whether an Apply is running. */
+    pending = $state(false)
+
+    constructor(private readonly store: ConfigStore) {}
+
+    /** Whether anything waits for Apply. */
+    get dirty(): boolean {
+        return this.edits.size > 0
+    }
+
+    /** The edited value, or the store's. */
+    value(param: number, target: number): ConfigScalar | undefined {
+        return this.edits.get(configKey(param, target))?.value ?? this.store.value(param, target)
+    }
+
+    /** The edited value, or the store's, as a number. */
+    numeric(param: number, target: number, fallback = 0): number {
+        const value = this.value(param, target)
+
+        return typeof value === 'number' ? value : fallback
+    }
+
+    /** Whether `param` of `target` has an edit. */
+    edited(param: number, target: number): boolean {
+        return this.edits.has(configKey(param, target))
+    }
+
+    /** Record an edit; going back to the confirmed value removes it. */
+    edit(param: number, target: number, value: ConfigScalar): void {
+        const key = configKey(param, target)
+        const edits = new Map(this.edits)
+
+        if (this.store.value(param, target) === value) edits.delete(key)
+        else edits.set(key, { param, target, value })
+
+        this.edits = edits
+    }
+
+    /** Drop every edit. */
+    discard(): void {
+        this.edits = new Map()
+    }
+
+    /**
+     * Send the edits. They end either way: on success the store has the device's values, on failure the last confirmed
+     * ones show again and the store names the field.
+     *
+     * @returns The failure, or null.
+     */
+    async apply(): Promise<ConfigError | null> {
+        if (this.pending || !this.dirty) return null
+
+        this.pending = true
+
+        try {
+            const failure = await this.store.apply([...this.edits.values()])
+            this.discard()
+
+            return failure
+        } finally {
+            this.pending = false
+        }
+    }
+}
+
+/** The two configure domains. */
+export const config = {
+    capture: new ConfigStore('capture'),
+    device: new ConfigStore('device')
+}
+
+/**
+ * Reload what a device notice made stale.
+ *
+ * @param event The notice.
+ */
+export function onDeviceEvent(event: DeviceEvent): void {
+    if (event.kind === 'ag32Rebooted') {
+        config.capture.reloadIfShown()
+    } else if (event.domain === 0) {
+        config.capture.reloadIfShown()
+    } else {
+        config.device.reloadIfShown()
+    }
+}
+
+/** Reload both domains after a reconnect: the device may have restarted meanwhile. */
+export function onReconnected(): void {
+    config.capture.reloadIfShown()
+    config.device.reloadIfShown()
+}

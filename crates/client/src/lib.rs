@@ -34,10 +34,10 @@ mod util;
 pub use config::{ClientConfig, DEFAULT_CONTROL_PORT, DEFAULT_DISCOVERY_PORT, Timing};
 pub use error::{ClientError, NO_DETAIL, reason_name};
 pub use events::{
-    CameraStatusView, CaptureView, ClientEvent, ControlStatsView, DeviceView, FrameUpdate,
-    LeftOutReason, LogLevel, LogLine, SessionState, SessionView, StatsView, StatusCountersView,
-    StatusView, StreamStatsView,
+    CameraStatusView, CaptureView, ClientEvent, ControlStatsView, DeviceEvent, DeviceView,
+    FrameUpdate, LeftOutReason, LogLevel, LogLine, SessionState, SessionView, StatsView,
+    StatusCountersView, StatusView, StreamStatsView,
 };
 pub use firmware::firmware_identity;
 pub use registry::{KnownDevice, Registry, format_device_id, parse_device_id};
-pub use session::Client;
+pub use session::{Client, RoiScaleOutcome};

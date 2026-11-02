@@ -53,7 +53,7 @@ and only the fault injection is seeded.
 | [`config.rs`](../crates/sim/src/config.rs) | Configuration, fault settings, errors, key and id helpers | `SimConfig`, `FaultConfig`, `UpdateOutcome`, `SimError`, `generate_key`, `parse_device_id`, `DEFAULT_TEST_KEY`, `DEFAULT_FIRMWARE` |
 | [`control.rs`](../crates/sim/src/control.rs) | Control thread: discovery, probe, handshake, liveness, `LOG` and `EVENT`, dispatch, timers | `Server`, `Conn`, `next_epoch` |
 | [`control/requests.rs`](../crates/sim/src/control/requests.rs) | Handlers of the verified session requests | `on_status`, `on_configure`, `on_device_action`, `on_update_begin` |
-| [`params.rs`](../crates/sim/src/params.rs) | Parameter model of the capture and device domains | `ParamStore`, `Domain`, `ParamDef` |
+| [`params.rs`](../crates/sim/src/params.rs) | Parameter model of the capture and device domains, on the table in `crates/protocol/src/control/params.rs` | `ParamStore`, `Domain` |
 | [`update.rs`](../crates/sim/src/update.rs) | Firmware upload thread, update record and self-test | `UpdateCtl`, `transfer` |
 | [`data.rs`](../crates/sim/src/data.rs) | Data thread: scheduling, encoding, pacing, record encryption, record send, data faults | `run`, `Run` |
 | [`shared.rs`](../crates/sim/src/shared.rs) | State shared by the threads and the handle | `SimStats`, `Shared`, `DataCtl` |
@@ -175,6 +175,7 @@ Rates are clamped to `0.0..=1.0`, and NaN becomes 0.
 | `Simulator::spawn(SimConfig)` | Validates, opens the store, binds the control socket (broadcast enabled, non-blocking; any failure is a `SimError::Socket`), starts `sim-control` and `sim-data`. Returns `Result<SimHandle, SimError>`. |
 | `control_addr()` | Bound address, with port 0 resolved. |
 | `set_faults(FaultConfig)` | Replaces the faults (sanitized). Applies to the next packet or record. |
+| `send_event(Event)` | Sends an `EVENT` to the connected PC on the next tick, for notices the simulator has no other reason to send. |
 | `stats()` | Clones the current `SimStats`. |
 | `shutdown(self)` | Same as dropping the handle. |
 | `Drop` | Sets the shutdown flag and joins both threads. A panicked thread is ignored. |
