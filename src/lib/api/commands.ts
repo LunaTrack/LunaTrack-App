@@ -21,8 +21,10 @@ import type {
     LiveSnapshot,
     NetworkInfo,
     Point,
+    PolicyOutcome,
     Preset,
     RoiScaleResult,
+    SessionEntryView,
     SessionView,
     SimFaults,
     SimStarted,
@@ -55,6 +57,16 @@ export function isInUseError(message: string | null): boolean {
     return message?.startsWith('device in use by ') ?? false
 }
 
+/**
+ * Whether a command error says the device answered plaintext to a PC that requires encryption. Matches the start of
+ * `ClientError::EncryptionNotEnabled`'s message (crates/client/src/error.rs); keep the two in sync.
+ *
+ * @param message The error text, as `Action.error` holds it.
+ */
+export function isEncryptionRefusedError(message: string | null): boolean {
+    return message?.startsWith('the device did not enable data encryption') ?? false
+}
+
 /** `invoke` with the rejection normalized to `Error`. */
 async function call<T>(command: string, args?: Record<string, unknown>): Promise<T> {
     try {
@@ -83,13 +95,33 @@ export const probe = () => call<void>('probe')
  * Pair with a discovered device using its key (16 to 63 bytes). `takeover` ends another PC's connection to the
  * device; send it only after the user has confirmed.
  */
-export const pair = (deviceId: string, key: string, takeover = false) => call<void>('pair', { deviceId, key, takeover })
+export const pair = (deviceId: string, key: string, takeover = false, allowPlaintext = false) =>
+    call<void>('pair', { deviceId, key, takeover, allowPlaintext })
 
 /**
  * Connect to a paired device. `takeover` ends another PC's connection to the device; send it only after the user
  * has confirmed. Without it, a device held by another PC is refused.
  */
 export const connect = (deviceId: string, takeover = false) => call<void>('connect', { deviceId, takeover })
+
+/** Connect to a device that answered plaintext without requiring encryption. Send it only after the user confirms. */
+export const connectWithoutEncryption = (deviceId: string, takeover = false) =>
+    call<void>('connect_without_encryption', { deviceId, takeover })
+
+/**
+ * Set and save the encryption policy of the connected device, and what this PC requires from it.
+ *
+ * @param policy The new policy.
+ * @param loweringConfirmed The user agreed to lowering it; without this the device refuses a lowering.
+ */
+export const setEncryptionPolicy = (policy: number, loweringConfirmed: boolean) =>
+    call<PolicyOutcome>('set_encryption_policy', { policy, loweringConfirmed })
+
+/** The sessions stored on the connected device. */
+export const listSessions = () => call<SessionEntryView[]>('list_sessions')
+
+/** Remove one session from the connected device, or all but the current one for null. */
+export const revokeSession = (sessionId: string | null) => call<void>('revoke_session', { sessionId })
 
 /** Disconnect from the active device. */
 export const disconnect = () => call<void>('disconnect')

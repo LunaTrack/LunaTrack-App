@@ -1,7 +1,7 @@
 <script lang="ts">
     import Eye from '@lucide/svelte/icons/eye'
     import EyeOff from '@lucide/svelte/icons/eye-off'
-    import { isInUseError, pair } from '$lib/api/commands'
+    import { isEncryptionRefusedError, isInUseError, pair } from '$lib/api/commands'
     import { m } from '$lib/paraglide/messages'
     import { Action } from '$lib/state/action.svelte'
     import { Button, Dialog, Field, TextInput } from '$lib/ui'
@@ -26,6 +26,9 @@
     // device over. It stays set until the dialog closes, since the key is cleared after every attempt.
     let confirming = $state(false)
 
+    // Set after the device answered without encryption, which turns the next submit into the choice to pair anyway.
+    let plaintext = $state(false)
+
     // Every opening starts clean: no leftover key, error or takeover question from the last attempt.
     $effect(() => {
         if (!open) return
@@ -33,6 +36,7 @@
         key = ''
         revealed = false
         confirming = false
+        plaintext = false
         action.error = null
     })
 
@@ -46,12 +50,13 @@
 
         const secret = key
         const takeover = confirming
+        const allowPlaintext = plaintext
 
         // The secret is cleared whatever the outcome, so it does not linger in memory; the user retypes it on failure.
         key = ''
 
         const done = await action.run(async () => {
-            await pair(deviceId, secret, takeover)
+            await pair(deviceId, secret, takeover, allowPlaintext)
 
             return true
         })
@@ -66,6 +71,11 @@
         if (isInUseError(action.error)) {
             action.error = null
             confirming = true
+        }
+
+        if (isEncryptionRefusedError(action.error)) {
+            action.error = null
+            plaintext = true
         }
 
         input?.focus()
@@ -108,11 +118,21 @@
         <p class="confirm">{holder === null ? m.devices_takeover_body() : m.devices_takeover_body_named({ holder })}</p>
     {/if}
 
+    {#if plaintext}
+        <p class="confirm">{m.devices_pair_plaintext_body()}</p>
+    {/if}
+
     {#snippet actions()}
         <Button variant="quiet" onclick={() => (open = false)}>{m.common_cancel()}</Button>
 
         <Button type="submit" form="pair-form" variant="primary" busy={action.pending} disabled={key.length === 0}>
-            {confirming ? m.devices_takeover_confirm() : m.devices_pair_submit()}
+            {#if confirming}
+                {m.devices_takeover_confirm()}
+            {:else if plaintext}
+                {m.devices_pair_plaintext_submit()}
+            {:else}
+                {m.devices_pair_submit()}
+            {/if}
         </Button>
     {/snippet}
 </Dialog>

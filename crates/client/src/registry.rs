@@ -37,6 +37,16 @@ pub fn parse_device_id(text: &str) -> Option<DeviceId> {
     from_hex::<8>(text.trim()).map(DeviceId)
 }
 
+/// Hex form of a session id, as used in views.
+pub fn format_session_id(id: &SessionId) -> String {
+    to_hex(&id.0)
+}
+
+/// Parses the 16-digit hex form of a session id.
+pub fn parse_session_id(text: &str) -> Option<SessionId> {
+    from_hex::<8>(text.trim()).map(SessionId)
+}
+
 /// A paired device.
 #[derive(Clone, Debug)]
 pub struct KnownDevice {
@@ -60,6 +70,11 @@ pub struct KnownDevice {
 
     /// Whether the client connects by itself when the device shows up.
     pub auto_connect: bool,
+
+    /// Whether this PC asks the device for encrypted data records and refuses
+    /// a connection that comes up plaintext. A downgrade therefore also needs
+    /// a deliberate change here.
+    pub encrypt_data: bool,
 }
 
 /// One device as written to disk.
@@ -73,6 +88,8 @@ struct StoredDevice {
     last_seen_unix_ms: u64,
     #[serde(default = "default_true")]
     auto_connect: bool,
+    #[serde(default = "default_true")]
+    encrypt_data: bool,
 }
 
 /// The file as written to disk.
@@ -82,7 +99,7 @@ struct StoredFile {
     devices: Vec<StoredDevice>,
 }
 
-/// Serde default for `auto_connect`.
+/// Serde default for `auto_connect` and `encrypt_data`.
 fn default_true() -> bool {
     true
 }
@@ -98,6 +115,7 @@ impl StoredDevice {
             last_addr: self.last_addr.and_then(|a| a.parse().ok()),
             last_seen_unix_ms: self.last_seen_unix_ms,
             auto_connect: self.auto_connect,
+            encrypt_data: self.encrypt_data,
         })
     }
 
@@ -111,6 +129,7 @@ impl StoredDevice {
             last_addr: device.last_addr.map(|a| a.to_string()),
             last_seen_unix_ms: device.last_seen_unix_ms,
             auto_connect: device.auto_connect,
+            encrypt_data: device.encrypt_data,
         }
     }
 }
@@ -199,6 +218,18 @@ impl Registry {
         self.save()
     }
 
+    /// Changes whether this PC requires encryption from a device and saves.
+    pub fn set_encrypt_data(&mut self, id: &DeviceId, required: bool) -> Result<(), ClientError> {
+        let device = self
+            .devices
+            .iter_mut()
+            .find(|d| d.device_id == *id)
+            .ok_or(ClientError::UnknownDevice)?;
+        device.encrypt_data = required;
+
+        self.save()
+    }
+
     /// Writes the registry atomically: temporary file, then rename.
     fn save(&self) -> Result<(), ClientError> {
         let file = StoredFile {
@@ -267,6 +298,7 @@ mod tests {
             last_addr: Some(([127, 0, 0, n], 47531).into()),
             last_seen_unix_ms: 1000 + u64::from(n),
             auto_connect: n % 2 == 0,
+            encrypt_data: n % 2 != 0,
         }
     }
 
@@ -286,6 +318,13 @@ mod tests {
         assert_eq!(loaded.session_key.as_bytes(), &[4u8; 32]);
         assert_eq!(loaded.last_addr, Some(([127, 0, 0, 2], 47531).into()));
         assert!(loaded.auto_connect);
+        assert!(!loaded.encrypt_data);
+        assert!(
+            reopened
+                .get(&DeviceId([1; 8]))
+                .expect("device 1")
+                .encrypt_data
+        );
         assert_eq!(reopened.devices().len(), 2);
         assert!(!dir.join("devices.json.tmp").exists());
 
@@ -323,6 +362,41 @@ mod tests {
         assert!(Registry::open(&dir).expect("reopen").devices().is_empty());
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_encryption_flag_survives_a_reload_and_defaults_to_required() {
+        // Property: a file from before the flag requires encryption, and a
+        // change to the flag persists.
+        let dir = scratch("encrypt");
+        fs::create_dir_all(&dir).expect("create dir");
+
+        let id = "01".repeat(8);
+        let (session, key) = ("02".repeat(8), "03".repeat(32));
+        let file = format!(
+            r#"{{"version":1,"devices":[{{"device_id":"{id}","name":"old","session_id":"{session}","session_key":"{key}","last_addr":null,"last_seen_unix_ms":1}}]}}"#
+        );
+        fs::write(dir.join("devices.json"), file).expect("write");
+
+        let mut registry = Registry::open(&dir).expect("open");
+        let device = DeviceId([1; 8]);
+        assert!(registry.get(&device).expect("device").encrypt_data);
+
+        registry.set_encrypt_data(&device, false).expect("save");
+
+        let reopened = Registry::open(&dir).expect("reopen");
+        assert!(!reopened.get(&device).expect("device").encrypt_data);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn session_id_hex_round_trips() {
+        // Property: format and parse are inverses; bad text is rejected.
+        let id = SessionId([0xAB; 8]);
+
+        assert_eq!(parse_session_id(&format_session_id(&id)), Some(id));
+        assert_eq!(parse_session_id("abab"), None);
     }
 
     #[test]

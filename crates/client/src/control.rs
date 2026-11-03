@@ -42,6 +42,9 @@ use crate::util::{Shutdown, lock, random_bytes, truncate_utf8};
 /// The txid of a handshake; session requests continue from 2.
 const HANDSHAKE_TXID: u32 = 1;
 
+/// How long a refused plaintext connection waits for the `ACK` of its `DISCONNECT`.
+const REFUSED_DISCONNECT_WAIT: Duration = Duration::from_millis(300);
+
 /// What proves the PC's identity in a handshake.
 #[derive(Clone)]
 pub enum Credential {
@@ -571,7 +574,22 @@ impl ControlClient {
 
         *lock(&self.shared.handshake) = None;
 
-        outcome
+        let established = outcome?;
+
+        // The flags are inside the authenticated response, so a downgrade cannot
+        // be forced in transit. A device that answers plaintext to a request for
+        // encryption is not used. Ending the connection frees the device at once,
+        // so choosing to connect without encryption needs no takeover.
+        if params.encrypt_data && !established.connection.is_encrypted() {
+            let request = self.request(&established.connection, RequestKind::Disconnect);
+            let _ = tokio::time::timeout(REFUSED_DISCONNECT_WAIT, request).await;
+
+            self.shared.install(None);
+
+            return Err(ClientError::EncryptionNotEnabled);
+        }
+
+        Ok(established)
     }
 
     /// The retransmission loop of a handshake.
@@ -727,14 +745,7 @@ impl ControlClient {
             return None;
         }
 
-        // The flags are inside the authenticated response, so a downgrade cannot
-        // be forced in transit. A device that answers plaintext to a request for
-        // encryption is not used: the connection is never installed, nobody
-        // pings it, and the C5 drops it after its idle timeout.
         let encrypted = response.data_flags & DATA_FLAG_ENCRYPTED != 0;
-        if params.encrypt_data && !encrypted {
-            return Some(Err(ClientError::EncryptionNotEnabled));
-        }
 
         let connection = Arc::new(Connection {
             server: params.server,

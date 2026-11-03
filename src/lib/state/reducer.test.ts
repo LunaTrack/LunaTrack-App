@@ -12,6 +12,8 @@ const device: DeviceView = {
     connected: false,
     needsPairing: false,
     autoConnect: true,
+    encryptData: true,
+    encryptionRefused: false,
     lastSeenUnixMs: 1700000000000,
     inUseBy: null
 }

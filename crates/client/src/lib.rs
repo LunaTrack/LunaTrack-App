@@ -24,6 +24,7 @@ pub mod events;
 pub mod registry;
 pub mod session;
 
+mod encryption;
 mod firmware;
 mod packets;
 mod receiver;
@@ -33,6 +34,7 @@ mod update;
 mod util;
 
 pub use config::{ClientConfig, DEFAULT_CONTROL_PORT, DEFAULT_DISCOVERY_PORT, Timing};
+pub use encryption::{PolicyOutcome, SessionEntryView};
 pub use error::{ClientError, NO_DETAIL, reason_name};
 pub use events::{
     CameraStatusView, CaptureView, ClientEvent, ControlStatsView, DeviceEvent, DeviceInfoView,
@@ -40,6 +42,8 @@ pub use events::{
     StatsView, StatusCountersView, StatusView, StreamStatsView,
 };
 pub use firmware::{ImageRefusal, firmware_identity, inspect_image};
-pub use registry::{KnownDevice, Registry, format_device_id, parse_device_id};
+pub use registry::{
+    KnownDevice, Registry, format_device_id, format_session_id, parse_device_id, parse_session_id,
+};
 pub use session::{Client, RoiScaleOutcome};
 pub use update::UpdatePhase;

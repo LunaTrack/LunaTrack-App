@@ -266,6 +266,7 @@ Status: done and merged to main. These have no milestone number of their own in 
 - **Connection lifecycle (hdl M8):** `DISCONNECT`, `IN_USE`, the `TAKEOVER` flag and `EVENT` `CONNECTION_ENDING` in the protocol crate, client, simulator and UI (take-over confirmation, "taken over by" notice).
 - **Named `SAVE` (hdl M9):** `SAVE` entries name a target or single parameters, and the other saved values stay. The protocol crate's vectors and the simulator follow it; the UI uses it from U2. `Client::configure_capture` and `configure_device` already carry the entries.
 - **Device configuration (U2):** every parameter of `CONFIG_PARAMS.md` except `DATA_ENCRYPTION` has a control: per-camera settings and framing popups, a global capture popup and Settings > Device, with a developer mode that hides the low-level parts. The parameter table moved to the protocol crate, and a test holds it against the spec.
+- **Session administration (U4):** the encryption policy on Settings > Device, with what the PC requires stored per device and **Connect without encryption** as the deliberate way down; the sessions stored on the device, with revoking, on the device page.
 - **Firmware update (U3):** device information and the whole update on Settings > Device: file check, transfer, restart, reconnect and the self-test's verdict, in `Client::install_firmware`.
 
 ## Verification commands
@@ -277,9 +278,7 @@ Status: done and merged to main. These have no milestone number of their own in 
 
 ## Open / deferred
 
-- UI for the M10 backend: a setting to turn data encryption off, and session list and revoke. The decoded STATUS view, the camera warning, device configuration, device information and the firmware update are done.
 - A deband or dither filter on decoded frames, only if banding is found to hurt tracking.
 - Camera data authentication: the amended v2 encrypts records (confidentiality only); authenticity would need a new record format.
-- Forget is still PC-local; revoking the session on the C5 (`REVOKE_SESSION`) is available in the client but not wired to the UI.
 - Frame-rate target and recording/export are deferred.
 - UI: light theme (tokens are ready), Korean translations, the calibration preview and its popup, CONFIGURE-backed frame rate and tracking pause, and a bundle-identifier change (needs a migration of the app-data directory).

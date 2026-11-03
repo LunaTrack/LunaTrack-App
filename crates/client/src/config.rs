@@ -77,9 +77,9 @@ pub struct ClientConfig {
     /// Name announced to the C5 in the handshake (truncated to 32 bytes).
     pub pc_name: String,
 
-    /// Asks the device for encrypted data records in every handshake. On by
-    /// default; a device whose `DATA_ENCRYPTION` is off then answers plaintext
-    /// and the connection is refused
+    /// Asks a device for encrypted data records when pairing with it; a paired
+    /// device has its own stored flag. On by default; a device whose
+    /// `DATA_ENCRYPTION` is off then answers plaintext and the connection is refused
     /// ([`ClientError::EncryptionNotEnabled`](crate::error::ClientError::EncryptionNotEnabled)).
     pub encrypt_data: bool,
 

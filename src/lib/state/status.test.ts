@@ -12,6 +12,8 @@ const device = (patch: Partial<DeviceView> = {}): DeviceView => ({
     connected: false,
     needsPairing: false,
     autoConnect: false,
+    encryptData: true,
+    encryptionRefused: false,
     lastSeenUnixMs: null,
     inUseBy: null,
     ...patch

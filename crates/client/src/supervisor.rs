@@ -20,7 +20,7 @@ use crate::control::{Connection, RequestResult, Unsolicited};
 use crate::events::{CaptureView, ClientEvent, LogLevel, SessionState};
 use crate::receiver::{Notice, ReceiverSnapshot};
 use crate::registry::format_device_id;
-use crate::session::{Inner, PongCheck};
+use crate::session::{Attempt, Inner, PongCheck};
 use crate::util::lock;
 
 /// First pause between failed `RESTART_CAPTURE` attempts; doubles up to the cap.
@@ -272,7 +272,7 @@ async fn auto_connect_once(inner: &Arc<Inner>, gap: Duration) {
         format!("connecting to {}", format_device_id(&candidate.device_id)),
     );
     if let Err(error) = inner
-        .establish(&op, candidate.device_id, None, quiet, false)
+        .establish(&op, candidate.device_id, Attempt::default(), quiet, false)
         .await
     {
         tracing::debug!("automatic connection failed: {error}");

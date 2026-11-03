@@ -71,7 +71,7 @@ describe('placement', () => {
         expect(paramsOf('device', 'device', 'apply', true)).toContain(DP.DEBUG_ENABLE)
     })
 
-    it('keeps encryption out of the device form until it has its own', () => {
+    it('keeps encryption out of the device form, since it has its own', () => {
         expect(paramsOf('device', 'device', 'apply', false)).not.toContain(DP.DATA_ENCRYPTION)
     })
 })
