@@ -222,6 +222,50 @@ export interface RoiScaleResult {
     restartError: ConfigError | null
 }
 
+/** Result of `get_device_info`. */
+export interface DeviceInfoView {
+    c5Identity: string
+    ag32Identity: string
+    bitstreamPrefix: string
+    ag32BootId: number
+    uartVersion: number
+    uptimeS: number
+    resetReason: number
+    lastFault: number
+    faultCount: number
+    bootNumber: number
+    trial: boolean
+    rolledBack: boolean
+    ag32Programmed: boolean
+    probeActive: boolean
+    logArmed: boolean
+    logRecording: boolean
+    logStored: boolean
+    logFull: boolean
+    logErasing: boolean
+}
+
+/** A firmware file that passed the local checks. */
+export interface FirmwareFile {
+    name: string
+    bytes: number
+    identity: string
+}
+
+/** Where a firmware update stands, internally tagged by `kind`. */
+export type UpdatePhase =
+    | { kind: 'sending' }
+    | { kind: 'receiving'; received: number; total: number }
+    | { kind: 'verifying' }
+    | { kind: 'restarting' }
+    | { kind: 'selfTest' }
+    | { kind: 'confirmed'; before: string; after: string }
+    | { kind: 'rolledBack'; error: number; detail: number }
+    | { kind: 'failed'; error: number | null; reason: string | null; text: string }
+    | { kind: 'cancelled' }
+    | { kind: 'held' }
+    | { kind: 'noOutcome' }
+
 /** Result of `get_build_info`. */
 export interface BuildInfo {
     embeddedSim: boolean

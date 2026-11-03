@@ -212,6 +212,10 @@ async fn auto_connect_once(inner: &Arc<Inner>, gap: Duration) {
     let candidate = {
         let session = lock(&inner.session);
 
+        if session.auto_connect_held {
+            return;
+        }
+
         // Not after a takeover either: the client serves one device, and a
         // connection to another would replace the notice the user has not
         // acted on yet.

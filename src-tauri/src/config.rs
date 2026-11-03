@@ -2,7 +2,9 @@
 //! values and a typed refusal.
 
 use client::{ClientError, NO_DETAIL, RoiScaleOutcome};
-use protocol::{CAPTURE_PARAMS, ConfigEntry, DEVICE_PARAMS, ParamDef, ParamKind, TARGET_STRING};
+use protocol::{
+    CAPTURE_PARAMS, ConfigEntry, DEVICE_PARAMS, ParamDef, ParamKind, ReasonCode, TARGET_STRING,
+};
 use serde::{Deserialize, Serialize};
 
 /// The two configure commands of the protocol.
@@ -176,9 +178,25 @@ pub struct ConfigError {
     pub text: String,
 }
 
+/// What a failed request says to the user. The device refuses nearly everything
+/// during an update, and its self-test takes a minute, so that one gets words.
+pub fn error_text(error: &ClientError) -> String {
+    if matches!(
+        error,
+        ClientError::Nack {
+            reason: ReasonCode::UpdateActive,
+            ..
+        }
+    ) {
+        "a firmware update or its self-test is running; try again when it is over".to_owned()
+    } else {
+        error.to_string()
+    }
+}
+
 impl From<ClientError> for ConfigError {
     fn from(error: ClientError) -> Self {
-        let text = error.to_string();
+        let text = error_text(&error);
 
         match error {
             ClientError::Nack { reason, detail, .. } => Self {

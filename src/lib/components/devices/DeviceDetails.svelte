@@ -7,6 +7,7 @@
     import { Action } from '$lib/state/action.svelte'
     import { client } from '$lib/state/client.svelte'
     import { statusLabel, type DeviceStatus } from '$lib/state/status'
+    import { update } from '$lib/state/update.svelte'
     import { Badge, Button, Panel, Switch } from '$lib/ui'
     import DeviceStatusGroup from './DeviceStatusGroup.svelte'
     import { formatRelative, lastSeenMs, primaryAction } from './devices'
@@ -104,7 +105,9 @@
 
         <div class="actions">
             {#if primary === 'disconnect'}
-                <Button busy={action.pending} onclick={() => action.run(disconnect)}>{m.devices_disconnect()}</Button>
+                <Button busy={action.pending} disabled={update.active} onclick={() => action.run(disconnect)}
+                    >{m.devices_disconnect()}</Button
+                >
             {:else if primary === 'pair'}
                 <Button variant="primary" onclick={() => (pairOpen = true)}>{m.devices_pair()}</Button>
             {:else}
@@ -194,7 +197,7 @@
                         </Button>
                     {/if}
 
-                    <Button variant="danger" disabled={action.pending} onclick={() => (forgetOpen = true)}>
+                    <Button variant="danger" disabled={action.pending || update.active} onclick={() => (forgetOpen = true)}>
                         {m.devices_forget()}
                     </Button>
                 </div>

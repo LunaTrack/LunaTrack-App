@@ -25,6 +25,18 @@ const ELF_SHA_OFFSET: usize = 176;
 /// Bytes of the ELF SHA-256 that the identity keeps (8 hexadecimal digits).
 const ELF_SHA_PREFIX_BYTES: usize = 4;
 
+/// Longest version in an identity: the C5 cuts it so that the dot and the hash
+/// fit the 32 bytes of the protocol's field.
+const IDENTITY_VERSION_BYTES: usize = 23;
+
+/// First byte of an ESP image.
+const IMAGE_MAGIC: u8 = 0xE9;
+
+/// Where the app description starts, and the word it starts with. A bootloader
+/// image has the first magic too, but not this.
+const APP_DESC_OFFSET: usize = 32;
+const APP_DESC_MAGIC: u32 = 0xABCD_5432;
+
 /// The C5 only waits this long for the TCP connection (`UPDATE_BEGIN`).
 const CONNECT_WAIT: Duration = Duration::from_secs(10);
 
@@ -38,7 +50,8 @@ const CLOSE_WAIT: Duration = Duration::from_secs(30);
 /// The C5 identity of an image file: the app description version (32 bytes at
 /// offset 48, NUL-terminated) and the first 4 bytes of the app ELF SHA-256 (at
 /// offset 176) in lower-case hex, joined by a dot, for example
-/// `1.2.0+g1a2b3c4.3fa81c02`.
+/// `1.2.0+g1a2b3c4.3fa81c02`. A version longer than 23 bytes is cut, as the C5
+/// cuts it.
 ///
 /// This is what the device reports in `DEVICE_INFO` and as the `target` of an
 /// update, so the caller can tell that the new image is the one running.
@@ -49,9 +62,40 @@ pub fn firmware_identity(image: &[u8]) -> Option<String> {
 
     // A short version is padded with NULs; a full 32-byte one has none.
     let end = field.iter().position(|&b| b == 0).unwrap_or(field.len());
-    let version = std::str::from_utf8(&field[..end]).ok()?;
+    let version = std::str::from_utf8(&field[..end.min(IDENTITY_VERSION_BYTES)]).ok()?;
 
     Some(format!("{version}.{}", to_hex(hash)))
+}
+
+/// Why a file cannot be a firmware update.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ImageRefusal {
+    /// It is not an ESP-IDF application image.
+    #[error(
+        "this file is not a C5 application image (use facial_v2.bin, not a bootloader or merged image)"
+    )]
+    NotAnApp,
+
+    /// The version in it cannot be read.
+    #[error("this image has no readable version")]
+    NoIdentity,
+}
+
+/// Checks that `image` can be an update and returns its C5 identity. The device
+/// checks the rest: the partition size and the image's own checksum.
+///
+/// # Errors
+/// Why the file cannot be used.
+pub fn inspect_image(image: &[u8]) -> Result<String, ImageRefusal> {
+    let app_magic = image
+        .get(APP_DESC_OFFSET..APP_DESC_OFFSET + 4)
+        .map(|word| u32::from_le_bytes([word[0], word[1], word[2], word[3]]));
+
+    if image.first() != Some(&IMAGE_MAGIC) || app_magic != Some(APP_DESC_MAGIC) {
+        return Err(ImageRefusal::NotAnApp);
+    }
+
+    firmware_identity(image).ok_or(ImageRefusal::NoIdentity)
 }
 
 /// Sends the update token and `image` to the C5 update socket at `addr`, then
@@ -137,13 +181,52 @@ mod tests {
     }
 
     #[test]
-    fn identity_accepts_a_version_without_terminator() {
-        // Property: a version that fills all 32 bytes is read whole.
+    fn identity_cuts_a_long_version_as_the_device_does() {
+        // Property: a version that fills all 32 bytes has no terminator, and the
+        // identity still fits the 32 bytes of the protocol's field.
         let version = [b'v'; VERSION_BYTES];
 
         let identity = firmware_identity(&image(512, &version)).unwrap();
 
-        assert_eq!(identity, format!("{}.3fa81c02", "v".repeat(VERSION_BYTES)));
+        assert_eq!(identity, format!("{}.3fa81c02", "v".repeat(23)));
+        assert_eq!(identity.len(), 32);
+    }
+
+    /// `image` with the marks of an application image.
+    fn app_image(version: &[u8]) -> Vec<u8> {
+        let mut image = image(512, version);
+        image[0] = IMAGE_MAGIC;
+        image[APP_DESC_OFFSET..APP_DESC_OFFSET + 4].copy_from_slice(&APP_DESC_MAGIC.to_le_bytes());
+
+        image
+    }
+
+    #[test]
+    fn inspection_accepts_an_application_image() {
+        // Property: an image with both marks yields its identity.
+        assert_eq!(
+            inspect_image(&app_image(b"1.2.0+g1a2b3c4")).as_deref(),
+            Ok("1.2.0+g1a2b3c4.3fa81c02")
+        );
+    }
+
+    #[test]
+    fn inspection_refuses_what_cannot_be_an_update() {
+        // Property: no magic, or a bootloader's image magic without the app
+        // description's, is refused here; an unreadable version too.
+        let mut bootloader = app_image(b"1.0");
+        bootloader[APP_DESC_OFFSET] = 0;
+
+        assert_eq!(
+            inspect_image(&image(512, b"1.0")),
+            Err(ImageRefusal::NotAnApp)
+        );
+        assert_eq!(inspect_image(&bootloader), Err(ImageRefusal::NotAnApp));
+        assert_eq!(inspect_image(&[]), Err(ImageRefusal::NotAnApp));
+        assert_eq!(
+            inspect_image(&app_image(&[0xFF, 0xFE, b'1'])),
+            Err(ImageRefusal::NoIdentity)
+        );
     }
 
     #[test]

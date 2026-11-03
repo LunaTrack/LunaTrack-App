@@ -1,5 +1,7 @@
 <script lang="ts">
-    import { enterSetup } from '$lib/api/commands'
+    import { untrack } from 'svelte'
+    import { enterSetup, getDeviceInfo } from '$lib/api/commands'
+    import type { DeviceInfoView } from '$lib/api/types'
     import { m } from '$lib/paraglide/messages'
     import { Action } from '$lib/state/action.svelte'
     import { bandWatch } from '$lib/state/bandWatch.svelte'
@@ -7,16 +9,22 @@
     import { captureOf, TARGET_GLOBAL, TARGET_STRING } from '$lib/state/config'
     import { config, ConfigDraft } from '$lib/state/config.svelte'
     import { settings } from '$lib/state/settings.svelte'
+    import { update } from '$lib/state/update.svelte'
     import { Button, ConfirmButton } from '$lib/ui'
     import ConfigActions from './ConfigActions.svelte'
+    import DeviceInfoGroup from './DeviceInfoGroup.svelte'
     import { DP, paramsOf } from './params'
     import ParamRows from './ParamRows.svelte'
     import SettingGroup from './SettingGroup.svelte'
     import SettingRow from './SettingRow.svelte'
+    import UpdateGroup from './UpdateGroup.svelte'
 
     const store = config.device
     const draft = new ConfigDraft(store)
     const setup = new Action()
+    const infoLoad = new Action()
+
+    let info = $state.raw<DeviceInfoView | null>(null)
 
     const capture = $derived(captureOf(client.session))
     const connected = $derived(capture !== null)
@@ -45,6 +53,34 @@
         return failure
     }
 
+    // A request asked for while another runs goes out after it, since the answer on its way may be too old.
+    let loadAgain = false
+
+    async function loadInfo() {
+        if (infoLoad.pending) {
+            loadAgain = true
+
+            return
+        }
+
+        info = (await infoLoad.run(getDeviceInfo)) ?? info
+
+        if (loadAgain) {
+            loadAgain = false
+            void loadInfo()
+        }
+    }
+
+    // Each connection may be to another device or another image, and so is each new update phase.
+    const phaseKind = $derived(update.phase?.kind)
+
+    $effect(() => {
+        void phaseKind
+
+        // Untracked: what the load itself changes must not start the next one.
+        if (connected) untrack(() => void loadInfo())
+    })
+
     // Connecting while this page is open must load the values too.
     $effect(() => {
         if (connected) return store.acquire()
@@ -70,7 +106,14 @@
     </div>
 {/if}
 
+<!-- An update goes through a restart, which must not hide how it is doing -->
+{#if connected || update.phase !== null}
+    <UpdateGroup {info} />
+{/if}
+
 {#if connected}
+    <DeviceInfoGroup {info} load={infoLoad} refresh={loadInfo} />
+
     <SettingGroup title={m.config_device_group()}>
         <ParamRows
             domain="device"
@@ -90,7 +133,7 @@
                 <ConfirmButton
                     label={m.config_enter_setup()}
                     confirmLabel={m.config_enter_setup_confirm()}
-                    disabled={setup.pending}
+                    disabled={setup.pending || update.active}
                     onConfirm={() => setup.run(enterSetup)}
                 />
             {/snippet}
@@ -116,7 +159,16 @@
         </SettingGroup>
     {/if}
 
-    <ConfigActions {store} {draft} saveKeys={[]} saveHint={m.config_save_device_hint()} {applyConfirm} {apply} floating />
+    <ConfigActions
+        {store}
+        {draft}
+        saveKeys={[]}
+        saveHint={m.config_save_device_hint()}
+        {applyConfirm}
+        {apply}
+        floating
+        disabled={update.active}
+    />
 {:else}
     <SettingGroup title={m.config_device_group()}>
         <p class="note">{m.config_device_not_connected()}</p>
