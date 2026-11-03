@@ -10,8 +10,6 @@
         draft: ConfigDraft
         /** What Save persists; empty for the whole domain. */
         saveKeys: ConfigKey[]
-        /** Says exactly what becomes the boot default. */
-        saveHint: string
         /** Ask before applying, with this question on the button after the first click. */
         applyConfirm?: string | null
         /** Replaces the plain draft Apply, for a form with something to add. */
@@ -27,7 +25,6 @@
         store,
         draft,
         saveKeys,
-        saveHint,
         applyConfirm = null,
         apply = () => draft.apply(),
         showApply = true,
@@ -91,7 +88,9 @@
         {/if}
     </div>
 
-    <p class="hint">{draft.dirty ? m.config_apply_before_save() : saveHint}</p>
+    {#if draft.dirty}
+        <p class="hint">{m.config_apply_before_save()}</p>
+    {/if}
 
     <!-- A failure that names a field shows at that field -->
     {#if store.error !== null && store.errorKey === null}

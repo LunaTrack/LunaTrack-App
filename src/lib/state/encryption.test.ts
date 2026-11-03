@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { couldAsk, policyStep } from './encryption'
+import { couldAsk, policyBlock, policyStep } from './encryption'
 
 describe('policyStep', () => {
     it('applies a raise at once', () => {
@@ -16,6 +16,29 @@ describe('policyStep', () => {
 
     it('has nothing to do for the policy in effect', () => {
         expect(policyStep(1, 1)).toBe('none')
+    })
+})
+
+describe('policyBlock', () => {
+    const free = { policy: 1, pending: false, updating: false, connected: true }
+
+    // Property: the control is free only when all of its conditions hold.
+    it('leaves a read policy on a quiet connection free', () => {
+        expect(policyBlock(free)).toBeNull()
+        expect(policyBlock({ ...free, policy: 0 })).toBeNull()
+    })
+
+    // Property: each condition that disables the control is named, so a stuck control says what holds it.
+    it('names each reason', () => {
+        expect(policyBlock({ ...free, updating: true })).toBe('updating')
+        expect(policyBlock({ ...free, pending: true })).toBe('changing')
+        expect(policyBlock({ ...free, connected: false })).toBe('connection')
+        expect(policyBlock({ ...free, policy: null })).toBe('unread')
+    })
+
+    // Property: a change replaces the connection, which must read as the change and not as a lost connection.
+    it('prefers a running change over the connection it replaces', () => {
+        expect(policyBlock({ ...free, pending: true, connected: false })).toBe('changing')
     })
 })
 

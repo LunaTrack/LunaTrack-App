@@ -132,7 +132,7 @@ impl Client {
         Ok(PolicyOutcome {
             reconnected: result.is_ok(),
             next_connection: false,
-            reconnect_error: result.err().map(|error| error.to_string()),
+            reconnect_error: result.err().map(|error| error.user_text()),
         })
     }
 

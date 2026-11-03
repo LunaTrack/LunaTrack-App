@@ -36,25 +36,19 @@
     })
 </script>
 
-<section class="group">
-    <header>
-        <h3>{m.sessions_heading()}</h3>
+<div class="group">
+    <div class="actions">
+        {#if others}
+            <ConfirmButton
+                label={m.sessions_revoke_others()}
+                confirmLabel={m.sessions_revoke_others_confirm()}
+                disabled={busy}
+                onConfirm={() => remove(null)}
+            />
+        {/if}
 
-        <div class="actions">
-            {#if others}
-                <ConfirmButton
-                    label={m.sessions_revoke_others()}
-                    confirmLabel={m.sessions_revoke_others_confirm()}
-                    disabled={busy}
-                    onConfirm={() => remove(null)}
-                />
-            {/if}
-
-            <Button size="sm" busy={load.pending} disabled={busy} onclick={refresh}>{m.sessions_refresh()}</Button>
-        </div>
-    </header>
-
-    <p class="note">{m.sessions_note()}</p>
+        <Button size="sm" busy={load.pending} disabled={busy} onclick={refresh}>{m.sessions_refresh()}</Button>
+    </div>
 
     {#if load.error}
         <p class="error" role="alert">{load.error}</p>
@@ -96,41 +90,19 @@
             </tbody>
         </table>
     {/if}
-</section>
+</div>
 
 <style>
     .group {
         display: grid;
         gap: var(--s-3);
-        padding-top: var(--s-4);
-        border-top: 1px solid var(--twilight);
-    }
-
-    header {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        flex-wrap: wrap;
-        gap: var(--s-2) var(--s-3);
-    }
-
-    h3 {
-        color: var(--ink-dim);
-        font-family: var(--font-body);
-        font-size: var(--fs-sm);
-        font-weight: 500;
-        letter-spacing: 0;
     }
 
     .actions {
         display: flex;
         flex-wrap: wrap;
+        justify-content: flex-end;
         gap: var(--s-2);
-    }
-
-    .note {
-        color: var(--ink-dim);
-        font-size: var(--fs-sm);
     }
 
     .error {

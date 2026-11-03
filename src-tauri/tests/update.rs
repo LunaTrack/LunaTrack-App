@@ -58,7 +58,7 @@ fn other_files_are_refused_with_a_reason() {
     assert!(
         read_firmware(&file.0)
             .expect_err("refused")
-            .contains("not a C5")
+            .contains("not a firmware update")
     );
 }
 
@@ -72,8 +72,8 @@ fn a_missing_file_is_a_reason_too() {
 
 #[test]
 fn the_refusal_of_a_running_update_gets_words() {
-    // Property: requests refused during a self-test explain themselves; others
-    // keep the device's text.
+    // Property: requests refused during a self-test explain themselves, and the
+    // UI text of a refusal is ours, not the device's protocol text.
     let nack = |reason| ClientError::Nack {
         reason,
         detail: 0xFF,
@@ -81,5 +81,8 @@ fn the_refusal_of_a_running_update_gets_words() {
     };
 
     assert!(error_text(&nack(ReasonCode::UpdateActive)).contains("self-test"));
-    assert!(error_text(&nack(ReasonCode::Busy)).contains("from the device"));
+    assert_eq!(
+        error_text(&nack(ReasonCode::Busy)),
+        "the device is busy; try again"
+    );
 }

@@ -105,7 +105,7 @@ fn failure(error: &ClientError) -> UpdatePhase {
     UpdatePhase::Failed {
         error: None,
         reason: error.reason().map(|reason| reason.name().to_owned()),
-        text: error.to_string(),
+        text: error.user_text(),
     }
 }
 

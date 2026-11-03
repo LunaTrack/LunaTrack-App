@@ -18,7 +18,7 @@
 </script>
 
 <SettingGroup title={m.settings_group_display()}>
-    <SettingRow label={m.settings_text_size()} hint={m.settings_text_size_hint()}>
+    <SettingRow label={m.settings_text_size()}>
         {#snippet children()}
             <NumberStepper
                 value={percent}
@@ -34,7 +34,7 @@
         {/snippet}
     </SettingRow>
 
-    <SettingRow label={m.settings_reduce_motion()} hint={m.settings_reduce_motion_hint()}>
+    <SettingRow label={m.settings_reduce_motion()}>
         {#snippet children({ labelId })}
             <Switch
                 checked={settings.value.reduceMotion}
@@ -50,7 +50,7 @@
 </SettingGroup>
 
 <SettingGroup title={m.settings_group_language()}>
-    <SettingRow label={m.settings_language()} hint={m.settings_language_hint()}>
+    <SettingRow label={m.settings_language()}>
         {#snippet children()}
             <Segmented
                 bind:value={() => settings.value.locale, locale => void settings.update({ locale })}

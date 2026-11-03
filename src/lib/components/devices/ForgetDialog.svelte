@@ -15,7 +15,7 @@
     <p>{m.devices_forget_body()}</p>
 
     {#snippet actions()}
-        <Button variant="quiet" onclick={() => (open = false)}>{m.common_cancel()}</Button>
+        <Button onclick={() => (open = false)}>{m.common_cancel()}</Button>
 
         <Button
             variant="danger"

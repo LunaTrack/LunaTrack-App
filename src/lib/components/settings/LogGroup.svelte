@@ -23,7 +23,7 @@
     <div class="bar">
         <p class="count num">{m.log_count({ count: client.log.length })}</p>
 
-        <Button variant="quiet" size="sm" disabled={client.log.length === 0} onclick={() => client.clearLog()}>
+        <Button size="sm" disabled={client.log.length === 0} onclick={() => client.clearLog()}>
             {m.log_clear()}
         </Button>
     </div>

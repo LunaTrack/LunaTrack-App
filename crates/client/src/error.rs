@@ -73,7 +73,7 @@ pub enum ClientError {
     /// The device answered a request for encrypted data with plaintext, so the
     /// connection was not used.
     #[error(
-        "the device did not enable data encryption; connect without encryption or raise DATA_ENCRYPTION on the device"
+        "the device did not enable data encryption; connect without encryption or turn its encryption on from another PC"
     )]
     EncryptionNotEnabled,
 
@@ -95,6 +95,29 @@ pub enum ClientError {
 }
 
 impl ClientError {
+    /// The error in words for someone who has not read the protocol. `Display`
+    /// keeps the protocol's names, for logs.
+    pub fn user_text(&self) -> String {
+        match self {
+            Self::Io(text) => format!("network or file error: {text}"),
+            Self::Rejected { reason, .. } => {
+                format!(
+                    "the device refused the connection: {}",
+                    refusal_words(*reason)
+                )
+            }
+            Self::Nack { reason, .. } => refusal_words(*reason).to_owned(),
+            Self::Disconnected => "the connection ended".to_owned(),
+            Self::Busy(why) => (*why).to_owned(),
+            Self::Protocol(_) => {
+                "the device gave an answer LunaTrack does not understand".to_owned()
+            }
+            Self::Registry(text) => format!("cannot read or save the paired devices: {text}"),
+            Self::Shutdown => "LunaTrack is closing".to_owned(),
+            other => other.to_string(),
+        }
+    }
+
     /// The device's reason code, for `Rejected`, `InUse` and `Nack`.
     pub fn reason(&self) -> Option<ReasonCode> {
         match self {
@@ -120,6 +143,29 @@ pub fn reason_name(reason: ReasonCode) -> &'static str {
 pub const NO_DETAIL: u8 = 0xFF;
 
 /// `, entry N` when a `NACK` names a configure entry, else nothing.
+fn refusal_words(reason: ReasonCode) -> &'static str {
+    match reason {
+        ReasonCode::Ok => "the device gave no reason",
+        ReasonCode::BadProof => "the device key or the stored pairing does not match; pair again",
+        ReasonCode::UnknownSession => "the device no longer knows this PC; pair again",
+        ReasonCode::StaleNonce => "the attempt took too long; try again",
+        ReasonCode::WrongDevice => "a different device answered",
+        ReasonCode::Unsupported => {
+            "the device does not support this; its firmware may be out of date"
+        }
+        ReasonCode::Busy => "the device is busy; try again",
+        ReasonCode::Failed => "the device could not do this",
+        ReasonCode::Timeout => "the device timed out",
+        ReasonCode::InvalidState => "the device cannot do this right now",
+        ReasonCode::InvalidParam => "the device does not accept this value",
+        ReasonCode::Denied => "the device does not allow this",
+        ReasonCode::UpdateActive => {
+            "a firmware update or its self-test is running; try again when it is over"
+        }
+        ReasonCode::InUse => "another PC is using the device",
+    }
+}
+
 fn entry_suffix(detail: u8) -> String {
     if detail == NO_DETAIL {
         String::new()
@@ -151,6 +197,39 @@ mod tests {
             text: "pending".to_owned(),
         };
         assert_eq!(error.to_string(), "request refused: BUSY (pending)");
+    }
+
+    #[test]
+    fn user_text_uses_no_protocol_names() {
+        // Property: whatever the device refuses with, the user reads no reason
+        // code, while the log keeps it through `Display`.
+        for code in 0..=13 {
+            let reason = ReasonCode::try_from(code).expect("a known reason code");
+            let error = ClientError::Nack {
+                reason,
+                detail: 2,
+                text: "out of range".to_owned(),
+            };
+
+            assert!(!error.user_text().contains(reason.name()));
+            assert!(error.to_string().contains(reason.name()));
+        }
+    }
+
+    #[test]
+    fn user_text_keeps_the_prefixes_the_ui_matches() {
+        // Property: isInUseError and isEncryptionRefusedError in
+        // src/lib/api/commands.ts still recognize these two.
+        let in_use = ClientError::InUse {
+            holder: "other-pc".to_owned(),
+        };
+
+        assert!(in_use.user_text().starts_with("device in use by "));
+        assert!(
+            ClientError::EncryptionNotEnabled
+                .user_text()
+                .starts_with("the device did not enable data encryption")
+        );
     }
 
     #[test]

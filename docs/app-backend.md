@@ -39,7 +39,7 @@ The Svelte frontend (M6) uses these commands, and M7 drove them end to end; see 
 | --- | --- |
 | [`lib.rs`](../crates/client/src/lib.rs) | Crate docs and the public re-exports. Modules `packets`, `receiver`, `supervisor` and `util` are private. |
 | [`config.rs`](../crates/client/src/config.rs) | `ClientConfig`, `Timing`, `DEFAULT_DISCOVERY_PORT`, `DEFAULT_CONTROL_PORT`. |
-| [`error.rs`](../crates/client/src/error.rs) | `ClientError`. It serializes to its `Display` text. `reason_name` maps a reason code to its spec name. |
+| [`error.rs`](../crates/client/src/error.rs) | `ClientError`. It serializes to its `Display` text, which keeps the protocol's names; `user_text` says the error for the UI. `reason_name` maps a reason code to its spec name. |
 | [`packets.rs`](../crates/client/src/packets.rs) | DEBUG lines for control packets and drops (section 11.6). Private. |
 | [`events.rs`](../crates/client/src/events.rs) | UI-facing types: `ClientEvent`, `DeviceView`, `SessionState`, `SessionView`, `StatsView`, `StreamStatsView`, `ControlStatsView`, `LeftOutReason`, `StatusView`, `CameraStatusView`, `StatusCountersView`, `DeviceEvent`, `LogLine`, `LogLevel`, `CaptureView`, `FrameUpdate`. |
 | [`registry.rs`](../crates/client/src/registry.rs) | `Registry` (the `devices.json` file), `KnownDevice`, `format_device_id`, `parse_device_id`, `format_session_id`, `parse_session_id`. |
@@ -743,7 +743,7 @@ The epoch values are `u16`, and JavaScript receives them as numbers.
 
 ### 10.2 Errors
 
-Every command returns `Result<T, CommandError>`. `CommandError` is `#[serde(transparent)]`, so `invoke` rejects with a bare string: the `ClientError` `Display` text, or the parse message. An `UPDATE_ACTIVE` refusal instead says that an update or its self-test runs (`config::error_text`), since nearly every request gets it for that minute. The rejection is a `string`, not an `Error` object, so the UI must not read `.message` from it.
+Every command returns `Result<T, CommandError>`. `CommandError` is `#[serde(transparent)]`, so `invoke` rejects with a bare string: `ClientError::user_text`, which says the error without protocol names, or the parse message. `config::error_text` logs the `Display` text for developers. The rejection is a `string`, not an `Error` object, so the UI must not read `.message` from it.
 
 ### 10.3 The `client-event` event
 

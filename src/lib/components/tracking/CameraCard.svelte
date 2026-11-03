@@ -3,6 +3,7 @@
     import Settings from '@lucide/svelte/icons/settings'
     import { m } from '$lib/paraglide/messages'
     import { client } from '$lib/state/client.svelte'
+    import { settings } from '$lib/state/settings.svelte'
     import { cameraWarning, leftOutLabel } from '$lib/state/status'
     import { captureOf } from '$lib/state/config'
     import { Badge, Button } from '$lib/ui'
@@ -53,14 +54,16 @@
         <dt>{m.tracking_stat_decoded_fps()}</dt>
         <dd class="num">{stats?.decodeFps.toFixed(1) ?? '-'}</dd>
 
-        <dt>{m.tracking_stat_records()}</dt>
-        <dd class="num">{stats?.recordsPerS.toFixed(0) ?? '-'}</dd>
-
-        <dt>{m.tracking_stat_lost_chunks()}</dt>
-        <dd class="num">{stats?.chunksLost ?? '-'}</dd>
-
         <dt>{m.tracking_stat_discarded()}</dt>
         <dd class="num">{stats?.framesDiscarded ?? '-'}</dd>
+
+        {#if settings.value.developerMode}
+            <dt>{m.tracking_stat_records()}</dt>
+            <dd class="num">{stats?.recordsPerS.toFixed(0) ?? '-'}</dd>
+
+            <dt>{m.tracking_stat_lost_chunks()}</dt>
+            <dd class="num">{stats?.chunksLost ?? '-'}</dd>
+        {/if}
     </dl>
 
     <!-- Mounted while open: a popup loads its values and starts its timers when it appears -->

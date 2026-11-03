@@ -1,12 +1,12 @@
 <script lang="ts">
     import { m } from '$lib/paraglide/messages'
     import { client } from '$lib/state/client.svelte'
-    import { TARGET_GLOBAL } from '$lib/state/config'
+    import { captureOf, TARGET_GLOBAL } from '$lib/state/config'
     import { config } from '$lib/state/config.svelte'
-    import { couldAsk, policyStep } from '$lib/state/encryption'
+    import { couldAsk, policyBlock, policyStep, type PolicyBlock } from '$lib/state/encryption'
     import { encryption } from '$lib/state/encryption.svelte'
     import { update } from '$lib/state/update.svelte'
-    import { Button, Dialog, Segmented } from '$lib/ui'
+    import { Badge, Button, Dialog, Segmented } from '$lib/ui'
     import { DP } from './params'
     import SettingGroup from './SettingGroup.svelte'
     import SettingRow from './SettingRow.svelte'
@@ -17,6 +17,8 @@
     const policy = $derived(typeof value === 'number' ? value : null)
     const outcome = $derived(encryption.outcomeOf(deviceId))
     const error = $derived(encryption.errorOf(deviceId))
+    const connected = $derived(captureOf(client.session) !== null)
+    const block = $derived(policyBlock({ policy, pending: encryption.pending, updating: update.active, connected }))
 
     const options = [
         { value: '0', label: m.encryption_off() },
@@ -27,6 +29,20 @@
     // The lowered policy waiting for the user's answer.
     let lowering = $state<number | null>(null)
     let confirmOpen = $state(false)
+
+    /** What holds the control, in words. */
+    function blockText(reason: PolicyBlock): string {
+        switch (reason) {
+            case 'updating':
+                return m.encryption_block_updating()
+            case 'changing':
+                return m.encryption_block_changing()
+            case 'connection':
+                return m.encryption_block_connection()
+            case 'unread':
+                return m.encryption_block_unread()
+        }
+    }
 
     function apply(next: number, loweringConfirmed = false) {
         if (deviceId !== null) void encryption.apply(deviceId, next, loweringConfirmed)
@@ -47,12 +63,16 @@
 </script>
 
 <SettingGroup title={m.config_encryption()}>
-    <SettingRow label={m.encryption_policy()} hint={m.encryption_policy_hint()}>
+    <SettingRow label={m.encryption_policy()} hint={block !== null ? blockText(block) : m.encryption_policy_hint()}>
         {#snippet children()}
+            {#if block === 'unread'}
+                <Button size="sm" onclick={() => config.device.load()}>{m.encryption_read_again()}</Button>
+            {/if}
+
             <Segmented
                 bind:value={() => String(policy ?? ''), next => choose(Number(next))}
                 {options}
-                disabled={policy === null || encryption.pending || update.active}
+                disabled={block !== null}
                 aria-label={m.encryption_policy()}
             />
         {/snippet}
@@ -60,14 +80,20 @@
 
     <SettingRow label={m.encryption_this_connection()}>
         {#snippet children()}
-            <span class="state">{client.session?.encrypted ? m.status_encrypted() : m.status_not_encrypted()}</span>
+            {#if connected}
+                {#if client.session?.encrypted}
+                    <Badge tone="ok">{m.status_encrypted()}</Badge>
+                {:else}
+                    <Badge tone="warn">{m.status_not_encrypted()}</Badge>
+                {/if}
+            {/if}
         {/snippet}
     </SettingRow>
 
     {#if policy !== null && device !== undefined && couldAsk(policy, device.encryptData)}
-        <SettingRow label={m.encryption_not_asking()} hint={m.encryption_not_asking_hint()}>
+        <SettingRow label={m.encryption_not_asking()}>
             {#snippet children()}
-                <Button size="sm" busy={encryption.pending} disabled={update.active} onclick={() => apply(policy)}>
+                <Button size="sm" busy={encryption.pending} disabled={update.active || !connected} onclick={() => apply(policy)}>
                     {m.encryption_ask()}
                 </Button>
             {/snippet}
@@ -89,7 +115,7 @@
     <p>{lowering === 0 ? m.encryption_off_body() : m.encryption_allow_body()}</p>
 
     {#snippet actions()}
-        <Button variant="quiet" onclick={() => (confirmOpen = false)}>{m.common_cancel()}</Button>
+        <Button onclick={() => (confirmOpen = false)}>{m.common_cancel()}</Button>
 
         <Button
             variant="danger"
@@ -105,7 +131,6 @@
 </Dialog>
 
 <style>
-    .state,
     .note {
         color: var(--ink-dim);
         font-size: var(--fs-sm);

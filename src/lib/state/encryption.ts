@@ -14,6 +14,28 @@ export function policyStep(next: number, current: number): PolicyStep {
     return next === 0 ? 'confirmOff' : 'confirmAllow'
 }
 
+/** Why the policy cannot be changed right now. */
+export type PolicyBlock = 'updating' | 'changing' | 'connection' | 'unread'
+
+/**
+ * Decide whether the policy can be changed, and if not, why.
+ *
+ * @param state What the control depends on.
+ * @returns The reason, or null when it can be changed.
+ */
+export function policyBlock(state: {
+    policy: number | null
+    pending: boolean
+    updating: boolean
+    connected: boolean
+}): PolicyBlock | null {
+    if (state.updating) return 'updating'
+    if (state.pending) return 'changing'
+    if (!state.connected) return 'connection'
+
+    return state.policy === null ? 'unread' : null
+}
+
 /**
  * Whether this PC could have encryption by asking for it. It stops asking when encryption is off, and another PC may
  * have turned it back on since.
