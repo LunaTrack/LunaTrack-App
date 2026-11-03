@@ -416,10 +416,8 @@
             <p class="error" role="alert">{m.config_roi_close_again()}</p>
         {/if}
 
-        <p class="hint">{m.config_roi_hint()}</p>
-
         <div class="buttons">
-            <Button variant="quiet" disabled={busy || opening === null} onclick={reset}>{m.config_roi_reset()}</Button>
+            <Button disabled={busy || opening === null} onclick={reset}>{m.config_roi_reset()}</Button>
             <Button variant="secondary" disabled={busy} onclick={discard}>{m.config_roi_discard()}</Button>
             <Button variant="primary" disabled={busy || opening === null} onclick={save}>{m.config_roi_save()}</Button>
         </div>
@@ -505,11 +503,6 @@
         &:disabled {
             color: var(--ink-faint);
         }
-    }
-
-    .hint {
-        color: var(--ink-faint);
-        font-size: var(--fs-sm);
     }
 
     .error {

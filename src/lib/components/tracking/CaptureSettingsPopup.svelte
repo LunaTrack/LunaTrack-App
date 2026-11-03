@@ -36,12 +36,7 @@
             {capture}
         />
 
-        <ConfigActions
-            {store}
-            {draft}
-            saveKeys={[{ param: PARAM_WILDCARD, target: TARGET_GLOBAL }]}
-            saveHint={m.config_save_global_hint()}
-        />
+        <ConfigActions {store} {draft} saveKeys={[{ param: PARAM_WILDCARD, target: TARGET_GLOBAL }]} />
     </div>
 </Dialog>
 

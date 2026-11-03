@@ -1,7 +1,6 @@
 <script lang="ts">
     import { untrack } from 'svelte'
-    import { enterSetup, getDeviceInfo } from '$lib/api/commands'
-    import type { DeviceInfoView } from '$lib/api/types'
+    import { enterSetup } from '$lib/api/commands'
     import { m } from '$lib/paraglide/messages'
     import { Action } from '$lib/state/action.svelte'
     import { bandWatch } from '$lib/state/bandWatch.svelte'
@@ -13,23 +12,22 @@
     import { update } from '$lib/state/update.svelte'
     import { Button, ConfirmButton } from '$lib/ui'
     import ConfigActions from './ConfigActions.svelte'
-    import DeviceInfoGroup from './DeviceInfoGroup.svelte'
     import EncryptionGroup from './EncryptionGroup.svelte'
     import { DP, paramsOf } from './params'
     import ParamRows from './ParamRows.svelte'
     import SettingGroup from './SettingGroup.svelte'
     import SettingRow from './SettingRow.svelte'
-    import UpdateGroup from './UpdateGroup.svelte'
 
     const store = config.device
     const draft = new ConfigDraft(store)
     const setup = new Action()
-    const infoLoad = new Action()
-
-    let info = $state.raw<DeviceInfoView | null>(null)
 
     const capture = $derived(captureOf(client.session))
     const connected = $derived(capture !== null)
+    const sessionKind = $derived(client.session?.state.kind)
+
+    // A connection on its way back keeps the form, or the page would shrink and lose its scroll position.
+    const shown = $derived(connected || encryption.pending || sessionKind === 'connecting' || sessionKind === 'recovering')
     const ordinary = paramsOf('device', 'device', 'apply', false)
     const developer = paramsOf('device', 'device', 'apply', true)
 
@@ -54,34 +52,6 @@
 
         return failure
     }
-
-    // A request asked for while another runs goes out after it, since the answer on its way may be too old.
-    let loadAgain = false
-
-    async function loadInfo() {
-        if (infoLoad.pending) {
-            loadAgain = true
-
-            return
-        }
-
-        info = (await infoLoad.run(getDeviceInfo)) ?? info
-
-        if (loadAgain) {
-            loadAgain = false
-            void loadInfo()
-        }
-    }
-
-    // Each connection may be to another device or another image, and so is each new update phase.
-    const phaseKind = $derived(update.phase?.kind)
-
-    $effect(() => {
-        void phaseKind
-
-        // Untracked: what the load itself changes must not start the next one.
-        if (connected) untrack(() => void loadInfo())
-    })
 
     // Each connection ends what the last policy change had to say. Untracked: its result arrives while connected.
     const deviceId = $derived(client.session?.deviceId)
@@ -117,14 +87,7 @@
     </div>
 {/if}
 
-<!-- An update goes through a restart, which must not hide how it is doing -->
-{#if connected || update.phase !== null}
-    <UpdateGroup {info} />
-{/if}
-
-{#if connected}
-    <DeviceInfoGroup {info} load={infoLoad} refresh={loadInfo} />
-
+{#if shown}
     <SettingGroup title={m.config_device_group()}>
         <ParamRows
             domain="device"
@@ -133,7 +96,7 @@
             {target}
             read={(param, id) => draft.value(param, id)}
             write={(param, id, value) => draft.edit(param, id, value)}
-            disabled={draft.pending}
+            disabled={draft.pending || !connected}
             {capture}
         />
     </SettingGroup>
@@ -144,7 +107,7 @@
                 <ConfirmButton
                     label={m.config_enter_setup()}
                     confirmLabel={m.config_enter_setup_confirm()}
-                    disabled={setup.pending || update.active}
+                    disabled={setup.pending || update.active || !connected}
                     onConfirm={() => setup.run(enterSetup)}
                 />
             {/snippet}
@@ -166,22 +129,13 @@
                 {target}
                 read={(param, id) => draft.value(param, id)}
                 write={(param, id, value) => draft.edit(param, id, value)}
-                disabled={draft.pending}
+                disabled={draft.pending || !connected}
                 {capture}
             />
         </SettingGroup>
     {/if}
 
-    <ConfigActions
-        {store}
-        {draft}
-        saveKeys={[]}
-        saveHint={m.config_save_device_hint()}
-        {applyConfirm}
-        {apply}
-        floating
-        disabled={update.active}
-    />
+    <ConfigActions {store} {draft} saveKeys={[]} {applyConfirm} {apply} floating disabled={update.active || !connected} />
 {:else}
     <SettingGroup title={m.config_device_group()}>
         <p class="note">{m.config_device_not_connected()}</p>

@@ -89,11 +89,11 @@
         }
 
         &.danger {
-            background: transparent;
+            background: color-mix(in oklab, var(--bad) 18%, transparent);
             color: var(--bad);
 
             &:hover:not(:disabled) {
-                background: color-mix(in oklab, var(--bad) 14%, transparent);
+                background: color-mix(in oklab, var(--bad) 28%, transparent);
             }
         }
 

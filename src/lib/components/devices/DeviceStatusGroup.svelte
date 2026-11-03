@@ -1,10 +1,12 @@
 <script lang="ts">
+    import { untrack } from 'svelte'
     import { getStatus } from '$lib/api/commands'
     import type { StatusView } from '$lib/api/types'
     import { m } from '$lib/paraglide/messages'
     import { Action } from '$lib/state/action.svelte'
     import { client } from '$lib/state/client.svelte'
     import { captureAvailability } from '$lib/state/reducer'
+    import { settings } from '$lib/state/settings.svelte'
     import { cameraStatusLabel, captureLabel } from '$lib/state/status'
     import { Button, Collapsible } from '$lib/ui'
 
@@ -40,14 +42,17 @@
         const result = await action.run(getStatus)
         if (result !== undefined) status = result
     }
+
+    // Untracked: what the read itself changes must not start the next one.
+    $effect(() => {
+        if (available) untrack(() => void read())
+    })
 </script>
 
-<section class="group">
-    <header>
-        <h3>{m.status_heading()}</h3>
-
+<div class="group">
+    <div class="actions">
         <Button size="sm" busy={action.pending} disabled={!available} onclick={read}>{m.status_read()}</Button>
-    </header>
+    </div>
 
     {#if action.error}
         <p class="error" role="alert">{action.error}</p>
@@ -57,9 +62,6 @@
         <dl>
             <dt>{m.status_capture()}</dt>
             <dd>{captureLabel(status.capture)}</dd>
-
-            <dt>{m.status_epoch()}</dt>
-            <dd class="num">{status.epoch}</dd>
 
             <dt>{m.status_encryption()}</dt>
             <dd>{status.encrypted ? m.status_encrypted() : m.status_not_encrypted()}</dd>
@@ -75,45 +77,39 @@
             <dt>{m.status_wifi_link()}</dt>
             <dd class="num">{m.status_wifi_link_value({ channel: status.channel, phy: status.phy })}</dd>
 
-            <dt>{m.status_min_free_heap()}</dt>
-            <dd class="num">{m.status_min_free_heap_value({ kib: Math.floor(status.minFreeHeap / 1024) })}</dd>
+            {#if settings.value.developerMode}
+                <dt>{m.status_epoch()}</dt>
+                <dd class="num">{status.epoch}</dd>
+
+                <dt>{m.status_min_free_heap()}</dt>
+                <dd class="num">{m.status_min_free_heap_value({ kib: Math.floor(status.minFreeHeap / 1024) })}</dd>
+            {/if}
         </dl>
 
-        <Collapsible>
-            {#snippet title()}{m.status_counters()}{/snippet}
+        {#if settings.value.developerMode}
+            <Collapsible>
+                {#snippet title()}{m.status_counters()}{/snippet}
 
-            <dl>
-                {#each counters as [label, value] (label)}
-                    <dt>{label}</dt>
-                    <dd class="num">{value}</dd>
-                {/each}
-            </dl>
-        </Collapsible>
+                <dl>
+                    {#each counters as [label, value] (label)}
+                        <dt>{label}</dt>
+                        <dd class="num">{value}</dd>
+                    {/each}
+                </dl>
+            </Collapsible>
+        {/if}
     {/if}
-</section>
+</div>
 
 <style>
     .group {
         display: grid;
         gap: var(--s-3);
-        padding-top: var(--s-4);
-        border-top: 1px solid var(--twilight);
     }
 
-    header {
+    .actions {
         display: flex;
-        align-items: center;
-        justify-content: space-between;
-        flex-wrap: wrap;
-        gap: var(--s-2) var(--s-3);
-    }
-
-    h3 {
-        color: var(--ink-dim);
-        font-family: var(--font-body);
-        font-size: var(--fs-sm);
-        font-weight: 500;
-        letter-spacing: 0;
+        justify-content: flex-end;
     }
 
     .error {

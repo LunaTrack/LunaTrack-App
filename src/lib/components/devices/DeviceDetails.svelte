@@ -16,7 +16,7 @@
     import { client } from '$lib/state/client.svelte'
     import { statusLabel, type DeviceStatus } from '$lib/state/status'
     import { update } from '$lib/state/update.svelte'
-    import { Badge, Button, ConfirmButton, Panel, Switch } from '$lib/ui'
+    import { Badge, Button, ConfirmButton, Dialog, Panel, Switch } from '$lib/ui'
     import DeviceStatusGroup from './DeviceStatusGroup.svelte'
     import { formatRelative, lastSeenMs, primaryAction } from './devices'
     import ForgetDialog from './ForgetDialog.svelte'
@@ -41,6 +41,8 @@
     let pairOpen = $state(false)
     let forgetOpen = $state(false)
     let takeoverOpen = $state(false)
+    let statusOpen = $state(false)
+    let sessionsOpen = $state(false)
     let withoutEncryption = false
 
     // Bumped when saving the switch failed, to rebuild it from the real value.
@@ -48,13 +50,6 @@
 
     // An active device that this client is not connected to is serving another PC.
     const heldElsewhere = $derived(device.active && !device.connected)
-
-    const epoch = $derived.by(() => {
-        const session = client.session
-        if (session?.deviceId !== device.deviceId || session.state.kind !== 'connected') return null
-
-        return session.state.epoch
-    })
 
     // Set when another PC took this device over, or this device's session was connected from elsewhere.
     const takenOver = $derived.by(() => {
@@ -69,6 +64,14 @@
     const primary = $derived(primaryAction(device))
 
     const ping = $derived(device.connected ? (client.stats?.control.pingRttMs ?? null) : null)
+
+    // Both popups talk to the connected device, and have nothing to show without it.
+    $effect(() => {
+        if (device.connected) return
+
+        statusOpen = false
+        sessionsOpen = false
+    })
 
     async function toggleAutoConnect(enabled: boolean) {
         const done = await autoAction.run(async () => {
@@ -151,9 +154,6 @@
         {/if}
 
         <dl>
-            <dt>{m.devices_detail_status()}</dt>
-            <dd>{statusLabel(status.kind)}</dd>
-
             {#if device.inUseBy !== null}
                 <dt>{m.devices_detail_used_by()}</dt>
                 <dd>{device.inUseBy}</dd>
@@ -164,11 +164,6 @@
 
             <dt>{m.devices_detail_id()}</dt>
             <dd class="num id">{device.deviceId}</dd>
-
-            {#if epoch !== null}
-                <dt>{m.devices_detail_epoch()}</dt>
-                <dd class="num">{epoch}</dd>
-            {/if}
 
             {#if ping !== null}
                 <dt>{m.devices_detail_ping()}</dt>
@@ -182,19 +177,15 @@
         </dl>
 
         {#if device.connected}
-            <!-- Keyed so a reading never shows under another device's name -->
-            {#key device.deviceId}
-                <DeviceStatusGroup />
-                <SessionTable />
-            {/key}
+            <div class="actions">
+                <Button onclick={() => (statusOpen = true)}>{m.status_heading()}</Button>
+                <Button onclick={() => (sessionsOpen = true)}>{m.sessions_manage()}</Button>
+            </div>
         {/if}
 
         {#if device.paired}
             <div class="auto">
-                <div>
-                    <p id="auto-connect-label">{m.devices_auto_connect()}</p>
-                    <p class="hint">{m.devices_auto_connect_hint()}</p>
-                </div>
+                <p id="auto-connect-label">{m.devices_auto_connect()}</p>
 
                 {#key switchReset}
                     <Switch
@@ -218,11 +209,7 @@
                     {#if !device.needsPairing}
                         <!-- A connected tracker stops announcing itself, so it drops out of discovery after a few
                              seconds; pairing still reaches it by probing its known address -->
-                        <Button
-                            variant="quiet"
-                            disabled={!device.discovered && !device.connected}
-                            onclick={() => (pairOpen = true)}
-                        >
+                        <Button disabled={!device.discovered && !device.connected} onclick={() => (pairOpen = true)}>
                             {m.devices_repair()}
                         </Button>
                     {/if}
@@ -235,6 +222,19 @@
         {/if}
     </div>
 </Panel>
+
+<!-- Mounted only while open, so each opening reads what is on the device now -->
+<Dialog bind:open={statusOpen} title={m.status_heading()} wide>
+    {#if statusOpen}
+        <DeviceStatusGroup />
+    {/if}
+</Dialog>
+
+<Dialog bind:open={sessionsOpen} title={m.sessions_heading()} wide>
+    {#if sessionsOpen}
+        <SessionTable />
+    {/if}
+</Dialog>
 
 <PairDialog bind:open={pairOpen} deviceId={device.deviceId} deviceName={device.name} holder={device.inUseBy} />
 
@@ -327,21 +327,11 @@
         gap: var(--s-4);
     }
 
-    .hint {
-        color: var(--ink-faint);
-        font-size: var(--fs-xs);
-    }
-
     .pairing {
         display: grid;
         gap: var(--s-2);
         padding-top: var(--s-4);
         border-top: 1px solid var(--twilight);
-
-        /* The quiet buttons line their text up with the heading instead of their own padding */
-        & .actions {
-            margin-left: calc(-1 * var(--s-4));
-        }
 
         & h3 {
             color: var(--ink-dim);

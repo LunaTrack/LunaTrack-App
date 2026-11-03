@@ -123,7 +123,7 @@
     {/if}
 
     {#snippet actions()}
-        <Button variant="quiet" onclick={() => (open = false)}>{m.common_cancel()}</Button>
+        <Button onclick={() => (open = false)}>{m.common_cancel()}</Button>
 
         <Button type="submit" form="pair-form" variant="primary" busy={action.pending} disabled={key.length === 0}>
             {#if confirming}

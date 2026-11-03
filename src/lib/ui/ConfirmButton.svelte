@@ -84,8 +84,8 @@
         padding: var(--s-1) var(--s-3);
         border: 0;
         border-radius: var(--r-control);
-        background: transparent;
-        color: var(--ink-dim);
+        background: var(--twilight);
+        color: var(--ink);
         font-size: var(--fs-sm);
         font-weight: 500;
         white-space: nowrap;
@@ -94,8 +94,7 @@
             color 150ms var(--ease);
 
         &:hover:not(:disabled) {
-            background: var(--twilight);
-            color: var(--ink);
+            background: var(--twilight-hi);
         }
 
         /* Warn tone: the next click does something that cannot be taken back. Hover only deepens it. */
@@ -115,6 +114,17 @@
             width: 2rem;
             height: 2rem;
             padding: 0;
+        }
+
+        /* An icon among other controls, which rests without a background */
+        &.compact:not(.armed) {
+            background: transparent;
+            color: var(--ink-dim);
+
+            &:hover:not(:disabled) {
+                background: var(--twilight);
+                color: var(--ink);
+            }
         }
 
         &:disabled {

@@ -1,4 +1,5 @@
 import Cpu from '@lucide/svelte/icons/cpu'
+import Download from '@lucide/svelte/icons/download'
 import Palette from '@lucide/svelte/icons/palette'
 import SlidersHorizontal from '@lucide/svelte/icons/sliders-horizontal'
 import Wifi from '@lucide/svelte/icons/wifi'
@@ -18,6 +19,7 @@ export const SECTIONS: readonly Section[] = [
     { slug: 'appearance', icon: Palette, title: () => m.settings_appearance() },
     { slug: 'connection', icon: Wifi, title: () => m.settings_connection() },
     { slug: 'device', icon: Cpu, title: () => m.settings_device() },
+    { slug: 'update', icon: Download, title: () => m.settings_update() },
     { slug: 'calibration', icon: SlidersHorizontal, title: () => m.settings_calibration() },
     { slug: 'developer', icon: Wrench, title: () => m.settings_developer() }
 ]

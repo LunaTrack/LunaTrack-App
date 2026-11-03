@@ -62,7 +62,7 @@
             <dt>{m.sim_key()}</dt>
             <dd class="code">
                 {sim.started.key}
-                <Button variant="quiet" size="sm" onclick={copyKey}>{copied ? m.sim_copied() : m.sim_copy()}</Button>
+                <Button size="sm" onclick={copyKey}>{copied ? m.sim_copied() : m.sim_copy()}</Button>
             </dd>
 
             <dt>{m.sim_control_address()}</dt>

@@ -8,8 +8,9 @@
     import { client } from '$lib/state/client.svelte'
     import { frameRates } from '$lib/state/frames.svelte'
     import { captureAvailability } from '$lib/state/reducer'
+    import { settings } from '$lib/state/settings.svelte'
     import { sessionSummary, statusLabel } from '$lib/state/status'
-    import { Badge, Button, Panel, Segmented, Switch } from '$lib/ui'
+    import { Badge, Button, Panel, Switch } from '$lib/ui'
     import CaptureSettingsPopup from './CaptureSettingsPopup.svelte'
 
     const action = new Action()
@@ -36,7 +37,7 @@
     {#snippet heading()}{m.tracking_capture()}{/snippet}
     {#snippet aside()}<Badge tone={summary.tone}>{statusLabel(summary.stateKind)}</Badge>{/snippet}
 
-    {#if epoch !== null}
+    {#if epoch !== null && settings.value.developerMode}
         <p class="epoch num">{m.tracking_epoch({ epoch })}</p>
     {/if}
 
@@ -71,7 +72,7 @@
         <div class="none">
             <p>{m.tracking_not_connected()}</p>
 
-            <Button variant="quiet" size="sm" onclick={() => goto('/devices')}>{m.tracking_go_to_devices()}</Button>
+            <Button size="sm" onclick={() => goto('/devices')}>{m.tracking_go_to_devices()}</Button>
         </div>
     {/if}
 
@@ -83,27 +84,10 @@
         <h3>{m.tracking_later_heading()}</h3>
 
         <div class="option">
-            <p>{m.tracking_frame_rate()}</p>
-
-            <Segmented
-                value="30"
-                disabled
-                aria-label={m.tracking_frame_rate()}
-                options={[
-                    { value: '15', label: '15' },
-                    { value: '30', label: '30' },
-                    { value: '60', label: '60' }
-                ]}
-            />
-        </div>
-
-        <div class="option row">
             <p id="pause-label">{m.tracking_pause()}</p>
 
             <Switch disabled aria-labelledby="pause-label" />
         </div>
-
-        <p class="hint">{m.tracking_needs_device_support()}</p>
     </section>
 </Panel>
 
@@ -130,11 +114,6 @@
         gap: var(--s-2);
         color: var(--ink-dim);
         font-size: var(--fs-sm);
-
-        /* Sits flush with the text above it: it is a link in the sentence, not a button in a row */
-        & :global(.lt-button) {
-            margin-left: calc(-1 * var(--s-3));
-        }
     }
 
     .error {
@@ -160,18 +139,9 @@
 
     .option {
         display: grid;
-        justify-items: start;
+        grid-template-columns: 1fr auto;
+        align-items: center;
         gap: var(--s-2);
         font-size: var(--fs-sm);
-
-        &.row {
-            grid-template-columns: 1fr auto;
-            align-items: center;
-        }
-    }
-
-    .hint {
-        color: var(--ink-faint);
-        font-size: var(--fs-xs);
     }
 </style>

@@ -17,7 +17,7 @@
     <p>{holder === null ? m.devices_takeover_body() : m.devices_takeover_body_named({ holder })}</p>
 
     {#snippet actions()}
-        <Button variant="quiet" onclick={() => (open = false)}>{m.common_cancel()}</Button>
+        <Button onclick={() => (open = false)}>{m.common_cancel()}</Button>
 
         <Button
             variant="danger"

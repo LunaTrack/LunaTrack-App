@@ -159,13 +159,7 @@
                 </section>
             {/if}
 
-            <ConfigActions
-                {store}
-                {draft}
-                showApply={developer}
-                saveKeys={[{ param: PARAM_WILDCARD, target: camera }]}
-                saveHint={m.config_save_camera_hint({ camera: title })}
-            />
+            <ConfigActions {store} {draft} showApply={developer} saveKeys={[{ param: PARAM_WILDCARD, target: camera }]} />
         </div>
     </div>
 </Dialog>

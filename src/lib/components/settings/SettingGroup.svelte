@@ -19,6 +19,11 @@
     section {
         display: grid;
         gap: var(--s-4);
+
+        &:not(:first-child) {
+            padding-top: var(--s-6);
+            border-top: 1px solid var(--twilight);
+        }
     }
 
     h2 {

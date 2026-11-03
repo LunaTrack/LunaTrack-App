@@ -95,7 +95,7 @@ describe('deviceStatus', () => {
         expect(status.kind).toBe('connected')
     })
 
-    // Property: an unpaired device in reach asks for pairing in the warn (orange) tone, like "In use by another PC".
+    // Property: an unpaired device in reach asks for pairing in the warn (orange) tone, like "In use".
     it('reports Needs pairing for an unpaired device', () => {
         expect(deviceStatus(device({ needsPairing: true, discovered: true, paired: false }), null)).toEqual({
             tone: 'warn',
@@ -117,7 +117,7 @@ describe('deviceStatus', () => {
     })
 
     // Property: a device serving another PC is flagged, not offered as free.
-    it('reports In use by another PC for an active device this client is not connected to', () => {
+    it('reports In use for an active device this client is not connected to', () => {
         expect(deviceStatus(device({ active: true, discovered: true }), null)).toEqual({ tone: 'warn', kind: 'inUseElsewhere' })
     })
 
@@ -132,7 +132,7 @@ describe('deviceStatus', () => {
     })
 
     // Property: the priority order puts pairing before another PC's claim.
-    it('prefers Needs pairing over In use by another PC', () => {
+    it('prefers Needs pairing over In use', () => {
         expect(deviceStatus(device({ needsPairing: true, active: true }), null).kind).toBe('needsPairing')
     })
 })

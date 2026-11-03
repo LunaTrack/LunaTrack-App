@@ -5,6 +5,7 @@
     import DeveloperSection from '$lib/components/settings/DeveloperSection.svelte'
     import DeviceSection from '$lib/components/settings/DeviceSection.svelte'
     import SettingsNav from '$lib/components/settings/SettingsNav.svelte'
+    import UpdateSection from '$lib/components/settings/UpdateSection.svelte'
     import Page from '$lib/components/shell/Page.svelte'
     import { Panel } from '$lib/ui'
     import type { PageProps } from './$types'
@@ -24,6 +25,8 @@
                     <ConnectionSection />
                 {:else if data.section === 'device'}
                     <DeviceSection />
+                {:else if data.section === 'update'}
+                    <UpdateSection />
                 {:else if data.section === 'calibration'}
                     <CalibrationSection />
                 {:else}
@@ -45,6 +48,6 @@
     /* Panel and rows follow the window width, with each control at the row's right end */
     .column {
         display: grid;
-        gap: var(--s-8);
+        gap: var(--s-6);
     }
 </style>
