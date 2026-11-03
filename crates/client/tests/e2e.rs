@@ -413,14 +413,25 @@ async fn repeated_sustained_loss_restarts_at_a_bounded_rate_and_then_settles() {
     assert!(restarts >= 3, "{restarts} restarts under sustained loss");
     assert!(restarts <= 24, "{restarts} restarts in 6 s");
 
+    // The epoch running now may have begun under the loss, and its monitor keeps
+    // that evidence for a whole window. Weighed against the first clean frames
+    // and chunks it can still rightly earn one more restart (4 of 10 frames, or
+    // 11 of 100 chunks, which clean traffic takes about 0.7 s to reach). So the
+    // count can only be expected to settle once no window holds a discarded
+    // frame; a lost chunk always ends in a discard, so that covers chunks too.
     sim.set_faults(FaultConfig::default());
     log.frames.clear();
     log.until(
         Duration::from_secs(20),
-        "clean frames in the newest epoch",
+        "clean frames and a loss window without discards in the newest epoch",
         |l| {
             let epoch = l.frames.last().map(|f| f.epoch);
             epoch.is_some_and(|e| (0..3).all(|s| l.count_in_epoch(s, e) >= 6))
+                && client
+                    .stats()
+                    .streams
+                    .iter()
+                    .all(|s| s.window_discarded == 0)
         },
     )
     .await;
