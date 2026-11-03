@@ -39,12 +39,36 @@ export interface DeviceView {
     connected: boolean
     needsPairing: boolean
     autoConnect: boolean
+    /** This PC asks the device for encryption and refuses a plaintext connection. */
+    encryptData: boolean
+    /** The device last answered plaintext although this PC requires encryption. */
+    encryptionRefused: boolean
     lastSeenUnixMs: number | null
     /**
      * Name of the PC that holds the device, from the last refusal of a connect or pair. Unverified, so only
      * show it as a hint. Non-null only while the device is active and not connected to this client.
      */
     inUseBy: string | null
+}
+
+/** How a change of the encryption policy ended. */
+export interface PolicyOutcome {
+    /** The connection was replaced, so it follows the new policy. */
+    reconnected: boolean
+    /** Capture is running, so the new policy waits for the next connection. */
+    nextConnection: boolean
+    /** Why the connection did not come back after the change. */
+    reconnectError: string | null
+}
+
+/** One session stored on the device. */
+export interface SessionEntryView {
+    /** 16 hex digits. */
+    sessionId: string
+    /** Seconds since its last handshake. */
+    idleS: number
+    /** It is the session of this connection. */
+    current: boolean
 }
 
 /** Capture state reported by the device. */

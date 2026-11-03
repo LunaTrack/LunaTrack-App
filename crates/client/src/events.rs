@@ -83,6 +83,12 @@ pub struct DeviceView {
     /// Whether the client connects by itself when the device shows up.
     pub auto_connect: bool,
 
+    /// This PC asks the device for encryption and refuses a plaintext connection.
+    pub encrypt_data: bool,
+
+    /// The device last answered plaintext although this PC requires encryption.
+    pub encryption_refused: bool,
+
     /// Wall-clock time of the last discovery or connection, in Unix ms.
     pub last_seen_unix_ms: Option<u64>,
 }

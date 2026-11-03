@@ -38,6 +38,8 @@ const device = (patch: Partial<DeviceView> & Pick<DeviceView, 'deviceId' | 'name
     connected: false,
     needsPairing: false,
     autoConnect: false,
+    encryptData: true,
+    encryptionRefused: false,
     lastSeenUnixMs: Date.now(),
     inUseBy: null,
     ...patch

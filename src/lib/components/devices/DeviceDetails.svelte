@@ -1,6 +1,14 @@
 <script lang="ts">
     import Info from '@lucide/svelte/icons/info'
-    import { connect, disconnect, forget, isInUseError, setAutoConnect } from '$lib/api/commands'
+    import {
+        connect,
+        connectWithoutEncryption,
+        disconnect,
+        forget,
+        isEncryptionRefusedError,
+        isInUseError,
+        setAutoConnect
+    } from '$lib/api/commands'
     import type { DeviceView } from '$lib/api/types'
     import { m } from '$lib/paraglide/messages'
     import { getLocale } from '$lib/paraglide/runtime'
@@ -8,11 +16,12 @@
     import { client } from '$lib/state/client.svelte'
     import { statusLabel, type DeviceStatus } from '$lib/state/status'
     import { update } from '$lib/state/update.svelte'
-    import { Badge, Button, Panel, Switch } from '$lib/ui'
+    import { Badge, Button, ConfirmButton, Panel, Switch } from '$lib/ui'
     import DeviceStatusGroup from './DeviceStatusGroup.svelte'
     import { formatRelative, lastSeenMs, primaryAction } from './devices'
     import ForgetDialog from './ForgetDialog.svelte'
     import PairDialog from './PairDialog.svelte'
+    import SessionTable from './SessionTable.svelte'
     import TakeoverDialog from './TakeoverDialog.svelte'
 
     interface Props {
@@ -32,6 +41,7 @@
     let pairOpen = $state(false)
     let forgetOpen = $state(false)
     let takeoverOpen = $state(false)
+    let withoutEncryption = false
 
     // Bumped when saving the switch failed, to rebuild it from the real value.
     let switchReset = $state(0)
@@ -72,14 +82,22 @@
 
     // Never takes over at first: that also succeeds when this client's own session is what holds the device. Only an
     // IN_USE refusal turns into the takeover question; any other failure (wrong session, timeout) shows as is.
-    async function connectDevice() {
-        await action.run(() => connect(device.deviceId))
+    async function connectDevice(plaintext = false, takeover = false) {
+        // The takeover question comes back here, and must not lose this choice.
+        withoutEncryption = plaintext
+
+        await action.run(() =>
+            plaintext ? connectWithoutEncryption(device.deviceId, takeover) : connect(device.deviceId, takeover)
+        )
 
         // The refusal is what names the holder, so the dialog reads device.inUseBy reactively once it arrives.
         if (isInUseError(action.error)) {
             action.error = null
             takeoverOpen = true
         }
+
+        // The notice says this one, with the way out beside it.
+        if (isEncryptionRefusedError(action.error)) action.error = null
     }
 </script>
 
@@ -97,6 +115,8 @@
             </p>
         {:else if heldElsewhere}
             <p class="notice"><Info size="1.1em" aria-hidden="true" />{m.devices_notice_other_pc()}</p>
+        {:else if device.encryptionRefused}
+            <p class="notice"><Info size="1.1em" aria-hidden="true" />{m.devices_notice_plaintext()}</p>
         {:else if status.kind === 'reconnecting'}
             <p class="notice"><Info size="1.1em" aria-hidden="true" />{m.devices_notice_reconnecting()}</p>
         {:else if status.kind === 'offline'}
@@ -111,9 +131,18 @@
             {:else if primary === 'pair'}
                 <Button variant="primary" onclick={() => (pairOpen = true)}>{m.devices_pair()}</Button>
             {:else}
-                <Button variant="primary" busy={action.pending} disabled={!device.discovered} onclick={connectDevice}>
+                <Button variant="primary" busy={action.pending} disabled={!device.discovered} onclick={() => connectDevice()}>
                     {m.devices_connect()}
                 </Button>
+
+                {#if device.encryptionRefused}
+                    <ConfirmButton
+                        label={m.devices_connect_plaintext()}
+                        confirmLabel={m.devices_connect_plaintext_confirm()}
+                        disabled={action.pending || !device.discovered}
+                        onConfirm={() => connectDevice(true)}
+                    />
+                {/if}
             {/if}
         </div>
 
@@ -156,6 +185,7 @@
             <!-- Keyed so a reading never shows under another device's name -->
             {#key device.deviceId}
                 <DeviceStatusGroup />
+                <SessionTable />
             {/key}
         {/if}
 
@@ -214,7 +244,7 @@
     bind:open={takeoverOpen}
     deviceName={device.name}
     holder={device.inUseBy}
-    onconfirm={() => action.run(() => connect(device.deviceId, true))}
+    onconfirm={() => connectDevice(withoutEncryption, true)}
 />
 
 <style>

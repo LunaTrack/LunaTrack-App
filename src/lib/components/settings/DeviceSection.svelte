@@ -8,11 +8,13 @@
     import { client } from '$lib/state/client.svelte'
     import { captureOf, TARGET_GLOBAL, TARGET_STRING } from '$lib/state/config'
     import { config, ConfigDraft } from '$lib/state/config.svelte'
+    import { encryption } from '$lib/state/encryption.svelte'
     import { settings } from '$lib/state/settings.svelte'
     import { update } from '$lib/state/update.svelte'
     import { Button, ConfirmButton } from '$lib/ui'
     import ConfigActions from './ConfigActions.svelte'
     import DeviceInfoGroup from './DeviceInfoGroup.svelte'
+    import EncryptionGroup from './EncryptionGroup.svelte'
     import { DP, paramsOf } from './params'
     import ParamRows from './ParamRows.svelte'
     import SettingGroup from './SettingGroup.svelte'
@@ -81,6 +83,15 @@
         if (connected) untrack(() => void loadInfo())
     })
 
+    // Each connection ends what the last policy change had to say. Untracked: its result arrives while connected.
+    const deviceId = $derived(client.session?.deviceId)
+
+    $effect(() => {
+        void deviceId
+
+        if (connected) untrack(() => encryption.clear())
+    })
+
     // Connecting while this page is open must load the values too.
     $effect(() => {
         if (connected) return store.acquire()
@@ -144,6 +155,8 @@
         {/if}
     </SettingGroup>
 
+    <EncryptionGroup />
+
     {#if settings.value.developerMode}
         <SettingGroup title={m.config_group_developer()}>
             <ParamRows
@@ -172,6 +185,12 @@
 {:else}
     <SettingGroup title={m.config_device_group()}>
         <p class="note">{m.config_device_not_connected()}</p>
+
+        {#if encryption.failure !== null}
+            <p class="error" role="alert">{encryption.failure}</p>
+        {:else if encryption.reconnectFailure !== null}
+            <p class="error" role="alert">{m.encryption_reconnect_failed({ error: encryption.reconnectFailure })}</p>
+        {/if}
     </SettingGroup>
 {/if}
 

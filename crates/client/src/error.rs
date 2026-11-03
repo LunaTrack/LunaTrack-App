@@ -73,7 +73,7 @@ pub enum ClientError {
     /// The device answered a request for encrypted data with plaintext, so the
     /// connection was not used.
     #[error(
-        "the device did not enable data encryption; turn off encrypt_data or raise DATA_ENCRYPTION on the device"
+        "the device did not enable data encryption; connect without encryption or raise DATA_ENCRYPTION on the device"
     )]
     EncryptionNotEnabled,
 

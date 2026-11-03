@@ -102,6 +102,10 @@ pub(crate) struct SessionData {
     /// Devices the user disconnected from; no automatic reconnect.
     pub suppressed: HashSet<DeviceId>,
 
+    /// Devices that last answered plaintext although this PC requires
+    /// encryption from them.
+    pub encryption_refused: HashSet<DeviceId>,
+
     /// Holders named by `IN_USE` refusals, per device. Shown only while the
     /// device still reports a connection, so a stale name needs no clearing.
     pub in_use: HashMap<DeviceId, String>,
@@ -218,7 +222,7 @@ pub(crate) struct Inner {
 /// Dropping the client stops its tasks and threads; [`shutdown`](Self::shutdown)
 /// does the same and waits for them.
 pub struct Client {
-    inner: Arc<Inner>,
+    pub(crate) inner: Arc<Inner>,
 }
 
 impl Client {
@@ -257,6 +261,7 @@ impl Client {
                 active: None,
                 needs_pairing: HashSet::new(),
                 suppressed: HashSet::new(),
+                encryption_refused: HashSet::new(),
                 in_use: HashMap::new(),
                 last_attempt: HashMap::new(),
                 generation: 0,
@@ -369,8 +374,38 @@ impl Client {
 
         let op = self.inner.op_lock.lock().await;
 
+        // Pairing starts over: a stored choice was about the device as it was then.
+        let attempt = Attempt {
+            key: Some(key),
+            encrypt_data: Some(self.inner.config.encrypt_data),
+        };
+
         self.inner
-            .establish(&op, device_id, Some(key), false, takeover)
+            .establish(&op, device_id, attempt, false, takeover)
+            .await
+    }
+
+    /// Like [`pair`](Self::pair) for a device whose encryption is off: this
+    /// PC then does not require encryption from it. The user's deliberate
+    /// choice after [`ClientError::EncryptionNotEnabled`].
+    pub async fn pair_without_encryption(
+        &self,
+        device_id: DeviceId,
+        key: String,
+        takeover: bool,
+    ) -> Result<(), ClientError> {
+        validate_device_key(key.as_bytes())
+            .map_err(|e| ClientError::InvalidKey(format!("{} bytes, expected 16 to 63", e.0)))?;
+
+        let op = self.inner.op_lock.lock().await;
+
+        let attempt = Attempt {
+            key: Some(key),
+            encrypt_data: Some(false),
+        };
+
+        self.inner
+            .establish(&op, device_id, attempt, false, takeover)
             .await
     }
 
@@ -391,7 +426,7 @@ impl Client {
         lock(&self.inner.session).suppressed.remove(&device_id);
 
         self.inner
-            .establish(&op, device_id, None, false, takeover)
+            .establish(&op, device_id, Attempt::default(), false, takeover)
             .await
     }
 
@@ -427,6 +462,7 @@ impl Client {
             let mut session = lock(&self.inner.session);
             session.needs_pairing.remove(&device_id);
             session.suppressed.remove(&device_id);
+            session.encryption_refused.remove(&device_id);
             session.in_use.remove(&device_id);
             session.last_attempt.remove(&device_id);
         }
@@ -730,7 +766,9 @@ impl Client {
                     .is_some_and(|a| a.device_id == device)
         };
 
-        self.inner.establish(&op, device, None, quiet, false).await
+        self.inner
+            .establish(&op, device, Attempt::default(), quiet, false)
+            .await
     }
 
     /// The device this client is connected to or trying to reach.
@@ -776,6 +814,17 @@ fn camera_fault_name(fault: u8) -> &'static str {
 /// Which cameras are left out, for the receiver.
 fn out_mask(cameras: &[Option<LeftOutReason>; CAMERAS]) -> [bool; CAMERAS] {
     cameras.map(|reason| reason.is_some())
+}
+
+/// What a connection attempt takes beyond the stored device.
+#[derive(Default)]
+pub(crate) struct Attempt {
+    /// The device key for pairing, dropped after the handshake.
+    pub key: Option<String>,
+
+    /// Whether to require encryption, stored only if the attempt succeeds; by
+    /// default what is stored for the device.
+    pub encrypt_data: Option<bool>,
 }
 
 /// The name of a `DATA_ENCRYPTION` policy value.
@@ -905,7 +954,7 @@ impl Inner {
     pub(crate) fn device_views(&self) -> Vec<DeviceView> {
         let known: Vec<KnownDevice> = lock(&self.registry).devices().to_vec();
         let discovered = self.discovery.snapshot();
-        let (connected, needs_pairing, in_use) = {
+        let (connected, needs_pairing, encryption_refused, in_use) = {
             let session = lock(&self.session);
             let connected = match (&session.state, &session.active) {
                 (SessionState::Connected { .. } | SessionState::Recovering { .. }, Some(a)) => {
@@ -917,6 +966,7 @@ impl Inner {
             (
                 connected,
                 session.needs_pairing.clone(),
+                session.encryption_refused.clone(),
                 session.in_use.clone(),
             )
         };
@@ -937,6 +987,8 @@ impl Inner {
                     needs_pairing: false,
                     in_use_by: None,
                     auto_connect: device.auto_connect,
+                    encrypt_data: device.encrypt_data,
+                    encryption_refused: false,
                     last_seen_unix_ms: Some(device.last_seen_unix_ms),
                 },
             );
@@ -956,6 +1008,8 @@ impl Inner {
                     needs_pairing: false,
                     in_use_by: None,
                     auto_connect: false,
+                    encrypt_data: self.config.encrypt_data,
+                    encryption_refused: false,
                     last_seen_unix_ms: None,
                 });
             view.name.clone_from(&device.name);
@@ -970,6 +1024,7 @@ impl Inner {
             let id = DeviceId(*key);
             view.connected = connected == Some(id);
             view.needs_pairing = needs_pairing.contains(&id);
+            view.encryption_refused = encryption_refused.contains(&id);
             if view.connected {
                 view.active = true;
             }
@@ -1370,8 +1425,8 @@ impl Inner {
 
     // ----- connection operations -------------------------------------------
 
-    /// Connects to `device_id`: key handshake when `key` is given (pairing),
-    /// session handshake otherwise. `quiet` keeps the state `Offline` during
+    /// Connects to `device_id`: key handshake when `attempt` has a key, session
+    /// handshake otherwise. `quiet` keeps the state `Offline` during
     /// automatic retries; `takeover` (the user's explicit choice, never an
     /// automatic one) ends another PC's connection. The caller holds the
     /// operation lock.
@@ -1379,7 +1434,7 @@ impl Inner {
         self: &Arc<Self>,
         _op: &MutexGuard<'_, ()>,
         device_id: DeviceId,
-        key: Option<String>,
+        attempt: Attempt,
         quiet: bool,
         takeover: bool,
     ) -> Result<(), ClientError> {
@@ -1387,7 +1442,7 @@ impl Inner {
         self.teardown();
 
         let known = lock(&self.registry).get(&device_id).cloned();
-        let credential = match (&key, &known) {
+        let credential = match (&attempt.key, &known) {
             (Some(key), _) => Credential::Key(key.clone()),
             (None, Some(known)) => Credential::Session {
                 id: known.session_id,
@@ -1395,7 +1450,14 @@ impl Inner {
             },
             (None, None) => return Err(ClientError::NotPaired),
         };
-        let pairing = key.is_some();
+
+        // The stored choice for the device; the configuration only decides for a new one.
+        let encrypt_data = attempt
+            .encrypt_data
+            .or(known.as_ref().map(|known| known.encrypt_data))
+            .unwrap_or(self.config.encrypt_data);
+
+        let pairing = attempt.key.is_some();
         if pairing {
             tracing::info!(device = %device_id.short(), "pairing started");
         }
@@ -1424,11 +1486,11 @@ impl Inner {
         }
 
         match self
-            .handshake(device_id, credential, &hints, takeover)
+            .handshake(device_id, credential, &hints, encrypt_data, takeover)
             .await
         {
             Ok((established, offer)) => {
-                self.finish_connect(device_id, established, &offer, pairing);
+                self.finish_connect(device_id, established, &offer, pairing, encrypt_data);
 
                 Ok(())
             }
@@ -1446,6 +1508,7 @@ impl Inner {
         device_id: DeviceId,
         credential: Credential,
         hints: &[SocketAddr],
+        encrypt_data: bool,
         takeover: bool,
     ) -> Result<(Established, DiscoveredDevice), ClientError> {
         let timing = &self.config.timing;
@@ -1469,7 +1532,7 @@ impl Inner {
                 credential: credential.clone(),
                 data_port: self.receiver.local_port(),
                 pc_name: self.config.pc_name.clone(),
-                encrypt_data: self.config.encrypt_data,
+                encrypt_data,
                 takeover,
             };
             let outcome = self.control.handshake(params).await;
@@ -1530,6 +1593,7 @@ impl Inner {
         established: Established,
         offer: &DiscoveredDevice,
         pairing: bool,
+        encrypt_data: bool,
     ) {
         let server = established.connection.server();
         let (session_id, conn_id) = (established.session_id, established.connection.conn_id());
@@ -1548,6 +1612,7 @@ impl Inner {
             auto_connect: lock(&self.registry)
                 .get(&device_id)
                 .is_none_or(|known| known.auto_connect),
+            encrypt_data,
         };
         if let Err(error) = lock(&self.registry).upsert(device) {
             // The session works for this run; it just will not survive a restart.
@@ -1561,6 +1626,7 @@ impl Inner {
             session.rtt_ms = None;
             session.needs_pairing.remove(&device_id);
             session.suppressed.remove(&device_id);
+            session.encryption_refused.remove(&device_id);
             session.in_use.remove(&device_id);
             session.active = Some(Active {
                 device_id,
@@ -1651,6 +1717,12 @@ impl Inner {
             // user, whose explicit connect lifts this.
             if matches!(error, ClientError::EncryptionNotEnabled) {
                 session.suppressed.insert(device_id);
+
+                // A device being paired has nothing stored to change yet; its
+                // key is needed again anyway, so the pairing form asks instead.
+                if !pairing {
+                    session.encryption_refused.insert(device_id);
+                }
             }
 
             // The device list shows who holds it; automatic connection waits
@@ -1659,7 +1731,8 @@ impl Inner {
                 session.in_use.insert(device_id, holder.clone());
             }
 
-            if !quiet {
+            // Nothing retries a refusal, so it must not read as a device being looked for.
+            if !quiet || matches!(error, ClientError::EncryptionNotEnabled) {
                 session.active = None;
                 session.state = self.idle_state();
             }

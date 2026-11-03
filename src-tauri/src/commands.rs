@@ -11,10 +11,13 @@ use calib::{
     Preset, normalize_points, param_specs, presets, resolve_params,
 };
 use client::{
-    Client, ClientError, DeviceView, SessionView, StatsView, StatusView, parse_device_id,
+    Client, ClientError, DeviceView, PolicyOutcome, SessionEntryView, SessionView, StatsView,
+    StatusView, parse_device_id, parse_session_id,
 };
 use client::{DeviceInfoView, UpdatePhase};
-use protocol::{ConfigEntry, ConfigOp, Configure, PARAM_WILDCARD, TARGET_GLOBAL, device_param};
+use protocol::{
+    ConfigEntry, ConfigOp, Configure, PARAM_WILDCARD, SessionId, TARGET_GLOBAL, device_param,
+};
 use serde::Serialize;
 use std::collections::BTreeMap;
 use tauri::State;
@@ -147,17 +150,24 @@ pub async fn probe(state: State<'_, AppState>) -> CommandResult<()> {
 }
 
 /// Pairs with a device using its key and connects. `takeover` ends another
-/// PC's connection; the UI sets it only after the user confirms.
+/// PC's connection; the UI sets it only after the user confirms, and the same
+/// goes for `allow_plaintext`, for a device with its encryption off.
 #[tauri::command]
 pub async fn pair(
     state: State<'_, AppState>,
     device_id: String,
     key: String,
     takeover: bool,
+    allow_plaintext: bool,
 ) -> CommandResult<()> {
     let id = parse_id(&device_id)?;
+    let client = state.client()?;
 
-    Ok(state.client()?.pair(id, key, takeover).await?)
+    if allow_plaintext {
+        Ok(client.pair_without_encryption(id, key, takeover).await?)
+    } else {
+        Ok(client.pair(id, key, takeover).await?)
+    }
 }
 
 /// Connects to a paired device with its stored session. `takeover` ends
@@ -171,6 +181,65 @@ pub async fn connect(
     let id = parse_id(&device_id)?;
 
     Ok(state.client()?.connect(id, takeover).await?)
+}
+
+/// Connects to a device that answered plaintext without requiring encryption,
+/// and keeps that choice once connected. The UI calls it only after the user
+/// confirms, and sets `takeover` likewise.
+#[tauri::command]
+pub async fn connect_without_encryption(
+    state: State<'_, AppState>,
+    device_id: String,
+    takeover: bool,
+) -> CommandResult<()> {
+    let id = parse_id(&device_id)?;
+
+    Ok(state
+        .client()?
+        .connect_without_encryption(id, takeover)
+        .await?)
+}
+
+/// Sets and saves `DATA_ENCRYPTION` of the connected device, and what this PC
+/// requires from it. `lowering_confirmed` is the user's answer to the question
+/// a lowering asks.
+#[tauri::command]
+pub async fn set_encryption_policy(
+    state: State<'_, AppState>,
+    policy: u8,
+    lowering_confirmed: bool,
+) -> CommandResult<PolicyOutcome> {
+    Ok(state
+        .client()?
+        .set_encryption_policy(policy, lowering_confirmed)
+        .await?)
+}
+
+/// The sessions stored on the connected device.
+#[tauri::command]
+pub async fn list_sessions(state: State<'_, AppState>) -> CommandResult<Vec<SessionEntryView>> {
+    let list = state.client()?.list_sessions().await?;
+
+    Ok(list.0.iter().map(SessionEntryView::from).collect())
+}
+
+/// Removes one session from the connected device, or all but the current one
+/// when `session_id` is null.
+#[tauri::command]
+pub async fn revoke_session(
+    state: State<'_, AppState>,
+    session_id: Option<String>,
+) -> CommandResult<()> {
+    let id = match session_id {
+        Some(text) => parse_session_id(&text).ok_or_else(|| {
+            CommandError(format!(
+                "invalid session id {text:?}: expected 16 hexadecimal digits"
+            ))
+        })?,
+        None => SessionId::default(),
+    };
+
+    Ok(state.client()?.revoke_session(id).await?)
 }
 
 /// Ends the current connection.

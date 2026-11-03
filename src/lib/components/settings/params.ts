@@ -2,7 +2,7 @@ import type { CaptureView, ConfigDomain, ConfigParamSpec } from '$lib/api/types'
 import { m } from '$lib/paraglide/messages'
 
 /**
- * Which form shows a parameter. `encryption` waits for its own form, `raw` has one of its own in the camera form, and
+ * Which form shows a parameter. `encryption` has its own form, `raw` has one of its own in the camera form, and
  * `beside` shows in the row of the setting it reports on.
  */
 export type ParamPlace = 'camera' | 'framing' | 'capture' | 'device' | 'encryption' | 'raw' | 'beside'

@@ -42,7 +42,8 @@ The Svelte frontend (M6) uses these commands, and M7 drove them end to end; see 
 | [`error.rs`](../crates/client/src/error.rs) | `ClientError`. It serializes to its `Display` text. `reason_name` maps a reason code to its spec name. |
 | [`packets.rs`](../crates/client/src/packets.rs) | DEBUG lines for control packets and drops (section 11.6). Private. |
 | [`events.rs`](../crates/client/src/events.rs) | UI-facing types: `ClientEvent`, `DeviceView`, `SessionState`, `SessionView`, `StatsView`, `StreamStatsView`, `ControlStatsView`, `LeftOutReason`, `StatusView`, `CameraStatusView`, `StatusCountersView`, `DeviceEvent`, `LogLine`, `LogLevel`, `CaptureView`, `FrameUpdate`. |
-| [`registry.rs`](../crates/client/src/registry.rs) | `Registry` (the `devices.json` file), `KnownDevice`, `format_device_id`, `parse_device_id`. |
+| [`registry.rs`](../crates/client/src/registry.rs) | `Registry` (the `devices.json` file), `KnownDevice`, `format_device_id`, `parse_device_id`, `format_session_id`, `parse_session_id`. |
+| [`encryption.rs`](../crates/client/src/encryption.rs) | `Client::set_encryption_policy` and `connect_without_encryption`; `PolicyOutcome`, `SessionEntryView`. |
 | [`discovery.rs`](../crates/client/src/discovery.rs) | `Discovery`: the discovery and probe sockets, the table of heard devices, probes and fresh nonces. |
 | [`control.rs`](../crates/client/src/control.rs) | `ControlClient`: the control socket, handshakes, session requests, pending-txid routing. `Connection`, `Credential`, `HandshakeParams`, `Established`, `RequestResult`. |
 | [`receiver.rs`](../crates/client/src/receiver.rs) | `DataReceiver`: the data socket, the receiver thread, three decode workers and the frame forwarder. |
@@ -63,7 +64,7 @@ Public re-exports (`lib.rs`) are: `Client`, `ClientConfig`, `Timing`, the two de
 | `control_bind` | `0.0.0.0:0` | Local control socket. Port 0 picks a free port. |
 | `data_bind` | `0.0.0.0:0` | Local data socket. The bound port is announced to the C5 as `data_port`. |
 | `pc_name` | `COMPUTERNAME`, else `HOSTNAME`, else `facial-pc` | Name sent in the handshake, truncated to 32 bytes. |
-| `encrypt_data` | `true` | Asks for encrypted data records in every handshake. A connection that comes up plaintext is then refused (section 6.6). |
+| `encrypt_data` | `true` | Asks for encrypted data records in the handshakes with a device not paired yet, and at every pairing; a paired device has its own flag. A connection that comes up plaintext is then refused (section 6.6). |
 | `ping_interval_ms` | `1000` | Interval between `PING`s. |
 | `offline_after_missed_pings` | `3` | Missed `PONG`s in a row before the device counts as offline. |
 | `pipeline` | `PipelineConfig::default()` | Sequencer and loss-policy tunables. See [codec notes, section 6](codec-crate.md#6-stream-loss-monitor) and [protocol notes, section 7](protocol-crate.md#7-sequencer). |
@@ -196,16 +197,17 @@ The control and session state use `std::sync::Mutex` values that are never held 
       "session_key": "64 hex digits",
       "last_addr": "127.0.0.1:47531",
       "last_seen_unix_ms": 1760000000000,
-      "auto_connect": true
+      "auto_connect": true,
+      "encrypt_data": true
     }
   ]
 }
 ```
 
 - The file uses snake_case names. The events use camelCase. Nothing in the registry has a serde rename.
-- `auto_connect` defaults to `true` when missing. Malformed hex, a bad address or a missing field makes the whole file an error.
+- `auto_connect` and `encrypt_data` default to `true` when missing. Malformed hex, a bad address or a missing field makes the whole file an error.
 - A repeated `device_id` keeps its last entry.
-- **Atomic write.** `save` writes `devices.json.tmp` and renames it over the target. If either step fails, the temporary file is removed. Every mutator (`upsert`, `remove`, `set_auto_connect`) changes memory first. A failed save leaves the change in memory for the rest of the run, and the error is logged.
+- **Atomic write.** `save` writes `devices.json.tmp` and renames it over the target. If either step fails, the temporary file is removed. Every mutator (`upsert`, `remove`, `set_auto_connect`, `set_encrypt_data`) changes memory first. A failed save leaves the change in memory for the rest of the run, and the error is logged.
 - **Damaged file.** `open` returns `ClientError::Registry` and does not touch the file, so the stored sessions are not silently destroyed.
 - **Plaintext session key.** The `session_key` is stored in plaintext, as the registry's module doc states. Anyone who can read the file can resume the session. Section 14 lists this as open.
 - **Device key never stored.** `pair` validates the key length (16 to 63 bytes), uses it for the handshake, and drops it. Only the derived session key is written. `pairing.rs` checks that the file does not contain the key.
@@ -276,17 +278,30 @@ The control and session state use `std::sync::Mutex` values that are never held 
 
 ### 6.6 Data encryption
 
-`ClientConfig::encrypt_data` (default `true`, section 3.1) sets the `ENCRYPT_DATA`
-flag in every handshake. Bit 0 of the accepted response's `data_flags` then says
+`KnownDevice::encrypt_data` (section 5.3) sets the `ENCRYPT_DATA` flag in the
+handshakes with that device. `ClientConfig::encrypt_data` (default `true`, section
+3.1) decides only for a device not paired yet. Bit 0 of the accepted response's `data_flags` then says
 whether the connection is encrypted. `Connection::is_encrypted()` reports it, and
 `SessionView.encrypted` shows it to the UI.
 
 - **Refusal.** With `encrypt_data` on, a connection that comes up plaintext is
-  refused with `ClientError::EncryptionNotEnabled`, and the client does not use it.
-  Automatic reconnection stops until `connect()` is called, so a device whose
-  encryption was switched off is not used silently.
+  refused with `ClientError::EncryptionNotEnabled`. The client ends it with
+  `DISCONNECT`, so the device is free at once, and `DeviceView.encryptionRefused`
+  marks a paired device. Automatic reconnection stops until the user connects, so a
+  device whose encryption was switched off is not used silently. A refused pairing
+  still leaves its session on the device, as a row to revoke.
 - **Opting out.** With `encrypt_data` off the flag is not sent, and a plaintext
-  connection is accepted.
+  connection is accepted. Only the user's choice clears the flag, as the spec asks
+  of a downgrade: `connect_without_encryption`, `pair_without_encryption`, or
+  turning the policy off. The first two store it only once connected. A plain `pair`
+  starts over from `ClientConfig::encrypt_data`.
+- **Changing the policy.** `set_encryption_policy` reads the policy, sends a `SET`
+  with the `CONFIRM` entry when it lowers it and the user agreed to that, and sends a
+  `SAVE` naming `DATA_ENCRYPTION`. Without the user's agreement the device answers
+  `DENIED`. If saving fails it sets and saves the old value again, since only the
+  answer may have been lost, and reports the failure. Then the flag becomes "policy is not off". A connection that does not fit
+  the new policy is replaced at once while capture is stopped; during capture
+  `PolicyOutcome.nextConnection` says it waits for the next connection.
 - **Decryption.** On an encrypted connection the receiver thread decrypts each
   datagram in place with the connection's data key. This happens after the source
   gate (section 8.1) and before parsing. A datagram that does not decrypt is counted
@@ -375,6 +390,8 @@ the offending configure entry (`entry N`).
 | `factory_reset()` | `DEVICE_ACTION` `FACTORY_RESET` | Unit. The device forgets this PC's session, so pairing is needed again. |
 | `list_sessions()` | `DEVICE_ACTION` `LIST_SESSIONS` | `SessionList` |
 | `revoke_session(SessionId)` | `DEVICE_ACTION` `REVOKE_SESSION` | Unit. An all-zero id revokes every other session. |
+| `set_encryption_policy(policy, lowering_confirmed)` | `CONFIGURE_DEVICE` `GET`, `SET`, `SAVE`, then a new connection if needed | `PolicyOutcome`. See section 6.6. |
+| `connect_without_encryption(device, takeover)`, `pair_without_encryption(device, key, takeover)` | The handshake | Unit. See section 6.6. |
 | `update_status()` | `UPDATE_STATUS` | `UpdateStatus`, and it is remembered |
 | `update_status_cached()` | none | The last `UpdateStatus` seen, from a reply or an `EVENT` |
 | `upload_firmware(image, version)` | `UPDATE_BEGIN`, then the TCP upload | Unit. The image is sent after an accepted `UPDATE_BEGIN`. |
@@ -594,6 +611,8 @@ interface DeviceView {
   needsPairing: boolean;
   inUseBy: string | null;      // holder named by an IN_USE refusal (unverified)
   autoConnect: boolean;
+  encryptData: boolean;        // this PC requires encryption from the device
+  encryptionRefused: boolean;  // it last answered plaintext all the same
   lastSeenUnixMs: number | null;
 }
 
@@ -675,8 +694,12 @@ Every command is registered in `lib.rs` through `tauri::generate_handler!`. The 
 | `get_session` | none | `SessionView` | As above. |
 | `get_stats` | none | `StatsView` | As above. |
 | `probe` | none | `void` | Broadcasts a `PROBE`. |
-| `pair` | `deviceId: string, key: string, takeover: boolean` | `void` | Held by another PC without `takeover`: `device in use by "<name>" (unverified)`. Bad id: `invalid device id "...": expected 16 hexadecimal digits`. Key length outside 16 to 63 bytes: `invalid device key: <n> bytes, expected 16 to 63`. Wrong key: `handshake rejected: BAD_PROOF (...)`. Undiscovered device: `device not found on the network`. |
+| `pair` | `deviceId: string, key: string, takeover: boolean, allowPlaintext: boolean` | `void` | `allowPlaintext` is the user's choice after a refused plaintext connection, stored for the device. Held by another PC without `takeover`: `device in use by "<name>" (unverified)`. Bad id: `invalid device id "...": expected 16 hexadecimal digits`. Key length outside 16 to 63 bytes: `invalid device key: <n> bytes, expected 16 to 63`. Wrong key: `handshake rejected: BAD_PROOF (...)`. Undiscovered device: `device not found on the network`. |
 | `connect` | `deviceId: string, takeover: boolean` | `void` | Not paired: `device is not paired`. Already connected to it: succeeds. Held by another PC without `takeover`: `device in use by "<name>" (unverified)`. |
+| `connect_without_encryption` | `deviceId: string, takeover: boolean` | `void` | The user's choice for a device with `encryptionRefused`: connects without asking for encryption, and stores that once connected. Not paired: `device is not paired`. |
+| `set_encryption_policy` | `policy: number, loweringConfirmed: boolean` | `{ reconnected: boolean; nextConnection: boolean; reconnectError: string \| null }` | Section 6.6. Not connected: `not connected`. |
+| `list_sessions` | none | `{ sessionId: string; idleS: number; current: boolean }[]` | The sessions stored on the connected device. |
+| `revoke_session` | `sessionId: string \| null` | `void` | Null revokes every session but the current one. The device refuses the current one: `INVALID_PARAM`. |
 | `disconnect` | none | `void` | Sends `DISCONNECT`. Succeeds even when nothing is connected. |
 | `forget` | `deviceId: string` | `void` | Unknown device: `unknown device`. Disconnects first if it is the active device. |
 | `set_auto_connect` | `deviceId: string, enabled: boolean` | `void` | Unknown device: `unknown device`. |
@@ -892,10 +915,11 @@ Counted from the sources (`#[test]` and `#[tokio::test]`).
 | `crates/client/tests/config.rs` | 7 | The crop scale restarts running capture, also after a refused `SET`, and leaves stopped capture stopped. A plain `SET` of it during capture is refused. A new name reaches the device list. Device notices become events. Forms' `GET` requests read every target. |
 | `crates/protocol/tests/config_params.rs` | 3 | The parameter table matches `CONFIG_PARAMS.md`: names, numbers, targets, when, ranges and defaults. |
 | `crates/client/src/util.rs` (unit) | 1 | The log throttle lets one line per interval and kind through and counts the rest. |
-| `crates/client/src/registry.rs` (unit) | 4 | Save and load round trip, no temp file left, damaged file untouched, forget persists, device id hex. |
+| `crates/client/src/registry.rs` (unit) | 6 | The encryption flag survives a reload and defaults to required; session ids round-trip. Save and load round trip, no temp file left, damaged file untouched, forget persists, device id hex. |
 | `crates/client/src/control.rs` (unit) | 2 | Unsolicited `LOG`/`EVENT` txids must grow; a datagram from a foreign endpoint, another `conn_id` or with a bad trailer is dropped without advancing the counter. |
 | `crates/client/src/receiver.rs` (unit) | 6 | Encrypted records decrypt and reach the front; plaintext on an encrypted connection, a wrong key, and an encrypted record on a plaintext connection are rejected and counted; a foreign source is dropped before decryption; early records are kept decrypted and replayed. |
 | `crates/client/src/firmware.rs` (unit) | 5 | `firmware_identity` joins the version and the ELF hash prefix, cuts a long version as the C5 does, and refuses short or non-UTF-8 images. `inspect_image` accepts an application image and refuses other files. |
+| `crates/client/tests/encryption.rs` | 11 | The policy through the client: Off and raising reconnect and are saved, a fitting connection stays, running capture waits, a plain lowering is denied, a plaintext device is refused until the user chooses, pairing likewise without a takeover, the session list and revoking. |
 | `crates/client/tests/update.rs` | 5 | `install_firmware` against the simulator: confirmed, rolled back with its reason, cancelled, reconnected with `auto_connect` off, and refused while capture runs. |
 | `crates/client/src/error.rs` (unit) | 1 | A `NACK` with a configure entry index says `entry N`. |
 | `crates/client/tests/pairing.rs` | 8 | Discovery lists the simulator. Probe finds a quiet one. Silent devices expire. Pairing stores a derived session, never the key. Wrong key gives `BAD_PROOF` and stores nothing. Short key refused locally. A restarted client resumes with the stored session, and disconnect stops auto-reconnect. Forget removes the entry. |
