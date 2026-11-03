@@ -8,6 +8,7 @@ use client::Client;
 use crate::calibration::CalibrationService;
 use crate::frames::FrameHub;
 use crate::settings::UiSettings;
+use crate::update::UpdateHub;
 
 /// What the commands share: the networking client, the frame fan-out and, in
 /// development builds, the embedded simulator.
@@ -31,6 +32,9 @@ pub struct AppState {
 
     /// Calibration files, engine and jobs; memory-only without a state dir.
     calibration: CalibrationService,
+
+    /// The chosen firmware image and the running update.
+    pub update: Arc<UpdateHub>,
 
     /// The simulator started by `start_embedded_sim`.
     #[cfg(feature = "embedded-sim")]
@@ -72,6 +76,7 @@ impl AppState {
             state_dir,
             settings: Mutex::new(settings),
             calibration,
+            update: Arc::default(),
             #[cfg(feature = "embedded-sim")]
             sim: Mutex::new(None),
         }

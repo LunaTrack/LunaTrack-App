@@ -378,6 +378,8 @@ the offending configure entry (`entry N`).
 | `update_status()` | `UPDATE_STATUS` | `UpdateStatus`, and it is remembered |
 | `update_status_cached()` | none | The last `UpdateStatus` seen, from a reply or an `EVENT` |
 | `upload_firmware(image, version)` | `UPDATE_BEGIN`, then the TCP upload | Unit. The image is sent after an accepted `UPDATE_BEGIN`. |
+| `cancel_update()` | `UPDATE_BEGIN` with 0 bytes | Unit. A verified image stays and boots at the next restart. |
+| `install_firmware(image, identity, cancel, report)` | All of the above, `REBOOT`, a connection and `UPDATE_STATUS` | The final `UpdatePhase`. See [`update.rs`](../crates/client/src/update.rs): it asks for status every 500 ms, connects again whatever `auto_connect` says while the automatic connection holds off, waits up to 120 s for a verdict with its own identity as `target`, and never restarts the device during the self-test. A device still *ready* never restarted and gets `REBOOT` again, which is safe because that state ends with the restart. `Held` means the device keeps a verified image without this update having restarted it. |
 
 The crate-level function `firmware_identity(image)` in
 [`firmware.rs`](../crates/client/src/firmware.rs) computes the C5 identity of an
@@ -689,6 +691,10 @@ Every command is registered in `lib.rs` through `tauri::generate_handler!`. The 
 | `save_config` | `domain`, `keys: { param, target }[]` | `void` | `SAVE` of the named values, or the whole domain when empty. |
 | `set_roi_scale` | `camera`, `scale`, `x`, `y` | `{ values: ConfigItem[] \| null; setError: ConfigError \| null; restartError: ConfigError \| null }` | Sets the crop scale and window, also for a move at the same scale, under the state lock, stopping and restarting running capture even when the `SET` fails. Rejects if the `STOP` fails, and then nothing else was sent. |
 | `enter_setup` | none | `void` | Restarts the device into setup mode, which ends the connection. |
+| `get_device_info` | none | `DeviceInfoView` | `DEVICE_INFO` with its flags spelled out. |
+| `choose_firmware` | none | `FirmwareFile \| null` | Opens the file dialog, then reads and checks the file (ESP image magic, app description, readable version). Null when the dialog was closed. The image stays on this side, so the frontend never holds a path and what was checked is what gets sent. |
+| `start_update` | `channel: Channel<UpdatePhase>` | `void` | Starts the update of the chosen file on a task of its own and returns. The channel gets each phase. Rejects when no file is chosen or an update runs. |
+| `cancel_update` | none | `void` | Asks the running update to cancel, which works until the device holds a verified image. The final phase says how it went. |
 | `get_network_info` | none | `{ discoveryAddr: string; controlAddr: string; dataPort: number }` | Addresses as bound, for example `0.0.0.0:47530`. |
 | `subscribe_frames` | `channel: Channel<ArrayBuffer>` | `void` | Replaces the earlier subscriber. Frame layout in 10.4. |
 | `unsubscribe_frames` | none | `void` | Drops the current channel; frames are discarded until the next `subscribe_frames`. Succeeds when nobody is subscribed. |
@@ -714,7 +720,7 @@ The epoch values are `u16`, and JavaScript receives them as numbers.
 
 ### 10.2 Errors
 
-Every command returns `Result<T, CommandError>`. `CommandError` is `#[serde(transparent)]`, so `invoke` rejects with a bare string: the `ClientError` `Display` text, or the parse message. The rejection is a `string`, not an `Error` object, so the UI must not read `.message` from it.
+Every command returns `Result<T, CommandError>`. `CommandError` is `#[serde(transparent)]`, so `invoke` rejects with a bare string: the `ClientError` `Display` text, or the parse message. An `UPDATE_ACTIVE` refusal instead says that an update or its self-test runs (`config::error_text`), since nearly every request gets it for that minute. The rejection is a `string`, not an `Error` object, so the UI must not read `.message` from it.
 
 ### 10.3 The `client-event` event
 
@@ -889,7 +895,8 @@ Counted from the sources (`#[test]` and `#[tokio::test]`).
 | `crates/client/src/registry.rs` (unit) | 4 | Save and load round trip, no temp file left, damaged file untouched, forget persists, device id hex. |
 | `crates/client/src/control.rs` (unit) | 2 | Unsolicited `LOG`/`EVENT` txids must grow; a datagram from a foreign endpoint, another `conn_id` or with a bad trailer is dropped without advancing the counter. |
 | `crates/client/src/receiver.rs` (unit) | 6 | Encrypted records decrypt and reach the front; plaintext on an encrypted connection, a wrong key, and an encrypted record on a plaintext connection are rejected and counted; a foreign source is dropped before decryption; early records are kept decrypted and replayed. |
-| `crates/client/src/firmware.rs` (unit) | 3 | `firmware_identity` joins the version and the ELF hash prefix, accepts a version that fills all 32 bytes, and refuses short or non-UTF-8 images. |
+| `crates/client/src/firmware.rs` (unit) | 5 | `firmware_identity` joins the version and the ELF hash prefix, cuts a long version as the C5 does, and refuses short or non-UTF-8 images. `inspect_image` accepts an application image and refuses other files. |
+| `crates/client/tests/update.rs` | 5 | `install_firmware` against the simulator: confirmed, rolled back with its reason, cancelled, reconnected with `auto_connect` off, and refused while capture runs. |
 | `crates/client/src/error.rs` (unit) | 1 | A `NACK` with a configure entry index says `entry N`. |
 | `crates/client/tests/pairing.rs` | 8 | Discovery lists the simulator. Probe finds a quiet one. Silent devices expire. Pairing stores a derived session, never the key. Wrong key gives `BAD_PROOF` and stores nothing. Short key refused locally. A restarted client resumes with the stored session, and disconnect stops auto-reconnect. Forget removes the entry. |
 | `crates/client/tests/liveness.rs` | 12 | A silent device goes offline and reconnects by itself. A second client takes over with `takeover`, and the first ends in `TakenOver` naming it and does not steal it back. A second instance sharing the discovery port and state directory is not taken over by auto-connect, and a manual connect with the shared session reclaims the device (the first instance ends in `TakenOver { by: null }`). Without `takeover` a second PC gets `InUse` naming the holder, and the device list shows it. `disconnect` and `shutdown` free the device within a second, and `disconnect` is not held up by a slow pending `START`. A taken-over client keeps the device listed, is refused naming the new holder, and takes it back with `takeover`. After `REBOOT` (`RESTART` notice) the client goes `Offline` and reconnects. Resting clients send no probe the C5 would drop, and none while the device broadcasts. Simultaneous state changes never meet `BUSY`. Junk datagrams on the control socket are ignored. |
@@ -926,7 +933,7 @@ Each item is checked against the source. Items marked **(spec)** come from the p
 3. **The device key crosses IPC as a string and is not wiped.** `pair` takes the key as a `String`. The client keeps it in a `Credential::Key` while handshakes retry, and then drops it. Nothing zeroes it.
 4. **The holder's name is unverified (spec).** An `IN_USE` refusal is unauthenticated, so `inUseBy` and the error text may be forged; the UI says so. A `TAKEN_OVER` name is authenticated as coming from the C5, but it is still only what the other PC called itself.
 5. **A camera's precise fault can be missed (spec).** `STATUS` carries only the present, configured and fault bits; the fault code comes with `EVENT` `CAMERA_FAULT`, which is best effort and not repeated on a new connection. A client that missed it shows a generic `excludedReason`: `absent` for a camera without the present bit, whatever stopped its probe (also a mux failure or an SCCB timeout), otherwise `faulted` or `notSetUp`.
-6. **Some typed requests not exposed.** The configure requests have commands and forms. The `Client` also has methods for the device actions, the firmware update and the `LOG` handling (sections 6.6 to 6.8), which no command or screen uses yet, so a user cannot reboot the C5 or update its firmware from the application.
+6. **Some typed requests not exposed.** The configure requests have commands and forms. The firmware update and device information have their commands too. The `Client` also has methods for the other device actions and the `LOG` handling (sections 6.6 to 6.8), which no command or screen uses yet, so a user cannot reboot the C5 from the application.
 7. **`BUSY` for recovering is never reported.** `require_connection(true)` is used by every public capture call and by `status`. So the `Busy("capture is restarting")` error is unreachable from the UI. A user's start, stop or restart during recovery waits for the state lock and succeeds. That success ends the recovery, which may be the intended behaviour, but it is not documented.
 8. **Restart reasons are `Debug` text.** `recovering.reason` and `lastRestartReason` carry the `Debug` form of `RestartReason`. It is not a stable format.
 9. **Port-in-use startup failure on Windows is unverified.** `lib.rs` documents "the discovery port is taken by another instance" as a startup failure. The discovery socket sets `SO_REUSEADDR`. On Windows that option can let a second socket bind the same UDP port, so a second instance might start instead of failing. This was not tested.

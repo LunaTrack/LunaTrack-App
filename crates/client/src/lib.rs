@@ -29,15 +29,17 @@ mod packets;
 mod receiver;
 mod stored_logs;
 mod supervisor;
+mod update;
 mod util;
 
 pub use config::{ClientConfig, DEFAULT_CONTROL_PORT, DEFAULT_DISCOVERY_PORT, Timing};
 pub use error::{ClientError, NO_DETAIL, reason_name};
 pub use events::{
-    CameraStatusView, CaptureView, ClientEvent, ControlStatsView, DeviceEvent, DeviceView,
-    FrameUpdate, LeftOutReason, LogLevel, LogLine, SessionState, SessionView, StatsView,
-    StatusCountersView, StatusView, StreamStatsView,
+    CameraStatusView, CaptureView, ClientEvent, ControlStatsView, DeviceEvent, DeviceInfoView,
+    DeviceView, FrameUpdate, LeftOutReason, LogLevel, LogLine, SessionState, SessionView,
+    StatsView, StatusCountersView, StatusView, StreamStatsView,
 };
-pub use firmware::firmware_identity;
+pub use firmware::{ImageRefusal, firmware_identity, inspect_image};
 pub use registry::{KnownDevice, Registry, format_device_id, parse_device_id};
 pub use session::{Client, RoiScaleOutcome};
+pub use update::UpdatePhase;

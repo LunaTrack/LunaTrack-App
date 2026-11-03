@@ -129,6 +129,9 @@ pub(crate) struct SessionData {
     /// outcome arrives on the next one.
     pub latest_update: Option<UpdateStatus>,
 
+    /// A firmware update runs, so automatic connection stays out of its way.
+    pub auto_connect_held: bool,
+
     /// Cameras the device leaves out of capture and why, as far as this
     /// connection has learned. The receiver ignores their silence. Like the
     /// counters, it starts over with every connection.
@@ -263,6 +266,7 @@ impl Client {
                 last_restart_reason: None,
                 takeover_noted: false,
                 latest_update: None,
+                auto_connect_held: false,
                 cameras_out: [None; CAMERAS],
             }),
             events: broadcast::channel(EVENT_CAPACITY).0,
@@ -636,6 +640,26 @@ impl Client {
     /// `Confirmed` or `RolledBack` with `target` equal to
     /// [`firmware_identity`](crate::firmware_identity) of the image.
     pub async fn upload_firmware(&self, image: &[u8], version: &str) -> Result<(), ClientError> {
+        let (addr, ticket) = self.begin_firmware(image, version).await?;
+
+        firmware::send_image(addr, &ticket, image).await?;
+
+        tracing::info!(
+            image_bytes = image.len(),
+            "firmware upload finished; device closed the socket"
+        );
+        self.inner
+            .emit(LogLevel::Info, "firmware upload finished".to_owned());
+
+        Ok(())
+    }
+
+    /// `UPDATE_BEGIN` for `image`: where to send it, and the token to send first.
+    pub(crate) async fn begin_firmware(
+        &self,
+        image: &[u8],
+        version: &str,
+    ) -> Result<(SocketAddr, UpdateTicket), ClientError> {
         // A zero length would cancel a pending update instead of starting one.
         let image_bytes = u32::try_from(image.len())
             .ok()
@@ -661,16 +685,60 @@ impl Client {
             format!("uploading firmware {version} ({image_bytes} bytes)"),
         );
 
-        firmware::send_image(addr, &ticket, image).await?;
+        Ok((addr, ticket))
+    }
 
-        tracing::info!(
-            image_bytes,
-            "firmware upload finished; device closed the socket"
-        );
+    /// Cancels a pending update (`UPDATE_BEGIN` with zero bytes). Without one the
+    /// device accepts this and does nothing. A verified image stays.
+    pub async fn cancel_update(&self) -> Result<(), ClientError> {
+        let begin = UpdateBegin {
+            image_bytes: 0,
+            sha256: [0; 32],
+            version: String::new(),
+        };
+
         self.inner
-            .emit(LogLevel::Info, "firmware upload finished".to_owned());
+            .request_ack(RequestKind::UpdateBegin(begin))
+            .await
+            .map(|_| ())
+    }
 
-        Ok(())
+    /// Keeps automatic connection from acting, or lets it again.
+    pub(crate) fn hold_auto_connect(&self, held: bool) {
+        lock(&self.inner.session).auto_connect_held = held;
+    }
+
+    /// Connects to `device` again without showing every attempt, like the
+    /// automatic connection does with an offline device. Does nothing while
+    /// connected.
+    pub(crate) async fn reconnect_for_update(&self, device: DeviceId) -> Result<(), ClientError> {
+        let op = self.inner.op_lock.lock().await;
+
+        if self.inner.is_connected_to(&device) {
+            return Ok(());
+        }
+
+        let quiet = {
+            let mut session = lock(&self.inner.session);
+
+            session.suppressed.remove(&device);
+
+            matches!(session.state, SessionState::Offline)
+                && session
+                    .active
+                    .as_ref()
+                    .is_some_and(|a| a.device_id == device)
+        };
+
+        self.inner.establish(&op, device, None, quiet, false).await
+    }
+
+    /// The device this client is connected to or trying to reach.
+    pub(crate) fn active_device(&self) -> Option<DeviceId> {
+        lock(&self.inner.session)
+            .active
+            .as_ref()
+            .map(|active| active.device_id)
     }
 
     /// Ends the connection with `DISCONNECT`, so the device is free at once,

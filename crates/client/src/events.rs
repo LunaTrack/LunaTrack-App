@@ -326,6 +326,97 @@ pub enum CameraStatusView {
     Faulted,
 }
 
+/// The decoded `DEVICE_INFO` result, with its flags spelled out.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceInfoView {
+    /// C5 firmware identity.
+    pub c5_identity: String,
+
+    /// AG32 firmware identity.
+    pub ag32_identity: String,
+
+    /// First 8 bytes of the SHA-256 of the AG32 bitstream in use, as hex.
+    pub bitstream_prefix: String,
+
+    /// AG32 `boot_id`.
+    pub ag32_boot_id: u32,
+
+    /// AG32 UART control version.
+    pub uart_version: u8,
+
+    /// C5 uptime, seconds.
+    pub uptime_s: u32,
+
+    /// C5 reset reason (`esp_reset_reason_t`).
+    pub reset_reason: u8,
+
+    /// Last fault code, 0 for none.
+    pub last_fault: u8,
+
+    /// Faults recorded since the last factory reset.
+    pub fault_count: u16,
+
+    /// Number of this C5 boot.
+    pub boot_number: u32,
+
+    /// This image still waits for its healthy run.
+    pub trial: bool,
+
+    /// An earlier image was rolled back.
+    pub rolled_back: bool,
+
+    /// The AG32 was programmed during this boot.
+    pub ag32_programmed: bool,
+
+    /// An external debug probe is active on the AG32 SWD port.
+    pub probe_active: bool,
+
+    /// A log recording is armed for the next boot.
+    pub log_armed: bool,
+
+    /// This boot is being recorded.
+    pub log_recording: bool,
+
+    /// A recording of an earlier boot is stored.
+    pub log_stored: bool,
+
+    /// The recording area is full.
+    pub log_full: bool,
+
+    /// The recording area is being erased.
+    pub log_erasing: bool,
+}
+
+impl From<&protocol::DeviceInfo> for DeviceInfoView {
+    fn from(info: &protocol::DeviceInfo) -> Self {
+        let image = |flag: u8| info.image_flags & flag != 0;
+        let log = |flag: u8| info.log_flags & flag != 0;
+
+        Self {
+            c5_identity: info.c5_identity.clone(),
+            ag32_identity: info.ag32_identity.clone(),
+            bitstream_prefix: crate::util::to_hex(&info.bitstream_sha256_prefix),
+            ag32_boot_id: info.ag32_boot_id,
+            uart_version: info.uart_version,
+            uptime_s: info.uptime_s,
+            reset_reason: info.reset_reason,
+            last_fault: info.last_fault,
+            fault_count: info.fault_count,
+            boot_number: info.boot_number,
+            trial: image(protocol::IMAGE_TRIAL),
+            rolled_back: image(protocol::IMAGE_ROLLED_BACK),
+            ag32_programmed: image(protocol::IMAGE_AG32_PROGRAMMED),
+            probe_active: image(protocol::IMAGE_PROBE_ACTIVE),
+            log_armed: log(protocol::LOG_RECORDING_ARMED),
+            log_recording: log(protocol::LOG_RECORDING_NOW),
+            log_stored: log(protocol::LOG_RECORDING_STORED),
+            log_full: log(protocol::LOG_RECORDING_FULL),
+            log_erasing: log(protocol::LOG_RECORDING_ERASING),
+        }
+    }
+}
+
 /// The decoded `STATUS` result.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]

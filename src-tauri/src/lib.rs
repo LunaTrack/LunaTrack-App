@@ -14,6 +14,7 @@ pub mod settings;
 #[cfg(feature = "embedded-sim")]
 pub mod sim;
 pub mod state;
+pub mod update;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -172,19 +173,21 @@ fn shutdown(app: &AppHandle) {
 pub fn run() {
     init_logging();
 
-    let builder = tauri::Builder::default().setup(|app| {
-        let state = build_state(app.handle());
+    let builder = tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .setup(|app| {
+            let state = build_state(app.handle());
 
-        // The engine runs for the whole process, also when the client failed.
-        state.calibration().spawn();
-        app.manage(state);
+            // The engine runs for the whole process, also when the client failed.
+            state.calibration().spawn();
+            app.manage(state);
 
-        if let Some(window) = app.get_webview_window("main") {
-            show_window_fallback(window);
-        }
+            if let Some(window) = app.get_webview_window("main") {
+                show_window_fallback(window);
+            }
 
-        Ok(())
-    });
+            Ok(())
+        });
 
     #[cfg(not(feature = "embedded-sim"))]
     let builder = builder.invoke_handler(tauri::generate_handler![
@@ -209,6 +212,10 @@ pub fn run() {
         commands::save_config,
         commands::set_roi_scale,
         commands::enter_setup,
+        commands::get_device_info,
+        commands::choose_firmware,
+        commands::start_update,
+        commands::cancel_update,
         commands::get_network_info,
         commands::get_ui_settings,
         commands::set_ui_settings,
@@ -253,6 +260,10 @@ pub fn run() {
         commands::save_config,
         commands::set_roi_scale,
         commands::enter_setup,
+        commands::get_device_info,
+        commands::choose_firmware,
+        commands::start_update,
+        commands::cancel_update,
         commands::get_network_info,
         commands::get_ui_settings,
         commands::set_ui_settings,

@@ -5,6 +5,7 @@
 
 use std::fmt;
 
+use crate::update::{FirmwareFile, read_firmware};
 use calib::{
     Calibration, Domain, FilterMode, FilterTuning, JobKind, MonotoneCubic, ParamSpec, Point,
     Preset, normalize_points, param_specs, presets, resolve_params,
@@ -12,11 +13,15 @@ use calib::{
 use client::{
     Client, ClientError, DeviceView, SessionView, StatsView, StatusView, parse_device_id,
 };
+use client::{DeviceInfoView, UpdatePhase};
 use protocol::{ConfigEntry, ConfigOp, Configure, PARAM_WILDCARD, TARGET_GLOBAL, device_param};
 use serde::Serialize;
 use std::collections::BTreeMap;
 use tauri::State;
 use tauri::ipc::{Channel, InvokeResponseBody};
+use tauri::{AppHandle, Manager};
+use tauri_plugin_dialog::DialogExt;
+use tokio::sync::oneshot;
 
 use crate::calibration::{CalibrationEdit, CalibrationStats, LayoutInfo, LiveSnapshot};
 use crate::config::{
@@ -39,7 +44,7 @@ impl fmt::Display for CommandError {
 
 impl From<client::ClientError> for CommandError {
     fn from(error: client::ClientError) -> Self {
-        Self(error.to_string())
+        Self(crate::config::error_text(&error))
     }
 }
 
@@ -346,6 +351,63 @@ pub async fn set_roi_scale(
 #[tauri::command]
 pub async fn enter_setup(state: State<'_, AppState>) -> CommandResult<()> {
     Ok(state.client()?.enter_setup().await?)
+}
+
+/// Reads the device's identity, uptime, faults and flags.
+#[tauri::command]
+pub async fn get_device_info(state: State<'_, AppState>) -> CommandResult<DeviceInfoView> {
+    Ok(DeviceInfoView::from(&state.client()?.device_info().await?))
+}
+
+/// Lets the user pick a firmware file and checks it. `None` when the dialog was
+/// closed. The path stays on this side, so the file checked is the one sent.
+#[tauri::command]
+pub async fn choose_firmware(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> CommandResult<Option<FirmwareFile>> {
+    let (picked, chosen) = oneshot::channel();
+    let mut dialog = app.dialog().file().add_filter("Firmware image", &["bin"]);
+
+    // Modal, so that Update cannot be pressed behind it.
+    if let Some(window) = app.get_webview_window("main") {
+        dialog = dialog.set_parent(&window);
+    }
+
+    dialog.pick_file(move |path| {
+        let _ = picked.send(path);
+    });
+
+    let Some(path) = chosen.await.ok().flatten() else {
+        return Ok(None);
+    };
+    let path = path.into_path().map_err(|error| error.to_string())?;
+
+    let (file, image) = tauri::async_runtime::spawn_blocking(move || read_firmware(&path))
+        .await
+        .map_err(|error| error.to_string())??;
+
+    state.update.choose(&file, image)?;
+
+    Ok(Some(file))
+}
+
+/// Updates the device to the chosen file on a task of its own, and returns at
+/// once. `channel` gets each phase, the last of them final.
+#[tauri::command]
+pub async fn start_update(
+    state: State<'_, AppState>,
+    channel: Channel<UpdatePhase>,
+) -> CommandResult<()> {
+    Ok(state.update.start(state.client()?, channel)?)
+}
+
+/// Asks the running update to cancel. Its final phase says how that went.
+#[tauri::command]
+pub async fn cancel_update(state: State<'_, AppState>) -> CommandResult<()> {
+    state.update.cancel();
+
+    Ok(())
 }
 
 /// Where the app listens, for display and troubleshooting.

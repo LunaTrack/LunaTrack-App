@@ -9,11 +9,13 @@ import type {
     ConfigItem,
     ConfigKey,
     ConfigParamSpecs,
+    DeviceInfoView,
     DeviceView,
     Domain,
     FilterMode,
     FilterParamSpecs,
     FilterTuning,
+    FirmwareFile,
     JobKind,
     LayoutInfo,
     LiveSnapshot,
@@ -26,7 +28,8 @@ import type {
     SimStarted,
     StatsView,
     StatusView,
-    UiSettings
+    UiSettings,
+    UpdatePhase
 } from './types'
 
 /**
@@ -148,6 +151,28 @@ export const setRoiScale = (camera: number, scale: number, x: number, y: number)
 
 /** Restarts the device into setup mode, which ends the connection. */
 export const enterSetup = () => call<void>('enter_setup')
+
+/** Reads the device's identity, uptime, faults and flags. */
+export const getDeviceInfo = () => call<DeviceInfoView>('get_device_info')
+
+/** Lets the user pick a firmware file and checks it. Resolves to null when the dialog was closed. */
+export const chooseFirmware = () => call<FirmwareFile | null>('choose_firmware')
+
+/**
+ * Updates the device to the chosen file. The backend does the work on a task of its own.
+ *
+ * @param onPhase Gets each phase, the last of them final.
+ */
+export function startUpdate(onPhase: (phase: UpdatePhase) => void): Promise<void> {
+    const channel = new Channel<UpdatePhase>()
+
+    channel.onmessage = onPhase
+
+    return call<void>('start_update', { channel })
+}
+
+/** Asks the running update to cancel. */
+export const cancelUpdate = () => call<void>('cancel_update')
 
 /** Bound discovery and control addresses plus the data port. */
 export const getNetworkInfo = () => call<NetworkInfo>('get_network_info')
