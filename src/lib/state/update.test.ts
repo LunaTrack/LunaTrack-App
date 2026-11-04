@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { formatUptime, releaseOf, updateActive, updateCancellable, updateShare, updateWarning } from './update'
+import { formatUptime, releaseOf, updateActive, updateCancellable, updateOutcome, updateShare, updateWarning } from './update'
 
 describe('releaseOf', () => {
     it('takes the numbers before the build part', () => {
@@ -42,6 +42,17 @@ describe('update phases', () => {
         expect(updateActive({ kind: 'selfTest' })).toBe(true)
         expect(updateActive({ kind: 'noOutcome' })).toBe(false)
         expect(updateActive({ kind: 'cancelled' })).toBe(false)
+    })
+
+    it('names an outcome only for a finished update the user did not cancel', () => {
+        expect(updateOutcome({ kind: 'confirmed', before: 'a', after: 'b' })).toBe('success')
+        expect(updateOutcome({ kind: 'rolledBack', error: 1, detail: 0 })).toBe('failure')
+        expect(updateOutcome({ kind: 'failed', error: null, reason: null, text: 'x' })).toBe('failure')
+        expect(updateOutcome({ kind: 'held' })).toBe('unfinished')
+        expect(updateOutcome({ kind: 'noOutcome' })).toBe('unfinished')
+        expect(updateOutcome({ kind: 'cancelled' })).toBeNull()
+        expect(updateOutcome({ kind: 'selfTest' })).toBeNull()
+        expect(updateOutcome(null)).toBeNull()
     })
 
     it('offers Cancel only while the image is on its way', () => {

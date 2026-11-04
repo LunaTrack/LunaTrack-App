@@ -3,6 +3,9 @@ import type { UpdatePhase } from '../api/types'
 /** What to point out about an image before it is installed. Never blocks. */
 export type UpdateWarning = 'sameBuild' | 'olderRelease'
 
+/** How a finished update ended. Unfinished means the device may still install it or has not said. */
+export type UpdateOutcome = 'success' | 'failure' | 'unfinished'
+
 /**
  * The release number of a C5 identity such as `1.2.0+g1a2b3c4.3fa81c02`.
  *
@@ -45,6 +48,26 @@ export function updateWarning(image: string, running: string): UpdateWarning | n
  */
 export function updateActive(phase: UpdatePhase | null): boolean {
     return phase !== null && ['sending', 'receiving', 'verifying', 'restarting', 'selfTest'].includes(phase.kind)
+}
+
+/**
+ * How a finished update ended, or null while it runs and after a cancel, which the user already knows about.
+ *
+ * @param phase The phase, null before any update.
+ */
+export function updateOutcome(phase: UpdatePhase | null): UpdateOutcome | null {
+    switch (phase?.kind) {
+        case 'confirmed':
+            return 'success'
+        case 'rolledBack':
+        case 'failed':
+            return 'failure'
+        case 'held':
+        case 'noOutcome':
+            return 'unfinished'
+        default:
+            return null
+    }
 }
 
 /**

@@ -1,4 +1,50 @@
+import type { UpdatePhase } from '$lib/api/types'
 import { m } from '$lib/paraglide/messages'
+
+/**
+ * A size in MB, which is how firmware images are talked about.
+ *
+ * @param bytes The size.
+ */
+export function megabytes(bytes: number): string {
+    return (bytes / (1024 * 1024)).toFixed(2)
+}
+
+/**
+ * What an update phase says.
+ *
+ * @param phase The phase.
+ */
+export function updatePhaseText(phase: UpdatePhase): string {
+    switch (phase.kind) {
+        case 'sending':
+            return m.update_phase_sending()
+        case 'receiving':
+            return m.update_phase_receiving({ received: megabytes(phase.received), total: megabytes(phase.total) })
+        case 'verifying':
+            return m.update_phase_verifying()
+        case 'restarting':
+            return m.update_phase_restarting()
+        case 'selfTest':
+            return m.update_phase_self_test()
+        case 'confirmed':
+            return m.update_phase_confirmed({ before: phase.before, after: phase.after })
+        case 'rolledBack':
+            return m.update_phase_rolled_back({ why: updateErrorText(phase.error, phase.detail) })
+        case 'cancelled':
+            return m.update_phase_cancelled()
+        case 'held':
+            return m.update_phase_held()
+        case 'noOutcome':
+            return m.update_phase_no_outcome()
+        case 'failed':
+            if (phase.reason === 'INVALID_STATE') return m.update_refused_state()
+            if (phase.reason === 'UPDATE_ACTIVE') return m.update_refused_active()
+            if (phase.reason === 'INVALID_PARAM') return m.update_refused_size()
+
+            return m.update_phase_failed({ why: phase.error !== null ? updateErrorText(phase.error, 0xff) : phase.text })
+    }
+}
 
 /**
  * Why an update failed or rolled back, from `UPDATE_STATUS`.
