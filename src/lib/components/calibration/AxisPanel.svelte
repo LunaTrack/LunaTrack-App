@@ -1,17 +1,17 @@
 <script lang="ts">
-    import RotateCcw from '@lucide/svelte/icons/rotate-ccw'
     import type { Axis, AxisParams, CalibrationEdit, FilterSettings, Point } from '$lib/api/types'
     import { layoutLabel } from '$lib/calibration/labels'
     import { m } from '$lib/paraglide/messages'
     import { defaultAxisParams } from '$lib/state/calibration'
     import { calibration } from '$lib/state/calibration.svelte'
-    import { Collapsible, ConfirmButton, Panel } from '$lib/ui'
+    import { Separator } from '$lib/ui'
     import CopyPaste from './CopyPaste.svelte'
     import CurveEditor from './CurveEditor.svelte'
     import FilterControls from './FilterControls.svelte'
     import { liveAxis } from './live'
     import RangeBar from './RangeBar.svelte'
     import RangeChip from './RangeChip.svelte'
+    import ResetButton from './ResetButton.svelte'
 
     interface Props {
         item: string
@@ -27,8 +27,6 @@
 
     let { item, side, axis, params, graph, onEdit }: Props = $props()
 
-    // Every section starts open; the panel is where the user came to tune things.
-    let open = $state({ filter: true, sensitivity: true, clamp: true })
     let error = $state<string | null>(null)
 
     const name = $derived(layoutLabel(axis.label))
@@ -60,126 +58,30 @@
     }
 </script>
 
-{#snippet filtering()}
-    <Collapsible bind:open={open.filter}>
-        {#snippet title()}{m.calib_filtering()}{/snippet}
+<section class="axis">
+    <div class="row">
+        <h3>{name}</h3>
 
-        <FilterControls
-            id="{item}:{side}:{axis.id}"
-            value={params.filter}
-            allowInherit
-            inherited={calibration.calibration?.global.filterDefaults}
-            onChange={(filter: FilterSettings) => change({ filter })}
-            onPreview={(filter: FilterSettings) => preview({ filter })}
-        />
-    </Collapsible>
-{/snippet}
+        <ResetButton label={m.calib_reset_axis({ axis: name })} confirmLabel={m.calib_reset_confirm()} onConfirm={reset} />
+    </div>
 
-{#snippet clamping()}
-    <Collapsible bind:open={open.clamp}>
-        {#snippet title()}{m.calib_clamp()}{/snippet}
-        {#snippet aside()}
-            <span class="aside">
-                <RangeChip
-                    value={params.clamp}
-                    domain={axis.domain}
-                    label={m.calib_clamp_label({ axis: name })}
-                    onCommit={clamp => change({ clamp })}
-                />
-
-                <CopyPaste
-                    kind="range"
-                    domain={axis.domain}
-                    label={m.calib_clamp()}
-                    value={params.clamp}
-                    onPaste={clamp => change({ clamp })}
-                />
-
-                <ConfirmButton
-                    compact
-                    label={m.calib_reset_clamp()}
-                    confirmLabel={m.calib_reset_confirm()}
-                    onConfirm={() => change({ clamp: defaults.clamp })}
-                >
-                    {#snippet icon()}<RotateCcw size="1em" aria-hidden="true" />{/snippet}
-                </ConfirmButton>
-            </span>
-        {/snippet}
-
-        <RangeBar
-            domain={axis.domain}
-            range={params.clamp}
-            clamp={params.clamp}
-            live={liveBar}
-            label={m.calib_clamp_label({ axis: name })}
-            onInput={clamp => preview({ clamp })}
-            onCommit={clamp => change({ clamp })}
-        />
-    </Collapsible>
-{/snippet}
-
-<Panel>
-    {#snippet heading()}{name}{/snippet}
-
-    {#snippet aside()}
-        <ConfirmButton compact label={m.calib_reset()} confirmLabel={m.calib_reset_confirm()} onConfirm={reset}>
-            {#snippet icon()}<RotateCcw size="1em" aria-hidden="true" />{/snippet}
-        </ConfirmButton>
-    {/snippet}
-
-    <div class="body" class:graph>
-        <div class="controls">
-            {@render filtering()}
-
-            {#if !graph}
-                <Collapsible bind:open={open.sensitivity}>
-                    {#snippet title()}{m.calib_sensitivity()}{/snippet}
-                    {#snippet aside()}
-                        <span class="aside">
-                            <RangeChip
-                                value={params.range}
-                                domain={axis.domain}
-                                label={m.calib_range_label({ axis: name })}
-                                onCommit={range => change({ range })}
-                            />
-
-                            <CopyPaste
-                                kind="range"
-                                domain={axis.domain}
-                                label={m.calib_sensitivity()}
-                                value={params.range}
-                                onPaste={range => change({ range })}
-                            />
-
-                            <ConfirmButton
-                                compact
-                                label={m.calib_reset_sensitivity()}
-                                confirmLabel={m.calib_reset_confirm()}
-                                onConfirm={() => change({ range: defaults.range })}
-                            >
-                                {#snippet icon()}<RotateCcw size="1em" aria-hidden="true" />{/snippet}
-                            </ConfirmButton>
-                        </span>
-                    {/snippet}
-
-                    <RangeBar
-                        domain={axis.domain}
-                        range={params.range}
-                        clamp={params.clamp}
-                        live={liveBar}
-                        label={m.calib_range_label({ axis: name })}
-                        onInput={range => preview({ range })}
-                        onCommit={range => change({ range })}
-                    />
-                </Collapsible>
-            {/if}
-
-            {@render clamping()}
+    <div class="sections" class:graph>
+        <div class="section filter">
+            <FilterControls
+                id="{item}:{side}:{axis.id}"
+                value={params.filter}
+                allowInherit
+                inherited={calibration.calibration?.global.filterDefaults}
+                onChange={(filter: FilterSettings) => change({ filter })}
+                onPreview={(filter: FilterSettings) => preview({ filter })}
+            />
         </div>
 
-        {#if graph}
-            <div class="curve">
-                <h3>{m.calib_graph_heading()}</h3>
+        <div class="rule upright"><Separator /></div>
+
+        <div class="section curve">
+            {#if graph}
+                <h4>{m.calib_sensitivity()}</h4>
 
                 <CurveEditor
                     domain={axis.domain}
@@ -191,49 +93,175 @@
                     symmetric={params.symmetric}
                     onSymmetricChange={(symmetric: boolean, curve: Point[]) => change({ symmetric, curve })}
                 />
+            {:else}
+                <div class="row">
+                    <h4>{m.calib_sensitivity()}</h4>
+
+                    <RangeChip
+                        value={params.range}
+                        domain={axis.domain}
+                        label={m.calib_range_label({ axis: name })}
+                        onCommit={range => change({ range })}
+                    />
+
+                    <span class="tools">
+                        <CopyPaste
+                            kind="range"
+                            domain={axis.domain}
+                            label={m.calib_sensitivity()}
+                            value={params.range}
+                            onPaste={range => change({ range })}
+                        />
+
+                        <ResetButton
+                            label={m.calib_reset_sensitivity()}
+                            confirmLabel={m.calib_reset_confirm()}
+                            onConfirm={() => change({ range: defaults.range })}
+                        />
+                    </span>
+                </div>
+
+                <RangeBar
+                    domain={axis.domain}
+                    range={params.range}
+                    clamp={params.clamp}
+                    live={liveBar}
+                    label={m.calib_range_label({ axis: name })}
+                    onInput={range => preview({ range })}
+                    onCommit={range => change({ range })}
+                />
+            {/if}
+        </div>
+
+        <div class="rule across"><Separator /></div>
+
+        <div class="section clamp">
+            <div class="row">
+                <h4>{m.calib_clamp()}</h4>
+
+                <RangeChip
+                    value={params.clamp}
+                    domain={axis.domain}
+                    label={m.calib_clamp_label({ axis: name })}
+                    onCommit={clamp => change({ clamp })}
+                />
+
+                <span class="tools">
+                    <CopyPaste
+                        kind="range"
+                        domain={axis.domain}
+                        label={m.calib_clamp()}
+                        value={params.clamp}
+                        onPaste={clamp => change({ clamp })}
+                    />
+
+                    <ResetButton
+                        label={m.calib_reset_clamp()}
+                        confirmLabel={m.calib_reset_confirm()}
+                        onConfirm={() => change({ clamp: defaults.clamp })}
+                    />
+                </span>
             </div>
-        {/if}
+
+            <RangeBar
+                domain={axis.domain}
+                range={params.clamp}
+                clamp={params.clamp}
+                live={liveBar}
+                label={m.calib_clamp_label({ axis: name })}
+                onInput={clamp => preview({ clamp })}
+                onCommit={clamp => change({ clamp })}
+            />
+        </div>
     </div>
 
     {#if error}
         <p class="error" role="alert">{error}</p>
     {/if}
-</Panel>
+</section>
 
 <style>
-    /* The range and its reset sit together at the end of the section heading */
-    .aside {
+    .axis {
+        container-type: inline-size;
+        display: grid;
+        align-content: start;
+        gap: var(--s-3);
+        min-width: 0;
+    }
+
+    .sections,
+    .section {
+        display: grid;
+        align-content: start;
+        gap: var(--s-3);
+        min-width: 0;
+    }
+
+    /* With room to spare the other controls move beside the curve. It grows first, then they take what is left.
+       A range needs none of this: it is a bar, which simply grows with the width */
+    @container (min-width: 44rem) {
+        .graph {
+            grid-template-columns: minmax(0, 28rem) 1px minmax(22rem, 1fr);
+            grid-template-rows: auto auto 1fr;
+            grid-template-areas:
+                'curve upright filter'
+                'curve upright across'
+                'curve upright clamp';
+            column-gap: var(--s-5);
+        }
+
+        .graph > .filter {
+            grid-area: filter;
+        }
+
+        .graph > .curve {
+            grid-area: curve;
+        }
+
+        .graph > .clamp {
+            grid-area: clamp;
+        }
+
+        .graph > .across {
+            grid-area: across;
+        }
+
+        .graph > .upright {
+            grid-area: upright;
+            background: var(--twilight-hi);
+
+            & > :global(*) {
+                display: none;
+            }
+        }
+    }
+
+    /* A heading, what belongs to it, and its tools at the row's right end */
+    .row {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: var(--s-2);
+    }
+
+    h3 {
+        color: var(--moon);
+        font-size: var(--fs-md);
+    }
+
+    h4 {
+        color: var(--ink-dim);
+        font-family: var(--font-body);
+        font-size: var(--fs-sm);
+        font-weight: 500;
+    }
+
+    .tools {
         display: inline-flex;
         align-items: center;
         gap: var(--s-1);
-    }
-
-    .body {
-        display: grid;
-        gap: var(--s-5);
-
-        &.graph {
-            grid-template-columns: minmax(0, 1fr) minmax(16rem, 1fr);
-            align-items: start;
-        }
-    }
-
-    .controls {
-        display: grid;
-        gap: var(--s-4);
-    }
-
-    .curve {
-        display: grid;
-        gap: var(--s-2);
-
-        & h3 {
-            color: var(--ink-dim);
-            font-family: var(--font-body);
-            font-size: var(--fs-sm);
-            font-weight: 400;
-            letter-spacing: 0;
-        }
+        margin-left: auto;
     }
 
     .error {

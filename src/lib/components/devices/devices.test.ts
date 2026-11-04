@@ -1,6 +1,17 @@
 import { describe, expect, it } from 'vitest'
-import type { DeviceView } from '../../api/types'
-import { formatRelative, lastSeenMs, primaryAction, relativeBucket, resolveSelection, shortId } from './devices'
+import type { DeviceView, SessionView } from '../../api/types'
+import {
+    firmwareShown,
+    formatRelative,
+    formShown,
+    isFormTab,
+    lastSeenMs,
+    ownsSession,
+    primaryAction,
+    relativeBucket,
+    resolveSelection,
+    shortId
+} from './devices'
 
 const device = (deviceId: string, patch: Partial<DeviceView> = {}): DeviceView => ({
     deviceId,
@@ -115,5 +126,100 @@ describe('formatRelative', () => {
 
         expect(formatRelative(now - 5 * 60_000, now, 'en')).toBe('5 minutes ago')
         expect(formatRelative(now - 1000, now, 'en')).toBe('now')
+    })
+})
+
+const sessionOf = (deviceId: string | null): SessionView => ({
+    state: { kind: 'connected', capture: 'stopped', epoch: null },
+    deviceId,
+    deviceName: null,
+    encrypted: true
+})
+
+describe('ownsSession', () => {
+    // Property: only the device the session names owns it, so another selected device never shows its data.
+    it('belongs to the session device alone', () => {
+        expect(ownsSession(sessionOf('a'), 'a')).toBe(true)
+        expect(ownsSession(sessionOf('a'), 'b')).toBe(false)
+    })
+
+    // Property: without a session, or one without a device, nothing is owned.
+    it('is false without a session device', () => {
+        expect(ownsSession(null, 'a')).toBe(false)
+        expect(ownsSession(sessionOf(null), 'a')).toBe(false)
+    })
+})
+
+describe('formShown', () => {
+    const base = { owns: true, capture: null, encryptionPending: false, sessionKind: undefined } as const
+
+    // Property: a connected session shows the form.
+    it('shows while connected', () => {
+        expect(formShown({ ...base, capture: 'stopped' })).toBe(true)
+    })
+
+    // Property: a connection on its way back keeps the form, so the page does not jump.
+    it('keeps the form while connecting, recovering or changing the encryption policy', () => {
+        expect(formShown({ ...base, sessionKind: 'connecting' })).toBe(true)
+        expect(formShown({ ...base, sessionKind: 'recovering' })).toBe(true)
+        expect(formShown({ ...base, encryptionPending: true })).toBe(true)
+    })
+
+    // Property: a session that is gone shows the note instead.
+    it('hides the form when nothing is connected', () => {
+        expect(formShown({ ...base, sessionKind: 'offline' })).toBe(false)
+        expect(formShown({ ...base, sessionKind: 'takenOver' })).toBe(false)
+    })
+
+    // Property: another device's header never shows the session device's form, whatever state the session is in.
+    it('never shows for a device that does not own the session', () => {
+        expect(formShown({ ...base, owns: false, capture: 'running', encryptionPending: true })).toBe(false)
+    })
+})
+
+describe('firmwareShown', () => {
+    const base = { selected: 'a', session: 'a', updateDevice: null, connected: true, updating: false }
+
+    // Property: the session device offers the update while connected.
+    it('shows for the connected session device', () => {
+        expect(firmwareShown(base)).toBe(true)
+    })
+
+    // Property: an update outlives the connection, which drops while the device restarts.
+    it('keeps showing an update phase while the connection is away', () => {
+        expect(firmwareShown({ ...base, connected: false, updating: true })).toBe(true)
+        expect(firmwareShown({ ...base, connected: false })).toBe(false)
+    })
+
+    // Property: another device never shows the session device's update, running or not.
+    it('does not show another device the update', () => {
+        expect(firmwareShown({ ...base, selected: 'b' })).toBe(false)
+        expect(firmwareShown({ ...base, selected: 'b', updating: true })).toBe(false)
+    })
+
+    // Property: with no session device, the device the update began on keeps its outcome readable.
+    it('follows the device the update began on when the session has none', () => {
+        const none = { ...base, session: null, connected: false, updating: true }
+
+        expect(firmwareShown({ ...none, updateDevice: 'a' })).toBe(true)
+        expect(firmwareShown({ ...none, updateDevice: 'b' })).toBe(false)
+    })
+
+    // Property: an outcome with no known device is shown rather than lost; without a phase nothing shows.
+    it('shows an outcome of unknown origin, and nothing when idle', () => {
+        const none = { ...base, session: null, connected: false }
+
+        expect(firmwareShown({ ...none, updating: true })).toBe(true)
+        expect(firmwareShown(none)).toBe(false)
+    })
+})
+
+describe('isFormTab', () => {
+    it('names the two tabs that share the parameter form', () => {
+        // Moving between them keeps the edits in view, so only leaving both asks about them.
+        expect(['overview', 'status', 'configuration', 'network', 'firmware', 'sessions'].filter(isFormTab)).toEqual([
+            'configuration',
+            'network'
+        ])
     })
 })

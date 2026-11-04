@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { CaptureView, ConfigParamSpec } from '$lib/api/types'
 import spec from '../../../../spec/v2/CONFIG_PARAMS.md?raw'
-import { CAPTURE_UI, CP, DEVICE_UI, DP, gainLabel, paramBlock, paramsOf, type ParamUi } from './params'
+import { CAPTURE_UI, CP, DEVICE_UI, DP, gainLabel, isReading, paramBlock, paramsOf, type ParamUi } from './params'
 
 /** The (number, name) rows of the part of the spec between two markers. */
 function rows(text: string): [number, string][] {
@@ -62,6 +62,19 @@ describe('placement', () => {
         expect(CAPTURE_UI[CP.GAIN].actual).toBe(CP.ACTUAL_GAIN)
         expect(CAPTURE_UI[CP.EXPOSURE_US].actual).toBe(CP.ACTUAL_EXPOSURE_US)
         expect(paramsOf('capture', 'camera', 'readOnly', false)).toEqual([])
+    })
+
+    it('takes readings below 1x and 1 µs for nothing to report yet', () => {
+        const gain = CAPTURE_UI[CP.ACTUAL_GAIN]
+        const exposure = CAPTURE_UI[CP.ACTUAL_EXPOSURE_US]
+
+        expect(isReading(gain, -1)).toBe(false)
+        expect(isReading(gain, 15)).toBe(false)
+        expect(isReading(gain, 16)).toBe(true)
+        expect(isReading(exposure, -1)).toBe(false)
+        expect(isReading(exposure, 0)).toBe(false)
+        expect(isReading(exposure, 1)).toBe(true)
+        expect(isReading(exposure, undefined)).toBe(false)
     })
 
     it('hides the low-level parameters unless asked for', () => {

@@ -1,4 +1,4 @@
-import type { CaptureView, ConfigDomain, ConfigParamSpec } from '$lib/api/types'
+import type { CaptureView, ConfigDomain, ConfigParamSpec, ConfigScalar } from '$lib/api/types'
 import { m } from '$lib/paraglide/messages'
 
 /**
@@ -37,6 +37,8 @@ export interface ParamUi {
     format?: (value: number) => string
     /** The read-only parameter that reports what is in effect for this one. */
     actual?: number
+    /** The lowest value a read-only parameter really takes: below it, the device has nothing to report yet. */
+    least?: number
 }
 
 /** Capture parameter numbers. */
@@ -90,7 +92,7 @@ function row(
     when: ParamWhen,
     control: ParamControl,
     label: () => string,
-    extra: Partial<Pick<ParamUi, 'developer' | 'hint' | 'suffix' | 'format' | 'actual'>> = {}
+    extra: Partial<Pick<ParamUi, 'developer' | 'hint' | 'suffix' | 'format' | 'actual' | 'least'>> = {}
 ): ParamUi {
     return { name, place, when, control, label, developer: false, ...extra }
 }
@@ -106,6 +108,16 @@ const READOUT: ParamControl = { type: 'readout' }
  */
 export function gainLabel(value: number): string {
     return `${Number((value / 16).toFixed(2))}x`
+}
+
+/**
+ * Whether a read-only parameter has something to report. Before the first capture it holds a value no sensor can be at.
+ *
+ * @param row The parameter's row.
+ * @param value The value read, if any.
+ */
+export function isReading(row: ParamUi, value: ConfigScalar | undefined): boolean {
+    return typeof value === 'number' && value >= (row.least ?? -Infinity)
 }
 
 /** The levels the device logs at. */
@@ -156,7 +168,6 @@ export const CAPTURE_UI: Readonly<Record<number, ParamUi>> = {
     }),
     [CP.AEC_TARGET]: row('AEC_TARGET', 'camera', 'immediate', SLIDER, () => m.config_aec_target()),
     [CP.EXPOSURE_US]: row('EXPOSURE_US', 'camera', 'immediate', { type: 'stepper', step: 1000 }, () => m.config_exposure(), {
-        hint: () => m.config_exposure_hint(),
         suffix: 'µs',
         actual: CP.ACTUAL_EXPOSURE_US
     }),
@@ -185,20 +196,20 @@ export const CAPTURE_UI: Readonly<Record<number, ParamUi>> = {
         () => m.config_anti_banding()
     ),
     [CP.VBLANK_ROWS]: row('VBLANK_ROWS', 'camera', 'apply', { type: 'stepper', step: 10 }, () => m.config_vblank(), {
-        developer: true,
-        hint: () => m.config_blanking_hint()
+        developer: true
     }),
     [CP.HBLANK_PIXELS]: row('HBLANK_PIXELS', 'camera', 'apply', { type: 'stepper', step: 10 }, () => m.config_hblank(), {
-        developer: true,
-        hint: () => m.config_blanking_hint()
+        developer: true
     }),
     [CP.TEST_PATTERN]: row('TEST_PATTERN', 'camera', 'apply', SWITCH, () => m.config_test_pattern(), { developer: true }),
     [CP.RAW_REG]: row('RAW_REG', 'raw', 'apply', { type: 'custom' }, () => m.config_raw_reg(), { developer: true }),
     [CP.ACTUAL_EXPOSURE_US]: row('ACTUAL_EXPOSURE_US', 'beside', 'readOnly', READOUT, () => m.config_actual_exposure(), {
-        suffix: 'µs'
+        suffix: 'µs',
+        least: 1
     }),
     [CP.ACTUAL_GAIN]: row('ACTUAL_GAIN', 'beside', 'readOnly', READOUT, () => m.config_actual_gain(), {
-        format: gainLabel
+        format: gainLabel,
+        least: 16
     }),
     [CP.CHIP_ID]: row('CHIP_ID', 'camera', 'readOnly', READOUT, () => m.config_chip_id(), { developer: true })
 }

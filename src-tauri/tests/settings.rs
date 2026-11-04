@@ -134,3 +134,57 @@ fn missing_and_unknown_fields_are_tolerated() {
     assert_eq!(loaded.font_scale, 1.0);
     assert_eq!(loaded.locale, "en");
 }
+
+#[test]
+fn old_file_loads_with_empty_pane_sizes_and_advanced_items() {
+    // Property: a file written before these fields existed still loads, and
+    // every pane and item starts from its default.
+    let dir = TempDir::new("old_file");
+    std::fs::write(
+        dir.0.join("ui_settings.json"),
+        r#"{ "fontScale": 1.1, "locale": "en" }"#,
+    )
+    .expect("writes");
+
+    let settings = UiSettings::load(&dir.0);
+
+    assert!(settings.pane_sizes.is_empty());
+    assert!(settings.advanced_items.is_empty());
+}
+
+#[test]
+fn pane_sizes_and_advanced_items_are_cleaned() {
+    // Property: a size that cannot lay out a pane is dropped, and an item is
+    // listed once, so the UI can toggle it by id.
+    let settings = UiSettings {
+        pane_sizes: [
+            ("rail".to_owned(), 184.0),
+            ("bad".to_owned(), -1.0),
+            ("nan".to_owned(), f32::NAN),
+        ]
+        .into(),
+        advanced_items: vec!["a".to_owned(), "b".to_owned(), "a".to_owned()],
+        ..UiSettings::default()
+    }
+    .normalized();
+
+    assert_eq!(settings.pane_sizes.len(), 1);
+    assert_eq!(settings.pane_sizes["rail"], 184.0);
+    assert_eq!(settings.advanced_items, ["a", "b"]);
+}
+
+#[test]
+fn advanced_snapshots_load_back_unchanged() {
+    // Property: the UI's snapshot survives a restart as written, since the
+    // backend does not know its shape.
+    let dir = TempDir::new("snapshots");
+    let snapshot = serde_json::json!({ "left": { "mode": "graph", "axes": {} } });
+    let settings = UiSettings {
+        advanced_snapshots: [("gaze".to_owned(), snapshot)].into(),
+        ..UiSettings::default()
+    };
+
+    settings.save(&dir.0).expect("saves");
+
+    assert_eq!(UiSettings::load(&dir.0), settings);
+}

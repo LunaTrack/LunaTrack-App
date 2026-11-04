@@ -1,4 +1,4 @@
-import type { DeviceView } from '../../api/types'
+import type { CaptureView, DeviceView, SessionState, SessionView } from '../../api/types'
 
 /** A time distance in the unit that reads best, for `Intl.RelativeTimeFormat`. */
 export interface RelativeBucket {
@@ -88,4 +88,79 @@ export function formatRelative(thenMs: number, nowMs: number, locale: string): s
     const { value, unit } = relativeBucket(thenMs, nowMs)
 
     return new Intl.RelativeTimeFormat(locale, { numeric: 'auto' }).format(value, unit)
+}
+
+/**
+ * Whether the session is the selected device's. Configuration, firmware, status and sessions all belong to the device
+ * of the session, so they must not show under the header of another device.
+ *
+ * @param session The session snapshot, if any.
+ * @param deviceId The selected device.
+ */
+export function ownsSession(session: SessionView | null, deviceId: string): boolean {
+    return session !== null && session.deviceId === deviceId
+}
+
+/** What decides whether the parameter forms show. */
+export interface FormInput {
+    /** The session is the selected device's. */
+    owns: boolean
+    /** Capture state while connected, otherwise null. */
+    capture: CaptureView | null
+    /** A change of the encryption policy is running. */
+    encryptionPending: boolean
+    /** The kind of the session's state. */
+    sessionKind: SessionState['kind'] | undefined
+}
+
+/**
+ * Whether the parameter forms show, or the note that the device is not connected.
+ *
+ * @returns True while connected, and while a connection is on its way back: the form stays so the page does not shrink
+ *   and lose its scroll position. Never for a device whose session is not the selected one.
+ */
+export function formShown({ owns, capture, encryptionPending, sessionKind }: FormInput): boolean {
+    if (!owns) return false
+
+    return capture !== null || encryptionPending || sessionKind === 'connecting' || sessionKind === 'recovering'
+}
+
+/** What decides whether the update controls show. */
+export interface FirmwareInput {
+    /** The selected device. */
+    selected: string
+    /** The device of the session, if any. */
+    session: string | null
+    /** The device the running or last update began on, if it was seen. */
+    updateDevice: string | null
+    /** The session is connected, whichever device it is. */
+    connected: boolean
+    /** An update is running or has an outcome to show. */
+    updating: boolean
+}
+
+/**
+ * Whether the selected device shows the firmware update.
+ *
+ * An update goes through a restart, which must not hide how it is doing, so a phase keeps the controls up while the
+ * connection is away. The update belongs to one device though: the session's, or the one it began on.
+ *
+ * @returns True when the update is this device's and it is connected or has a phase to show. When no device can be
+ *   named, a phase to show is shown on any device, since it would be unreadable anywhere else.
+ */
+export function firmwareShown({ selected, session, updateDevice, connected, updating }: FirmwareInput): boolean {
+    const owner = session ?? (updating ? updateDevice : null)
+
+    if (owner !== null) return owner === selected && (connected || updating)
+
+    return updating
+}
+
+/**
+ * Whether a tab shows the device parameter form and its Apply bar.
+ *
+ * @param tab The tab's value.
+ */
+export function isFormTab(tab: string): boolean {
+    return tab === 'configuration' || tab === 'network'
 }

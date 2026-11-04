@@ -11,6 +11,8 @@ export interface BandChange {
     phase: BandPhase
     from: number
     to: number
+    /** The device it began on: the session may lose it while it changes band. */
+    device: string | null
 }
 
 /** First look: the device acts on the change 200 ms after its reply, and until then it reports the new band anyway. */
@@ -52,9 +54,9 @@ class BandWatch {
      * @param to The band asked for.
      */
     async begin(from: number, to: number): Promise<void> {
-        const change: BandChange = { phase: 'waiting', from, to }
-        const started = performance.now()
         const device = client.session?.deviceId ?? null
+        const change: BandChange = { phase: 'waiting', from, to, device }
+        const started = performance.now()
 
         this.change = change
 

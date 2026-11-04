@@ -132,7 +132,7 @@ Field names are camelCase. Unknown fields are ignored when the file is read.
 | `lrSync` | bool | `false` | Needs exactly 2 sides. |
 | `gazeView` | bool | `false` | Needs signed axes with ids `x` and `y`. |
 | `actions` | array of Action | `[]` | No duplicates. `recenter` and `autoCalibrate` with `lookAround` need at least one centerable axis. |
-| `advanced` | bool | `false` | The item has an advanced page (map mode, filter, curve, clamp) for each side. |
+| `advanced` | bool | `false` | The item offers Advanced mode (map mode, filter, curve, clamp) for each side. |
 
 **Side**
 
@@ -198,7 +198,7 @@ A new item needs nothing else:
 
 - The saved calibration is filled in with defaults for it on the next load (section 4).
 - The synthetic source produces data for every axis of the layout (section 5.5).
-- The tile, the item page and the advanced pages are built from the layout.
+- The list row and the item page, in both modes, are built from the layout.
 - Saved entries of an item that was removed from the layout are kept, so editing the layout never destroys saved data.
 
 Run `cargo test -p calib` after changing the embedded file: a test checks that it is valid.

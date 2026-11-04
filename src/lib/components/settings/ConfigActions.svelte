@@ -1,5 +1,5 @@
 <script lang="ts">
-    import { Portal } from 'bits-ui'
+    import type { Snippet } from 'svelte'
     import type { ConfigError, ConfigKey } from '$lib/api/types'
     import { m } from '$lib/paraglide/messages'
     import type { ConfigDraft, ConfigStore } from '$lib/state/config.svelte'
@@ -16,9 +16,11 @@
         apply?: () => Promise<ConfigError | null>
         /** Whether anything in the form waits for Apply at all. */
         showApply?: boolean
-        /** An island fixed to the window's bottom right corner, whatever the page's scroll. */
-        floating?: boolean
         disabled?: boolean
+        /** The buttons share the width of their lines, for a narrow panel where they wrap. */
+        fill?: boolean
+        /** More buttons after Save. */
+        extra?: Snippet
     }
 
     let {
@@ -28,8 +30,9 @@
         applyConfirm = null,
         apply = () => draft.apply(),
         showApply = true,
-        floating = false,
-        disabled = false
+        disabled = false,
+        fill = false,
+        extra
     }: Props = $props()
 
     /** How long the button waits for the second click before it relaxes. */
@@ -73,7 +76,7 @@
 </script>
 
 {#snippet actions()}
-    <div class="buttons">
+    <div class="buttons" class:fill>
         {#if showApply}
             <Button variant="primary" disabled={disabled || !draft.dirty || draft.pending} onclick={clickApply}>
                 {asking ? applyConfirm : m.config_apply()}
@@ -82,6 +85,8 @@
 
         <!-- Save persists what is in effect, so unapplied edits would silently stay out of it -->
         <Button variant="secondary" disabled={disabled || draft.dirty || saving} onclick={save}>{m.config_save()}</Button>
+
+        {@render extra?.()}
 
         {#if saved}
             <span class="saved">{m.config_saved()}</span>
@@ -98,39 +103,12 @@
     {/if}
 {/snippet}
 
-{#if floating}
-    <!-- In the body: the page's scroll region must not become what the island is fixed to -->
-    <Portal>
-        <div class="actions island">{@render actions()}</div>
-    </Portal>
-
-    <!-- The end of the page can scroll out from under the island -->
-    <div class="reserve"></div>
-{:else}
-    <div class="actions">{@render actions()}</div>
-{/if}
+<div class="actions">{@render actions()}</div>
 
 <style>
     .actions {
         display: grid;
         gap: var(--s-2);
-
-        /* Under the dialogs, over the dock */
-        &.island {
-            position: fixed;
-            right: var(--s-6);
-            bottom: var(--s-6);
-            z-index: 20;
-            width: min(24rem, calc(100vw - 2 * var(--s-6)));
-            padding: var(--s-4);
-            border-radius: var(--r-panel);
-            background: var(--twilight);
-            box-shadow: var(--lift);
-        }
-    }
-
-    .reserve {
-        height: 9rem;
     }
 
     .buttons {
@@ -140,13 +118,17 @@
         gap: var(--s-2);
     }
 
+    .fill > :global(button) {
+        flex: 1 1 auto;
+    }
+
     .saved {
         color: var(--ink-dim);
         font-size: var(--fs-sm);
     }
 
     .hint {
-        color: var(--ink-faint);
+        color: var(--star);
         font-size: var(--fs-sm);
     }
 

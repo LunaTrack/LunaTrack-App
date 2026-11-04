@@ -1,6 +1,7 @@
 //! Display preferences of the UI, kept in `ui_settings.json` in the state
 //! directory.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -86,6 +87,16 @@ pub struct UiSettings {
 
     /// How each camera is shown.
     pub camera_views: [CameraView; 3],
+
+    /// Remembered size of each resizable pane in pixels, by pane id.
+    pub pane_sizes: BTreeMap<String, f32>,
+
+    /// Calibration items whose Simple/Advanced switch was left on Advanced.
+    pub advanced_items: Vec<String>,
+
+    /// What Advanced held for each item now on Simple, by item id, for when it
+    /// comes back. Its shape is the UI's own, so it is only stored here.
+    pub advanced_snapshots: BTreeMap<String, serde_json::Value>,
 }
 
 impl Default for UiSettings {
@@ -96,6 +107,9 @@ impl Default for UiSettings {
             reduce_motion: false,
             developer_mode: false,
             camera_views: Default::default(),
+            pane_sizes: BTreeMap::new(),
+            advanced_items: Vec::new(),
+            advanced_snapshots: BTreeMap::new(),
         }
     }
 }
@@ -116,6 +130,14 @@ impl UiSettings {
         }
 
         self.camera_views = self.camera_views.map(CameraView::normalized);
+
+        // A bad size (hand-edited file) is dropped, so the pane takes its default.
+        self.pane_sizes
+            .retain(|_, size| size.is_finite() && *size >= 0.0);
+
+        // The list is a set, and the UI toggles an item by id.
+        let mut seen = BTreeSet::new();
+        self.advanced_items.retain(|item| seen.insert(item.clone()));
 
         self
     }

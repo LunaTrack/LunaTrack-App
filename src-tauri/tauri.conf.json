@@ -14,9 +14,9 @@
             {
                 "label": "main",
                 "title": "LunaTrack",
-                "width": 1280,
-                "height": 760,
-                "minWidth": 1024,
+                "width": 1440,
+                "height": 810,
+                "minWidth": 1400,
                 "minHeight": 640,
                 "center": true,
                 "decorations": false,

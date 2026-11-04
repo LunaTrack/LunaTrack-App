@@ -10,11 +10,9 @@
     interface Props {
         stream: number
         label: string
-        /** Keeps drawing while a popup holds the views: this is the popup's own view. */
-        solo?: boolean
     }
 
-    let { stream, label, solo = false }: Props = $props()
+    let { stream, label }: Props = $props()
 
     /** Without a new frame for this long the picture counts as gone, so a stopped capture shows the placeholder. */
     const STALE_MS = 1000
@@ -24,7 +22,7 @@
     // Updated only when it changes, never per frame.
     let live = $state(false)
 
-    const paused = $derived(!solo && viewHold.held)
+    const paused = $derived(viewHold.held)
     const fps = $derived(Math.round(frameRates.fps[stream] ?? 0))
 
     $effect(() => {
@@ -60,8 +58,8 @@
                 return
             }
 
-            // Held: the popup above is what is being watched.
-            if (!solo && viewHold.held) {
+            // Held: the dialog above is what is being watched.
+            if (viewHold.held) {
                 if (live) live = false
 
                 return

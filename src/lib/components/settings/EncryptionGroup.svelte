@@ -6,9 +6,8 @@
     import { couldAsk, policyBlock, policyStep, type PolicyBlock } from '$lib/state/encryption'
     import { encryption } from '$lib/state/encryption.svelte'
     import { update } from '$lib/state/update.svelte'
-    import { Badge, Button, Dialog, Segmented } from '$lib/ui'
+    import { Badge, Button, Dialog, Panel, Segmented } from '$lib/ui'
     import { DP } from './params'
-    import SettingGroup from './SettingGroup.svelte'
     import SettingRow from './SettingRow.svelte'
 
     const deviceId = $derived(client.session?.deviceId ?? null)
@@ -62,7 +61,9 @@
     }
 </script>
 
-<SettingGroup title={m.config_encryption()}>
+<Panel>
+    {#snippet heading()}{m.config_encryption()}{/snippet}
+
     <SettingRow label={m.encryption_policy()} hint={block !== null ? blockText(block) : m.encryption_policy_hint()}>
         {#snippet children()}
             {#if block === 'unread'}
@@ -109,7 +110,7 @@
     {:else if outcome?.reconnected}
         <p class="note" role="status">{m.encryption_reconnected()}</p>
     {/if}
-</SettingGroup>
+</Panel>
 
 <Dialog bind:open={confirmOpen} title={lowering === 0 ? m.encryption_off_title() : m.encryption_allow_title()}>
     <p>{lowering === 0 ? m.encryption_off_body() : m.encryption_allow_body()}</p>

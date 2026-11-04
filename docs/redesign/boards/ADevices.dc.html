@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Workbench devices</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Outfit:wght@500&display=swap">
+<style>
+body{margin:0;background:#1c1a2a}
+a{color:inherit;text-decoration:none}a:hover{color:#ece9f1}
+</style>
+</helmet>
+<div style="min-height: 100vh; display: flex; flex-direction: column; background: #1c1a2a; color: #ece9f1; font-family: Inter, system-ui, sans-serif; font-size: 14px; line-height: 1.4">
+
+<header style="display: flex; align-items: center; gap: 8px; height: 36px; flex: none; padding-left: 14px; background: #12111b">
+<svg width="20" height="20" viewBox="0 0 653 672" aria-hidden="true"><path fill="#E3CFF4" d="M177 149C246 87 339 72 418 100C350 79 273 93 216 144C130 221 124 352 200 438C277 523 409 530 494 453C558 396 578 309 552 233C585 320 562 425 486 493C389 581 240 575 155 480C69 385 79 237 177 149Z"/><path fill="#F3D88E" d="M474 224L479 326L597 331L479 336L474 652L468 336L350 331L468 326Z"/></svg>
+<span style="font-family: Outfit, sans-serif; font-size: 14px; font-weight: 500">LunaTrack</span>
+<a href="#app-version" aria-label="App version 1.0.0, up to date" style="padding: 1px 8px; border-radius: 999px; background: #262436; color: #96cfb5; font-size: 12px">v1.0.0</a>
+<div style="flex: 1"></div>
+<button type="button" aria-label="Minimize" style="width: 46px; height: 36px; border: 0; background: transparent; color: #a29eb3"><svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M1 6h10" stroke="currentColor"/></svg></button>
+<button type="button" aria-label="Maximize" style="width: 46px; height: 36px; border: 0; background: transparent; color: #a29eb3"><svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true"><rect x="1.5" y="1.5" width="9" height="9" stroke="currentColor"/></svg></button>
+<button type="button" aria-label="Close" style="width: 46px; height: 36px; border: 0; background: transparent; color: #a29eb3"><svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M1.5 1.5l9 9m0-9l-9 9" stroke="currentColor"/></svg></button>
+</header>
+
+<div style="display: flex; flex-wrap: wrap; flex: 1">
+
+<nav aria-label="Pages" style="flex: 1 1 184px; display: flex; flex-direction: column; gap: 4px; padding: 8px 10px 12px; background: #12111b; box-sizing: border-box">
+<a href="ADevices.dc.html" aria-current="page" style="display: flex; align-items: center; gap: 10px; height: 44px; padding: 0 12px; border-radius: 8px; background: rgba(205,194,218,.15); color: #cdc2da"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="2"/><path d="M16.2 7.8a6 6 0 0 1 0 8.4M7.8 16.2a6 6 0 0 1 0-8.4M19 5a10 10 0 0 1 0 14M5 19A10 10 0 0 1 5 5"/></svg>Devices</a>
+<a href="ATracking.dc.html" style="display: flex; align-items: center; gap: 10px; height: 44px; padding: 0 12px; border-radius: 8px; color: #a29eb3"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2"/><path d="M8 14s1.5 2 4 2 4-2 4-2M9 9h.01M15 9h.01"/></svg>Tracking</a>
+<a href="Main.dc.html" style="display: flex; align-items: center; gap: 10px; height: 44px; padding: 0 12px; border-radius: 8px; color: #a29eb3"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 4h-7M10 4H3M21 12h-9M8 12H3M21 20h-5M12 20H3M14 2v4M8 10v4M16 18v4"/></svg>Calibration</a>
+<a href="ASettings.dc.html" style="display: flex; align-items: center; gap: 10px; height: 44px; padding: 0 12px; border-radius: 8px; color: #a29eb3"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2"/></svg>Settings</a>
+<div style="flex: 1"></div>
+<section aria-label="Session" style="display: flex; flex-direction: column; gap: 8px; padding: 12px; border-radius: 14px; background: #262436">
+<div style="display: flex; align-items: center; gap: 8px"><span style="width: 8px; height: 8px; border-radius: 50%; background: #96cfb5"></span><strong style="font-weight: 500">Device name</strong></div>
+<div style="color: #a29eb3; font-size: 12px">Capturing<br>00 fps · 00 ms</div>
+<div style="display: flex; gap: 6px"><button type="button" style="flex: 1; height: 36px; border: 0; border-radius: 8px; background: #322f45; color: #ece9f1; font: inherit; font-size: 13px">Stop</button><button type="button" style="flex: 1; height: 36px; border: 0; border-radius: 8px; background: #322f45; color: #ece9f1; font: inherit; font-size: 13px">Restart</button></div>
+</section>
+</nav>
+<a href="ACollapsed.dc.html" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Resize the side rail; drag far enough to collapse it" style="flex: none; display: grid; place-items: center; width: 7px; background: #1c1a2a"><span style="width: 3px; height: 32px; border-radius: 999px; background: #3d3953"></span></a>
+
+<div style="flex: 999 1 560px; min-width: 0; display: flex; flex-wrap: wrap">
+
+<aside style="flex: 1 1 264px; display: flex; flex-direction: column; gap: 8px; padding: 12px; background: #262436; box-sizing: border-box">
+<a href="#selected" aria-current="true" style="display: block; padding: 12px; border-radius: 8px; background: rgba(205,194,218,.15)"><span style="display: flex; align-items: center; justify-content: space-between; color: #cdc2da; font-weight: 500">Device name<span style="padding: 1px 8px; border-radius: 999px; background: #1c1a2a; color: #96cfb5; font-size: 12px; font-weight: 400">Connected</span></span><span style="display: block; margin-top: 4px; color: #a29eb3; font-size: 12px">Address · short ID · last seen</span></a>
+<a href="#available" style="display: block; padding: 12px; border-radius: 8px; background: #322f45"><span style="display: flex; align-items: center; justify-content: space-between; font-weight: 500">Other device<span style="padding: 1px 8px; border-radius: 999px; background: #1c1a2a; color: #98b6dc; font-size: 12px; font-weight: 400">Available</span></span><span style="display: block; margin-top: 4px; color: #a29eb3; font-size: 12px">Address · short ID · last seen</span></a>
+<a href="#offline" style="display: block; padding: 12px; border-radius: 8px; background: #322f45"><span style="display: flex; align-items: center; justify-content: space-between; font-weight: 500">Old device<span style="padding: 1px 8px; border-radius: 999px; background: #1c1a2a; color: #df95a3; font-size: 12px; font-weight: 400">Offline</span></span><span style="display: block; margin-top: 4px; color: #a29eb3; font-size: 12px">No address · short ID · last seen</span></a>
+<div style="flex: 1; min-height: 12px"></div>
+<button type="button" style="height: 36px; border: 0; border-radius: 8px; background: #322f45; color: #ece9f1; font: inherit; font-size: 13px">Search again</button>
+</aside>
+<div role="separator" tabindex="0" aria-orientation="vertical" aria-label="Resize the device list" style="flex: none; display: grid; place-items: center; width: 7px; background: #1c1a2a"><span style="width: 3px; height: 32px; border-radius: 999px; background: #3d3953"></span></div>
+
+<main style="flex: 999 1 560px; min-width: 0; display: flex; flex-direction: column; gap: 16px; padding: 20px 24px 24px; box-sizing: border-box">
+
+<div style="display: flex; flex-wrap: wrap; align-items: center; gap: 12px">
+<h1 style="margin: 0; font-family: Outfit, sans-serif; font-size: 24px; font-weight: 500; letter-spacing: -.02em">Device name</h1>
+<span style="padding: 2px 10px; border-radius: 999px; background: #322f45; color: #96cfb5; font-size: 12px">Connected</span>
+<div style="flex: 1"></div>
+<button type="button" style="height: 36px; padding: 0 16px; border: 0; border-radius: 8px; background: #322f45; color: #ece9f1; font: inherit; font-size: 13px">Disconnect</button>
+</div>
+
+<div role="tablist" aria-label="Device sections" style="display: flex; flex-wrap: wrap; gap: 2px; padding: 3px; align-self: flex-start; border-radius: 8px; background: #262436">
+<a href="#overview" role="tab" aria-selected="true" style="padding: 7px 14px; border-radius: 6px; background: rgba(205,194,218,.15); color: #cdc2da; font-size: 13px">Overview</a>
+<a href="#status" role="tab" style="padding: 7px 14px; border-radius: 6px; color: #a29eb3; font-size: 13px">Status</a>
+<a href="#configuration" role="tab" style="padding: 7px 14px; border-radius: 6px; color: #a29eb3; font-size: 13px">Configuration</a>
+<a href="#network" role="tab" style="padding: 7px 14px; border-radius: 6px; color: #a29eb3; font-size: 13px">Wi-Fi and encryption</a>
+<a href="#firmware" role="tab" style="padding: 7px 14px; border-radius: 6px; color: #a29eb3; font-size: 13px">Firmware</a>
+<a href="#sessions" role="tab" style="padding: 7px 14px; border-radius: 6px; color: #a29eb3; font-size: 13px">Sessions</a>
+</div>
+
+<p style="display: flex; align-items: center; gap: 8px; margin: 0; padding: 10px 14px; border-radius: 8px; background: #262436; color: #a29eb3; font-size: 13px"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg>Notices appear here: taken over, in use by another PC, reconnecting, offline, encryption refused.</p>
+
+<div style="display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-start">
+<section style="flex: 1 1 280px; padding: 16px; border-radius: 14px; background: #262436">
+<h2 style="margin: 0 0 12px; font-size: 14px; font-weight: 500">Connection</h2>
+<hr style="width: 100%; height: 1px; margin: 0 0 12px; border: 0; background: #3d3953">
+<dl style="display: grid; grid-template-columns: auto 1fr; gap: 10px 20px; margin: 0">
+<dt style="color: #a29eb3">Used by</dt><dd style="margin: 0">This PC</dd>
+<dt style="color: #a29eb3">Address</dt><dd style="margin: 0">000.000.000.000</dd>
+<dt style="color: #a29eb3">Device ID</dt><dd style="margin: 0">[full device ID]</dd>
+<dt style="color: #a29eb3">Ping</dt><dd style="margin: 0">00 ms</dd>
+<dt style="color: #a29eb3">Last seen</dt><dd style="margin: 0">Just now</dd>
+</dl>
+</section>
+<section style="flex: 1 1 280px; display: flex; flex-direction: column; gap: 12px; padding: 16px; border-radius: 14px; background: #262436">
+<h2 style="margin: 0; font-size: 14px; font-weight: 500">Pairing</h2>
+<hr style="width: 100%; height: 1px; margin: 0; border: 0; background: #3d3953">
+<div style="display: flex; align-items: center; justify-content: space-between"><span>Auto-connect</span><span role="img" aria-label="On" style="position: relative; width: 36px; height: 20px; border-radius: 999px; background: #cdc2da"><span style="position: absolute; right: 2px; top: 2px; width: 16px; height: 16px; border-radius: 50%; background: #1c1a2a"></span></span></div>
+<div style="display: flex; flex-wrap: wrap; gap: 8px"><button type="button" style="flex: 1; height: 36px; padding: 0 14px; border: 0; border-radius: 8px; background: #322f45; color: #ece9f1; font: inherit; font-size: 13px">Pair again</button><button type="button" style="flex: 1; height: 36px; padding: 0 14px; border: 0; border-radius: 8px; background: #322f45; color: #df95a3; font: inherit; font-size: 13px">Forget device</button></div>
+</section>
+</div>
+
+</main>
+</div>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":760}}'>
+class Component extends DCLogic {
+  renderVals() {
+    return {};
+  }
+}
+</script>
+</body>
+</html>

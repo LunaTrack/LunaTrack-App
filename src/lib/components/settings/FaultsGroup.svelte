@@ -4,7 +4,7 @@
     import type { SimFaults } from '$lib/api/types'
     import { debounce } from '$lib/debounce'
     import { sim } from '$lib/state/sim.svelte'
-    import { Collapsible, NumberStepper, Segmented, Slider, Switch } from '$lib/ui'
+    import { Collapsible, NumberStepper, Select, Slider, Switch } from '$lib/ui'
     import {
         FAULT_PRESET_IDS,
         FAULT_PRESETS,
@@ -106,11 +106,13 @@
 <SettingGroup title={m.faults_heading()}>
     <SettingRow label={m.faults_preset()} hint={disabled ? m.faults_needs_sim() : undefined}>
         {#snippet children()}
-            <Segmented
-                bind:value={() => preset ?? '', choosePreset}
+            <Select
+                value={preset ?? ''}
                 {disabled}
                 aria-label={m.faults_preset()}
+                placeholder={m.faults_preset_custom()}
                 options={FAULT_PRESET_IDS.map(id => ({ value: id, label: presetLabels[id]() }))}
+                onValueChange={choosePreset}
             />
         {/snippet}
     </SettingRow>
@@ -129,6 +131,7 @@
                 <div class="rate">
                     <span class="name">{rateLabels[field]()}</span>
 
+                    <!-- The stepper is the exact value here: the slider's cubic travel cannot land on every rate -->
                     <NumberStepper
                         value={sim.faults[field] * 100}
                         min={0}
@@ -181,12 +184,12 @@
         font-size: var(--fs-sm);
     }
 
-    .name {
-        color: var(--ink-dim);
-    }
-
     .slider {
         grid-column: 1 / -1;
+    }
+
+    .name {
+        color: var(--ink-dim);
     }
 
     .error {

@@ -64,7 +64,7 @@
 {/if}
 
 <style>
-    /* Covers the title bar and the dock too, which is why it sits in the root layout */
+    /* Covers the title bar and the rail too, which is why it sits in the root layout */
     .overlay {
         position: fixed;
         inset: 0;

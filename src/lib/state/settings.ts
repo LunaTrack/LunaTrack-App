@@ -20,7 +20,10 @@ export const DEFAULT_SETTINGS: UiSettings = {
     locale: 'en',
     reduceMotion: false,
     developerMode: false,
-    cameraViews: [DEFAULT_VIEW, DEFAULT_VIEW, DEFAULT_VIEW]
+    cameraViews: [DEFAULT_VIEW, DEFAULT_VIEW, DEFAULT_VIEW],
+    paneSizes: {},
+    advancedItems: [],
+    advancedSnapshots: {}
 }
 
 /**
@@ -43,4 +46,18 @@ export function clampFontScale(scale: number): number {
  */
 export function normalizeLocale(locale: string): string {
     return SUPPORTED_LOCALES.find(supported => supported === locale) ?? SUPPORTED_LOCALES[0]
+}
+
+/**
+ * Add or remove an item from the items left on Advanced.
+ *
+ * @param items The current list.
+ * @param item The item's id.
+ * @param advanced Whether the item is now on Advanced.
+ * @returns The list with the item present or absent exactly once.
+ */
+export function withAdvancedItem(items: readonly string[], item: string, advanced: boolean): string[] {
+    const others = items.filter(other => other !== item)
+
+    return advanced ? [...others, item] : others
 }

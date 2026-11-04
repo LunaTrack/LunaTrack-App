@@ -1,27 +1,34 @@
 <script lang="ts">
-    import Info from '@lucide/svelte/icons/info'
     import {
         connect,
         connectWithoutEncryption,
         disconnect,
         forget,
         isEncryptionRefusedError,
-        isInUseError,
-        setAutoConnect
+        isInUseError
     } from '$lib/api/commands'
     import type { DeviceView } from '$lib/api/types'
     import { m } from '$lib/paraglide/messages'
-    import { getLocale } from '$lib/paraglide/runtime'
     import { Action } from '$lib/state/action.svelte'
     import { client } from '$lib/state/client.svelte'
+    import { captureOf } from '$lib/state/config'
+    import { encryption } from '$lib/state/encryption.svelte'
     import { statusLabel, type DeviceStatus } from '$lib/state/status'
+    import { toasts } from '$lib/state/toast.svelte'
     import { update } from '$lib/state/update.svelte'
-    import { Badge, Button, ConfirmButton, Dialog, Panel, Switch } from '$lib/ui'
-    import DeviceStatusGroup from './DeviceStatusGroup.svelte'
-    import { formatRelative, lastSeenMs, primaryAction } from './devices'
+    import { Badge, Button, ConfirmButton, Tabs } from '$lib/ui'
+    import ConfigurationTab from './ConfigurationTab.svelte'
+    import type { DeviceForm } from './deviceForm'
+    import type { DeviceInfo } from './deviceInfo.svelte'
+    import DeviceNotices from './DeviceNotices.svelte'
+    import { firmwareShown, formShown, ownsSession, primaryAction } from './devices'
+    import FirmwareTab from './FirmwareTab.svelte'
     import ForgetDialog from './ForgetDialog.svelte'
+    import NetworkTab from './NetworkTab.svelte'
+    import OverviewTab from './OverviewTab.svelte'
     import PairDialog from './PairDialog.svelte'
-    import SessionTable from './SessionTable.svelte'
+    import SessionsTab from './SessionsTab.svelte'
+    import StatusTab from './StatusTab.svelte'
     import TakeoverDialog from './TakeoverDialog.svelte'
 
     interface Props {
@@ -29,59 +36,62 @@
         status: DeviceStatus
         /** Current time in Unix milliseconds, so "last seen" stays fresh. */
         now: number
+        /** The parameter form. The page holds it, since a tab's content is gone when the tab changes. */
+        form: DeviceForm
+        /** `DEVICE_INFO`, held by the page for the same reason. */
+        info: DeviceInfo
+        /** The device the running or last firmware update began on, if known. */
+        updateDevice: string | null
+        /** The value of the open tab. */
+        tab: string
     }
 
-    let { device, status, now }: Props = $props()
+    let { device, status, now, form, info, updateDevice, tab = $bindable() }: Props = $props()
 
     const action = new Action()
-
-    // Auto-connect has its own busy state, so toggling it never touches the connect and pairing buttons.
-    const autoAction = new Action()
 
     let pairOpen = $state(false)
     let forgetOpen = $state(false)
     let takeoverOpen = $state(false)
-    let statusOpen = $state(false)
-    let sessionsOpen = $state(false)
     let withoutEncryption = false
-
-    // Bumped when saving the switch failed, to rebuild it from the real value.
-    let switchReset = $state(0)
-
-    // An active device that this client is not connected to is serving another PC.
-    const heldElsewhere = $derived(device.active && !device.connected)
-
-    // Set when another PC took this device over, or this device's session was connected from elsewhere.
-    const takenOver = $derived.by(() => {
-        const session = client.session
-        if (session?.deviceId !== device.deviceId || session.state.kind !== 'takenOver') return null
-
-        return session.state
-    })
-
-    const seen = $derived(lastSeenMs(device, now))
 
     const primary = $derived(primaryAction(device))
 
-    const ping = $derived(device.connected ? (client.stats?.control.pingRttMs ?? null) : null)
-
-    // Both popups talk to the connected device, and have nothing to show without it.
-    $effect(() => {
-        if (device.connected) return
-
-        statusOpen = false
-        sessionsOpen = false
-    })
-
-    async function toggleAutoConnect(enabled: boolean) {
-        const done = await autoAction.run(async () => {
-            await setAutoConnect(device.deviceId, enabled)
-
-            return true
+    // Everything but the overview belongs to the device of the session, and must not show under another device's header.
+    const owns = $derived(ownsSession(client.session, device.deviceId))
+    const capture = $derived(owns ? captureOf(client.session) : null)
+    const connected = $derived(capture !== null)
+    const shown = $derived(
+        formShown({
+            owns,
+            capture,
+            encryptionPending: encryption.pending,
+            sessionKind: client.session?.state.kind
         })
+    )
 
-        if (!done) switchReset += 1
-    }
+    // The status and sessions of a device that is only reconnecting are still its own: the popups they replace stayed
+    // open for as long as the device counted as connected.
+    const connectedHere = $derived(owns && device.connected)
+
+    const updateShown = $derived(
+        firmwareShown({
+            selected: device.deviceId,
+            session: client.session?.deviceId ?? null,
+            updateDevice,
+            connected: captureOf(client.session) !== null,
+            updating: update.phase !== null
+        })
+    )
+
+    const tabs = [
+        { value: 'overview', label: m.devices_tab_overview() },
+        { value: 'status', label: m.devices_tab_status() },
+        { value: 'configuration', label: m.devices_tab_configuration() },
+        { value: 'network', label: m.devices_tab_network() },
+        { value: 'firmware', label: m.devices_tab_firmware() },
+        { value: 'sessions', label: m.devices_tab_sessions() }
+    ]
 
     // Never takes over at first: that also succeeds when this client's own session is what holds the device. Only an
     // IN_USE refusal turns into the takeover question; any other failure (wrong session, timeout) shows as is.
@@ -95,49 +105,29 @@
 
         // The refusal is what names the holder, so the dialog reads device.inUseBy reactively once it arrives.
         if (isInUseError(action.error)) {
-            action.error = null
             takeoverOpen = true
+        } else if (!isEncryptionRefusedError(action.error) && action.error !== null) {
+            // The encryption refusal has its notice, with the way out beside it; other failures are news for a moment.
+            toasts.error(action.error)
         }
 
-        // The notice says this one, with the way out beside it.
-        if (isEncryptionRefusedError(action.error)) action.error = null
+        action.error = null
     }
 </script>
 
-<Panel>
-    <div class="stack">
-        <header>
-            <h2>{device.name}</h2>
-            <Badge tone={status.tone}>{statusLabel(status.kind)}</Badge>
-        </header>
-
-        {#if takenOver}
-            <p class="notice">
-                <Info size="1.1em" aria-hidden="true" />
-                {takenOver.by !== null ? m.devices_notice_taken_over({ holder: takenOver.by }) : m.devices_notice_replaced()}
-            </p>
-        {:else if heldElsewhere}
-            <p class="notice"><Info size="1.1em" aria-hidden="true" />{m.devices_notice_other_pc()}</p>
-        {:else if device.encryptionRefused}
-            <p class="notice"><Info size="1.1em" aria-hidden="true" />{m.devices_notice_plaintext()}</p>
-        {:else if status.kind === 'reconnecting'}
-            <p class="notice"><Info size="1.1em" aria-hidden="true" />{m.devices_notice_reconnecting()}</p>
-        {:else if status.kind === 'offline'}
-            <p class="notice"><Info size="1.1em" aria-hidden="true" />{m.devices_notice_offline()}</p>
-        {/if}
+<div class="detail">
+    <header>
+        <h1>{device.name}</h1>
+        <Badge tone={status.tone}>{statusLabel(status.kind)}</Badge>
 
         <div class="actions">
             {#if primary === 'disconnect'}
-                <Button busy={action.pending} disabled={update.active} onclick={() => action.run(disconnect)}
-                    >{m.devices_disconnect()}</Button
-                >
+                <Button busy={action.pending} disabled={update.active} onclick={() => action.runToast(disconnect)}>
+                    {m.devices_disconnect()}
+                </Button>
             {:else if primary === 'pair'}
                 <Button variant="primary" onclick={() => (pairOpen = true)}>{m.devices_pair()}</Button>
             {:else}
-                <Button variant="primary" busy={action.pending} disabled={!device.discovered} onclick={() => connectDevice()}>
-                    {m.devices_connect()}
-                </Button>
-
                 {#if device.encryptionRefused}
                     <ConfirmButton
                         label={m.devices_connect_plaintext()}
@@ -146,99 +136,47 @@
                         onConfirm={() => connectDevice(true)}
                     />
                 {/if}
+
+                <Button variant="primary" busy={action.pending} disabled={!device.discovered} onclick={() => connectDevice()}>
+                    {m.devices_connect()}
+                </Button>
             {/if}
         </div>
+    </header>
 
-        {#if action.error}
-            <p class="error" role="alert">{action.error}</p>
-        {/if}
+    <Tabs bind:value={tab} {tabs} aria-label={m.devices_tabs_label()}>
+        {#snippet children(current)}
+            <div class="scroll">
+                <!-- Under the tabs and above the panel, so they read as news about the device whichever tab is open -->
+                <DeviceNotices {device} {status} />
 
-        <dl>
-            {#if device.inUseBy !== null}
-                <dt>{m.devices_detail_used_by()}</dt>
-                <dd>{device.inUseBy}</dd>
-            {/if}
-
-            <dt>{m.devices_detail_address()}</dt>
-            <dd class="num">{device.addr ?? m.devices_detail_none()}</dd>
-
-            <dt>{m.devices_detail_id()}</dt>
-            <dd class="num id">{device.deviceId}</dd>
-
-            {#if ping !== null}
-                <dt>{m.devices_detail_ping()}</dt>
-                <dd class="num">{m.devices_detail_ping_value({ ms: ping.toFixed(1) })}</dd>
-            {/if}
-
-            <dt>{m.devices_detail_last_seen()}</dt>
-            <dd>
-                {seen === null ? m.devices_detail_never() : formatRelative(seen, now, getLocale())}
-            </dd>
-        </dl>
-
-        {#if device.connected}
-            <div class="actions">
-                <Button onclick={() => (statusOpen = true)}>{m.status_heading()}</Button>
-                <Button onclick={() => (sessionsOpen = true)}>{m.sessions_manage()}</Button>
-            </div>
-        {/if}
-
-        {#if device.paired}
-            <div class="auto">
-                <p id="auto-connect-label">{m.devices_auto_connect()}</p>
-
-                {#key switchReset}
-                    <Switch
-                        checked={device.autoConnect}
-                        disabled={autoAction.pending}
-                        aria-labelledby="auto-connect-label"
-                        onCheckedChange={toggleAutoConnect}
+                {#if current === 'overview'}
+                    <OverviewTab
+                        {device}
+                        {now}
+                        busy={action.pending}
+                        onpair={() => (pairOpen = true)}
+                        onforget={() => (forgetOpen = true)}
                     />
-                {/key}
+                {:else if current === 'status'}
+                    <StatusTab connected={connectedHere} />
+                {:else if current === 'configuration'}
+                    <ConfigurationTab deviceId={device.deviceId} {form} {shown} {connected} {capture} />
+                {:else if current === 'network'}
+                    <NetworkTab deviceId={device.deviceId} {form} {shown} {connected} {capture} />
+                {:else if current === 'firmware'}
+                    <FirmwareTab {info} {updateShown} {connected} />
+                {:else if current === 'sessions'}
+                    <SessionsTab connected={connectedHere} />
+                {/if}
             </div>
-
-            {#if autoAction.error}
-                <p class="error" role="alert">{autoAction.error}</p>
-            {/if}
-
-            <!-- The rule sets the destructive actions apart from the everyday ones above -->
-            <section class="pairing">
-                <h3>{m.devices_pairing()}</h3>
-
-                <div class="actions">
-                    {#if !device.needsPairing}
-                        <!-- A connected tracker stops announcing itself, so it drops out of discovery after a few
-                             seconds; pairing still reaches it by probing its known address -->
-                        <Button disabled={!device.discovered && !device.connected} onclick={() => (pairOpen = true)}>
-                            {m.devices_repair()}
-                        </Button>
-                    {/if}
-
-                    <Button variant="danger" disabled={action.pending || update.active} onclick={() => (forgetOpen = true)}>
-                        {m.devices_forget()}
-                    </Button>
-                </div>
-            </section>
-        {/if}
-    </div>
-</Panel>
-
-<!-- Mounted only while open, so each opening reads what is on the device now -->
-<Dialog bind:open={statusOpen} title={m.status_heading()} wide>
-    {#if statusOpen}
-        <DeviceStatusGroup />
-    {/if}
-</Dialog>
-
-<Dialog bind:open={sessionsOpen} title={m.sessions_heading()} wide>
-    {#if sessionsOpen}
-        <SessionTable />
-    {/if}
-</Dialog>
+        {/snippet}
+    </Tabs>
+</div>
 
 <PairDialog bind:open={pairOpen} deviceId={device.deviceId} deviceName={device.name} holder={device.inUseBy} />
 
-<ForgetDialog bind:open={forgetOpen} deviceName={device.name} onconfirm={() => action.run(() => forget(device.deviceId))} />
+<ForgetDialog bind:open={forgetOpen} deviceName={device.name} onconfirm={() => action.runToast(() => forget(device.deviceId))} />
 
 <TakeoverDialog
     bind:open={takeoverOpen}
@@ -248,97 +186,64 @@
 />
 
 <style>
-    .stack {
-        display: grid;
-        align-content: start;
-        gap: var(--s-5);
+    /* The header and the tabs stay; the tab's panel scrolls by itself, so a long form never hides the connect button */
+    .detail {
+        display: flex;
+        flex-direction: column;
+        gap: var(--s-4);
+        height: 100%;
+        padding-top: var(--s-5);
+
+        & > :global(.lt-tabs) {
+            flex: 1;
+        }
+
+        & :global(.lt-tab-list) {
+            max-width: calc(100% - 2 * var(--s-6));
+            margin-inline: var(--s-6);
+        }
+
+        & :global(.lt-tab-panel) {
+            overflow-y: auto;
+        }
     }
 
-    /* The badge sits at the right end of the name row, as on the cards and the capture panel */
     header {
         display: flex;
-        align-items: center;
-        justify-content: space-between;
         flex-wrap: wrap;
+        align-items: center;
         gap: var(--s-2) var(--s-3);
+        padding-inline: var(--s-6);
     }
 
-    h2 {
+    h1 {
+        min-width: 0;
         font-size: var(--fs-xl);
         overflow-wrap: anywhere;
     }
 
-    .notice {
-        display: flex;
-        align-items: flex-start;
-        gap: var(--s-3);
-        padding: var(--s-3) var(--s-4);
-        border-radius: var(--r-control);
-        background: var(--moon-soft);
-        font-size: var(--fs-sm);
-
-        & :global(svg) {
-            flex: none;
-            margin-top: 0.15em;
-            color: var(--moon);
-        }
-    }
-
+    /* The action sits at the right end of the name row */
     .actions {
         display: flex;
         flex-wrap: wrap;
         gap: var(--s-2);
+        margin-left: auto;
 
         &:empty {
             display: none;
         }
     }
 
-    .error {
-        color: var(--bad);
-        font-size: var(--fs-sm);
-    }
-
-    dl {
-        display: grid;
-        grid-template-columns: max-content minmax(0, 1fr);
-        gap: var(--s-2) var(--s-4);
-        margin: 0;
-        font-size: var(--fs-sm);
-    }
-
-    dt {
-        color: var(--ink-dim);
-    }
-
-    dd {
-        margin: 0;
-        overflow-wrap: anywhere;
-    }
-
-    .id {
-        user-select: text;
-    }
-
-    .auto {
+    /* Fills the panel, so a form's bar can sit at the bottom of a short one */
+    .scroll {
         display: flex;
-        align-items: center;
-        justify-content: space-between;
+        flex-direction: column;
         gap: var(--s-4);
-    }
+        min-height: 100%;
+        padding: 0 var(--s-6) var(--s-6);
 
-    .pairing {
-        display: grid;
-        gap: var(--s-2);
-        padding-top: var(--s-4);
-        border-top: 1px solid var(--twilight);
-
-        & h3 {
-            color: var(--ink-dim);
-            font-family: var(--font-body);
-            font-size: var(--fs-sm);
-            font-weight: 500;
-            letter-spacing: 0;
+        & > :global(*) {
+            flex: none;
         }
     }
 </style>

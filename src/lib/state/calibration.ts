@@ -1,5 +1,6 @@
 import type {
     Action,
+    AdvancedSnapshot,
     AxisParams,
     Calibration,
     CalibrationEdit,
@@ -45,6 +46,104 @@ export function defaultAxisParams(domain: Domain): AxisParams {
         clamp: [lo, hi],
         symmetric: domain === 'signed'
     }
+}
+
+/**
+ * What Advanced mode holds for an item, to bring back after a time on Simple. The curve is not in it: it does nothing
+ * outside graph mode, so it simply stays in the calibration.
+ *
+ * @param item The item.
+ * @param calib Its calibration.
+ */
+export function advancedSnapshot(item: Item, calib: ItemCalib | undefined): AdvancedSnapshot {
+    const snapshot: AdvancedSnapshot = {}
+
+    for (const side of item.sides) {
+        const sideCalib = calib?.sides[side.id]
+
+        if (!sideCalib) continue
+
+        const axes: AdvancedSnapshot[string]['axes'] = {}
+
+        for (const axis of item.axes) {
+            const params = sideCalib.axes[axis.id]
+
+            if (params) axes[axis.id] = { filter: params.filter, clamp: params.clamp }
+        }
+
+        snapshot[side.id] = { mode: sideCalib.mode, axes }
+    }
+
+    return snapshot
+}
+
+/**
+ * What brings back a snapshot. The range stays as it is now: Simple mode edits it, and that edit is the user's latest.
+ *
+ * @param item The item.
+ * @param calib Its calibration.
+ * @param snapshot What Advanced held; without one there is nothing to bring back.
+ * @returns The edits.
+ */
+export function restoreEdits(
+    item: Item,
+    calib: ItemCalib | undefined,
+    snapshot: AdvancedSnapshot | undefined
+): CalibrationEdit[] {
+    const edits: CalibrationEdit[] = []
+
+    for (const side of item.sides) {
+        const sideCalib = calib?.sides[side.id]
+        const saved = snapshot?.[side.id]
+
+        if (!sideCalib || !saved) continue
+
+        for (const axis of item.axes) {
+            const params = sideCalib.axes[axis.id]
+            const axisSaved = saved.axes[axis.id]
+
+            if (params && axisSaved) {
+                edits.push({ kind: 'axis', item: item.id, side: side.id, axis: axis.id, params: { ...params, ...axisSaved } })
+            }
+        }
+
+        if (sideCalib.mode !== saved.mode) edits.push({ kind: 'mode', item: item.id, side: side.id, mode: saved.mode })
+    }
+
+    return edits
+}
+
+/**
+ * What takes an item back to what Simple mode shows: a range for each axis, with no graph fit, custom filter or clamp.
+ *
+ * @param item The item.
+ * @param calib Its calibration.
+ * @returns The edits; none if the item holds nothing only Advanced can set.
+ */
+export function simpleEdits(item: Item, calib: ItemCalib | undefined): CalibrationEdit[] {
+    const edits: CalibrationEdit[] = []
+
+    for (const side of item.sides) {
+        const sideCalib = calib?.sides[side.id]
+
+        if (!sideCalib) continue
+
+        for (const axis of item.axes) {
+            const params = sideCalib.axes[axis.id]
+
+            if (!params) continue
+
+            const { filter, clamp } = defaultAxisParams(axis.domain)
+
+            if (params.filter.mode !== filter.mode || params.clamp[0] !== clamp[0] || params.clamp[1] !== clamp[1]) {
+                edits.push({ kind: 'axis', item: item.id, side: side.id, axis: axis.id, params: { ...params, filter, clamp } })
+            }
+        }
+
+        if (sideCalib.mode !== 'simple') edits.push({ kind: 'mode', item: item.id, side: side.id, mode: 'simple' })
+    }
+
+    return edits
 }
 
 /**

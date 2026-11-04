@@ -91,6 +91,18 @@ describe('bandWatch', () => {
         await vi.advanceTimersByTimeAsync(4000)
         await Promise.all([older, newer])
 
-        expect(bandWatch.change).toEqual({ phase: 'switched', from: 1, to: 2 })
+        expect(bandWatch.change).toEqual({ phase: 'switched', from: 1, to: 2, device: null })
+    })
+
+    it('stays with the device it began on after the session has lost it', async () => {
+        vi.mocked(readConfig).mockResolvedValue(answer(0))
+        client.session = { deviceId: 'a', deviceName: null, state: { kind: 'idle' } } as unknown as typeof client.session
+
+        const watching = bandWatch.begin(0, 1)
+        client.session = null
+        await vi.advanceTimersByTimeAsync(4000)
+        await watching
+
+        expect(bandWatch.change).toMatchObject({ phase: 'reverted', device: 'a' })
     })
 })

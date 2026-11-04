@@ -4,7 +4,7 @@
     import type { FilterSettings, Global } from '$lib/api/types'
     import { m } from '$lib/paraglide/messages'
     import { calibration } from '$lib/state/calibration.svelte'
-    import { Button, NumberStepper } from '$lib/ui'
+    import { Button, NumberStepper, Panel, Separator } from '$lib/ui'
     import SettingGroup from './SettingGroup.svelte'
     import SettingRow from './SettingRow.svelte'
 
@@ -45,6 +45,8 @@
 
     <SettingGroup title={m.settings_group_filter_defaults()}>
         <p class="hint">{m.settings_filter_defaults_hint()}</p>
+
+        <Separator />
 
         <FilterControls
             id="global"
@@ -92,14 +94,18 @@
         <p class="error" role="alert">{error}</p>
     {/if}
 {:else if calibration.error}
-    <div class="failed" role="alert">
-        <p>{m.calib_load_failed()}</p>
-        <p class="hint">{calibration.error}</p>
+    <Panel>
+        <div class="failed" role="alert">
+            <p>{m.calib_load_failed()}</p>
+            <p class="hint">{calibration.error}</p>
 
-        <Button onclick={() => calibration.load()}>{m.calib_retry()}</Button>
-    </div>
+            <Button onclick={() => calibration.load()}>{m.calib_retry()}</Button>
+        </div>
+    </Panel>
 {:else}
-    <p class="hint">{m.calib_loading()}</p>
+    <Panel>
+        <p class="hint">{m.calib_loading()}</p>
+    </Panel>
 {/if}
 
 <style>

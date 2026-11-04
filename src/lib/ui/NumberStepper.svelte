@@ -1,6 +1,7 @@
 <script lang="ts">
     import Minus from '@lucide/svelte/icons/minus'
     import Plus from '@lucide/svelte/icons/plus'
+    import { clampTo, parseNumber } from './numeric'
 
     interface Props {
         value: number
@@ -12,7 +13,7 @@
         decimals?: number
         /** Unit shown after the number, such as "%"; set apart from it by a gap. */
         suffix?: string
-        /** CSS width of the whole control. By default it is as wide as its widest value; steppers of one list share a width. */
+        /** CSS width of the whole control. By default it is a fixed 36 + 72 + 36 px grid, so steppers of one list line up. */
         width?: string
         disabled?: boolean
         'aria-label': string
@@ -49,21 +50,17 @@
     const unit = $derived(suffix.trim())
 
     function clamp(v: number): number {
-        // Rounding to the shown precision keeps button steps free of float drift (0.1 + 0.2).
-        const rounded = Number(v.toFixed(decimals))
-
-        return Math.min(max, Math.max(min, rounded))
+        return clampTo(v, min, max, decimals)
     }
 
     function commitDraft() {
         if (draft === null) return
 
-        const text = draft.trim().replace(',', '.')
+        const parsed = parseNumber(draft)
         draft = null
 
         // Anything that is not a number is dropped and the old value comes back.
-        const parsed = Number(text)
-        if (text !== '' && Number.isFinite(parsed)) onCommit(clamp(parsed))
+        if (parsed !== null) onCommit(clamp(parsed))
     }
 
     function nudge(direction: 1 | -1) {
@@ -85,7 +82,7 @@
     }
 </script>
 
-<div class="stepper" class:disabled style:width>
+<div class="stepper" class:disabled class:sized={width !== undefined} style:width>
     <button type="button" aria-label={decreaseLabel} disabled={disabled || value <= min} onclick={() => nudge(-1)}>
         <Minus size="1em" aria-hidden="true" />
     </button>
@@ -93,6 +90,7 @@
     <label class="field">
         <input
             class="num"
+            class:alone={!unit}
             style:width={digits}
             type="text"
             inputmode="decimal"
@@ -112,14 +110,19 @@
 </div>
 
 <style>
-    /* Button, value, button: the buttons keep their size and the value takes the rest, so rows of steppers line up */
+    /* Button, value, button: 36, 72 and 36 px, so rows of steppers line up. Only a value too long for 72 px widens its field. */
     .stepper {
         display: inline-grid;
-        grid-template-columns: 2.5rem minmax(0, 1fr) 2.5rem;
+        grid-template-columns: 36px minmax(72px, auto) 36px;
         align-items: stretch;
         overflow: hidden;
         background: var(--void);
         border-radius: var(--r-control);
+
+        /* A caller-set width gives the field whatever the buttons leave */
+        &.sized {
+            grid-template-columns: 36px minmax(0, 1fr) 36px;
+        }
 
         &.disabled {
             opacity: 0.4;
@@ -160,8 +163,8 @@
         display: flex;
         align-items: baseline;
         justify-content: center;
-        gap: 0.25em;
-        padding: var(--s-1) var(--s-2);
+        gap: 0.2em;
+        padding: var(--s-1);
         cursor: text;
     }
 
@@ -171,6 +174,11 @@
         background: transparent;
         text-align: right;
         outline: none;
+
+        /* The field's width follows the range, so right-aligned numbers of different ranges would not share a column */
+        &.alone {
+            text-align: center;
+        }
     }
 
     /* The whole field shows focus, not the bare input */

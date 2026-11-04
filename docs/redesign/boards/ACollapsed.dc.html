@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Workbench rail collapsed</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=Outfit:wght@500&amp;display=swap">
+<style>
+body{margin:0;background:#1c1a2a}
+a{color:inherit;text-decoration:none}a:hover{color:#ece9f1}
+</style>
+</helmet>
+<div style="min-height: 100vh; display: flex; flex-direction: column; background: #1c1a2a; color: #ece9f1; font-family: Inter, system-ui, sans-serif; font-size: 14px; line-height: 1.4">
+
+<header style="display: flex; align-items: center; gap: 8px; height: 36px; flex: none; padding-left: 14px; background: #12111b">
+<svg width="20" height="20" viewBox="0 0 653 672" aria-hidden="true"><path fill="#E3CFF4" d="M177 149C246 87 339 72 418 100C350 79 273 93 216 144C130 221 124 352 200 438C277 523 409 530 494 453C558 396 578 309 552 233C585 320 562 425 486 493C389 581 240 575 155 480C69 385 79 237 177 149Z"></path><path fill="#F3D88E" d="M474 224L479 326L597 331L479 336L474 652L468 336L350 331L468 326Z"></path></svg>
+<span style="font-family: Outfit, sans-serif; font-size: 14px; font-weight: 500">LunaTrack</span>
+<a href="#app-version" aria-label="App version 1.0.0, up to date" style="padding: 1px 8px; border-radius: 999px; background: #262436; color: #96cfb5; font-size: 12px">v1.0.0</a>
+<div style="flex: 1"></div>
+<button type="button" aria-label="Minimize" style="width: 46px; height: 36px; border: 0; background: transparent; color: #a29eb3"><svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M1 6h10" stroke="currentColor"></path></svg></button>
+<button type="button" aria-label="Maximize" style="width: 46px; height: 36px; border: 0; background: transparent; color: #a29eb3"><svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true"><rect x="1.5" y="1.5" width="9" height="9" stroke="currentColor"></rect></svg></button>
+<button type="button" aria-label="Close" style="width: 46px; height: 36px; border: 0; background: transparent; color: #a29eb3"><svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M1.5 1.5l9 9m0-9l-9 9" stroke="currentColor"></path></svg></button>
+</header>
+
+<div style="display: flex; flex: 1">
+
+<nav aria-label="Pages" style="flex: 0 0 64px; display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 8px 10px 12px; background: #12111b; box-sizing: border-box">
+<a href="ADevices.dc.html" aria-label="Devices" style="display: grid; place-items: center; width: 44px; height: 44px; border-radius: 8px; color: #a29eb3"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="2"></circle><path d="M16.2 7.8a6 6 0 0 1 0 8.4M7.8 16.2a6 6 0 0 1 0-8.4M19 5a10 10 0 0 1 0 14M5 19A10 10 0 0 1 5 5"></path></svg></a>
+<a href="ATracking.dc.html" aria-label="Tracking" aria-current="page" style="display: grid; place-items: center; width: 44px; height: 44px; border-radius: 8px; background: rgba(205,194,218,.15); color: #cdc2da"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2"></path><path d="M8 14s1.5 2 4 2 4-2 4-2M9 9h.01M15 9h.01"></path></svg></a>
+<a href="Main.dc.html" aria-label="Calibration" style="display: grid; place-items: center; width: 44px; height: 44px; border-radius: 8px; color: #a29eb3"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 4h-7M10 4H3M21 12h-9M8 12H3M21 20h-5M12 20H3M14 2v4M8 10v4M16 18v4"></path></svg></a>
+<a href="ASettings.dc.html" aria-label="Settings" style="display: grid; place-items: center; width: 44px; height: 44px; border-radius: 8px; color: #a29eb3"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2"></path></svg></a>
+<div style="flex: 1"></div>
+<section aria-label="Session: Device name, capturing" style="display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 4px; border-radius: 999px; background: #262436">
+<span style="display: grid; place-items: center; width: 36px; height: 36px; border-radius: 50%; background: transparent"><span role="img" aria-label="Capturing" style="width: 10px; height: 10px; border-radius: 50%; background: #96cfb5"></span></span>
+<button type="button" aria-label="Stop capture" style="display: grid; place-items: center; width: 36px; height: 36px; border: 0; border-radius: 50%; background: #322f45; color: #ece9f1"><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"></rect></svg></button>
+<button type="button" aria-label="Restart capture" style="display: grid; place-items: center; width: 36px; height: 36px; border: 0; border-radius: 50%; background: #322f45; color: #ece9f1"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"></path><path d="M3 3v5h5"></path></svg></button>
+</section>
+</nav>
+<a href="ATracking.dc.html" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Resize the side rail; drag to expand it" style="flex: none; display: grid; place-items: center; width: 7px; background: #1c1a2a"><span style="width: 3px; height: 32px; border-radius: 999px; background: #3d3953"></span></a>
+
+<div style="flex: 1 1 auto; min-width: 0; display: flex; flex-wrap: wrap">
+
+<main style="flex: 999 1 560px; min-width: 0; display: flex; flex-direction: column; gap: 14px; padding: 20px 16px 24px 24px; box-sizing: border-box">
+<h1 style="margin: 0; font-family: Outfit, sans-serif; font-size: 24px; font-weight: 500; letter-spacing: -.02em">Tracking</h1>
+
+<div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px">
+<article style="display: flex; flex-direction: column; gap: 10px; padding: 12px; border-radius: 14px; background: rgba(205,194,218,.15)">
+<a href="#left-eye" aria-current="true" style="color: #cdc2da; font-weight: 500">Left eye</a>
+<div style="display: grid; place-items: center; aspect-ratio: 1; border-radius: 8px; background: #12111b; color: #a29eb3; font-size: 12px">Camera feed</div>
+<div style="display: flex; justify-content: space-between; color: #a29eb3; font-size: 12px"><span>Decoded 00 fps</span><span>Discarded 0</span></div>
+<button type="button" style="height: 36px; border: 0; border-radius: 8px; background: #322f45; color: #ece9f1; font: inherit; font-size: 13px">Crop</button>
+</article>
+<article style="display: flex; flex-direction: column; gap: 10px; padding: 12px; border-radius: 14px; background: #262436">
+<a href="#right-eye" style="font-weight: 500">Right eye</a>
+<div style="display: grid; place-items: center; aspect-ratio: 1; border-radius: 8px; background: #12111b; color: #a29eb3; font-size: 12px">Camera feed</div>
+<div style="display: flex; justify-content: space-between; color: #a29eb3; font-size: 12px"><span>Decoded 00 fps</span><span>Discarded 0</span></div>
+<button type="button" style="height: 36px; border: 0; border-radius: 8px; background: #322f45; color: #ece9f1; font: inherit; font-size: 13px">Crop</button>
+</article>
+<article style="display: flex; flex-direction: column; gap: 10px; padding: 12px; border-radius: 14px; background: #262436">
+<a href="#lower-face" style="font-weight: 500">Lower face</a>
+<div style="display: grid; place-items: center; aspect-ratio: 1; border-radius: 8px; background: #12111b; color: #a29eb3; font-size: 12px">Camera feed</div>
+<div style="display: flex; justify-content: space-between; color: #a29eb3; font-size: 12px"><span>Decoded 00 fps</span><span>Discarded 0</span></div>
+<button type="button" style="height: 36px; border: 0; border-radius: 8px; background: #322f45; color: #ece9f1; font: inherit; font-size: 13px">Crop</button>
+</article>
+</div>
+
+<section aria-label="Capture" style="display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 12px 16px; border-radius: 14px; background: #262436">
+<h2 style="margin: 0; font-size: 14px; font-weight: 500">Capture</h2>
+<span style="padding: 2px 10px; border-radius: 999px; background: #322f45; color: #96cfb5; font-size: 12px">Capturing</span>
+<div style="flex: 1"></div>
+<button type="button" disabled="" style="height: 36px; padding: 0 14px; border: 0; border-radius: 8px; background: #322f45; color: #a29eb3; font: inherit; font-size: 13px">Start</button>
+<button type="button" style="height: 36px; padding: 0 14px; border: 0; border-radius: 8px; background: #322f45; color: #ece9f1; font: inherit; font-size: 13px">Stop</button>
+<button type="button" style="height: 36px; padding: 0 14px; border: 0; border-radius: 8px; background: #322f45; color: #ece9f1; font: inherit; font-size: 13px">Restart</button>
+<span style="color: #a29eb3; font-size: 12px">Pause tracking: coming later</span>
+</section>
+</main>
+
+<div role="separator" tabindex="0" aria-orientation="vertical" aria-label="Resize the settings panel" style="flex: none; display: grid; place-items: center; width: 7px; background: #1c1a2a"><span style="width: 3px; height: 32px; border-radius: 999px; background: #3d3953"></span></div>
+<aside aria-label="Camera settings" style="flex: 1 1 308px; display: flex; flex-direction: column; gap: 12px; padding: 16px; background: #262436; box-sizing: border-box">
+<div role="group" aria-label="Settings target" style="display: flex; padding: 3px; border-radius: 8px; background: #1c1a2a"><a href="#left-eye" aria-current="true" style="flex: 1; padding: 6px 0; border-radius: 6px; background: rgba(205,194,218,.15); color: #cdc2da; font-size: 12px; text-align: center">Left</a><a href="#right-eye" style="flex: 1; padding: 6px 0; border-radius: 6px; color: #a29eb3; font-size: 12px; text-align: center">Right</a><a href="#lower-face" style="flex: 1; padding: 6px 0; border-radius: 6px; color: #a29eb3; font-size: 12px; text-align: center">Lower</a><a href="#all" style="flex: 1; padding: 6px 0; border-radius: 6px; color: #a29eb3; font-size: 12px; text-align: center">All</a></div>
+<h2 style="margin: 2px 0 0; font-family: Outfit, sans-serif; font-size: 16px; font-weight: 500">Left eye settings</h2>
+<hr style="width: 100%; height: 1px; margin: 0; border: 0; background: #3d3953">
+<button type="button" aria-expanded="false" style="display: flex; align-items: center; justify-content: space-between; height: 28px; padding: 0; border: 0; background: transparent; color: #ece9f1; font: inherit; font-weight: 500">Exposure<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 9l6 6 6-6"></path></svg></button>
+<hr style="width: 100%; height: 1px; margin: 0; border: 0; background: #3d3953">
+<button type="button" aria-expanded="false" style="display: flex; align-items: center; justify-content: space-between; height: 28px; padding: 0; border: 0; background: transparent; color: #ece9f1; font: inherit; font-weight: 500">Image<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 9l6 6 6-6"></path></svg></button>
+<hr style="width: 100%; height: 1px; margin: 0; border: 0; background: #3d3953">
+<button type="button" aria-expanded="false" style="display: flex; align-items: center; justify-content: space-between; height: 28px; padding: 0; border: 0; background: transparent; color: #ece9f1; font: inherit; font-weight: 500">Sensor and IR LED<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 9l6 6 6-6"></path></svg></button>
+<hr style="width: 100%; height: 1px; margin: 0; border: 0; background: #3d3953">
+<button type="button" aria-expanded="false" style="display: flex; align-items: center; justify-content: space-between; height: 28px; padding: 0; border: 0; background: transparent; color: #ece9f1; font: inherit; font-weight: 500">View on this PC<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 9l6 6 6-6"></path></svg></button>
+<div style="flex: 1; min-height: 8px"></div>
+<hr style="width: 100%; height: 1px; margin: 0; border: 0; background: #3d3953">
+<div style="display: flex; gap: 8px"><button type="button" style="flex: 1; height: 36px; border: 0; border-radius: 8px; background: #ecd9a6; color: #2a2234; font: inherit; font-size: 13px; font-weight: 500">Save on device</button><button type="button" style="flex: 1; height: 36px; border: 0; border-radius: 8px; background: #322f45; color: #ece9f1; font: inherit; font-size: 13px">Reset</button></div>
+</aside>
+
+</div>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":760}}'>
+class Component extends DCLogic {
+  renderVals() {
+    return {};
+  }
+}
+</script>
+</body>
+</html>
