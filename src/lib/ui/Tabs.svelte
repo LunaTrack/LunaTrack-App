@@ -15,7 +15,8 @@
     let { value = $bindable(), tabs, 'aria-label': ariaLabel, onValueChange, children }: Props = $props()
 </script>
 
-<Tabs.Root bind:value {onValueChange} class="lt-tabs">
+<!-- Manual: a dialog that closes gives focus back to its tab, which must not count as choosing it again -->
+<Tabs.Root bind:value {onValueChange} activationMode="manual" class="lt-tabs">
     <Tabs.List class="lt-tab-list" aria-label={ariaLabel}>
         {#each tabs as tab (tab.value)}
             <Tabs.Trigger value={tab.value} disabled={tab.disabled} class="lt-tab">{tab.label}</Tabs.Trigger>
