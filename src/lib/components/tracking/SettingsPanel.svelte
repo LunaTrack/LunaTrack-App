@@ -72,6 +72,21 @@
     let sensorOpen = $state(false)
     let viewOpen = $state(true)
 
+    // The edits outlast a dropped connection, but they belong to one device. Untracked: only a new device counts.
+    let draftDevice: string | null = null
+
+    $effect(() => {
+        const next = client.session?.deviceId ?? null
+
+        untrack(() => {
+            if (next === null) return
+
+            if (draftDevice !== null && draftDevice !== next) draft.discard()
+
+            draftDevice = next
+        })
+    })
+
     // Nothing to read while no device is connected, and a failure of an earlier page means nothing here.
     $effect(() => {
         if (!connected) return

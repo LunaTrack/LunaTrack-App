@@ -67,7 +67,7 @@
         top: 50%;
         left: 50%;
         translate: -50% -50%;
-        width: min(28rem, calc(100vw - 2 * var(--s-6)));
+        width: min(32rem, calc(100vw - 2 * var(--s-6)));
         display: grid;
         gap: var(--s-4);
         padding: var(--s-6);
@@ -135,6 +135,7 @@
 
     :global(.lt-dialog-actions) {
         display: flex;
+        flex-wrap: wrap;
         justify-content: flex-end;
         gap: var(--s-2);
     }
