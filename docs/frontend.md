@@ -308,7 +308,7 @@ The UI calls Tauri commands, so it must run inside the Tauri window. A plain bro
 A typical simulator session, from [`app-backend.md` section 10.6](app-backend.md#106-embedded-simulator-embedded-sim-feature):
 
 1. In Settings > Developer, press **Start simulator**. Copy the key that appears.
-2. On Devices, press **Search again**, select `facial-sim`, press **Pair...** and paste the key. Pair needs the device to be discovered first.
+2. On Devices, press **Search again**, select `lunatrack-sim`, press **Pair...** and paste the key. Pair needs the device to be discovered first.
 3. Press **Connect**, then **Start** on Tracking.
 4. Optionally, pick a fault preset or fine-tune the sliders in Settings > Developer while capture runs.
 

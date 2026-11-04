@@ -1,4 +1,4 @@
-//! Frame message layout (see `facial_v2_pc_lib::frames`).
+//! Frame message layout (see `lunatrack_lib::frames`).
 
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use client::FrameUpdate;
 use codec::FRAME_PIXELS;
-use facial_v2_pc_lib::frames::{FRAME_HEADER_BYTES, FRAME_MESSAGE_BYTES, FrameHub, pack_frame};
+use lunatrack_lib::frames::{FRAME_HEADER_BYTES, FRAME_MESSAGE_BYTES, FrameHub, pack_frame};
 use tauri::ipc::{Channel, InvokeResponseBody};
 
 fn sample(stream: u8, epoch: u16, frame_index: u64) -> FrameUpdate {

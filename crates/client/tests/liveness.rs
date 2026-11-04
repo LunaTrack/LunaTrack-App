@@ -41,7 +41,10 @@ async fn a_silent_device_goes_offline_and_comes_back() {
     });
 
     wait_for(LIMIT, "the Offline state", || is_offline(&client)).await;
-    assert_eq!(client.session().device_name.as_deref(), Some("facial-sim"));
+    assert_eq!(
+        client.session().device_name.as_deref(),
+        Some("lunatrack-sim")
+    );
     assert_eq!(client.start_capture().await, Err(ClientError::NotConnected));
 
     tokio::time::sleep(Duration::from_millis(300)).await;

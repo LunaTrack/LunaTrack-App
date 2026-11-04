@@ -236,7 +236,7 @@ impl Default for SimConfig {
         Self {
             key: DEFAULT_TEST_KEY.to_owned(),
             device_id: DEFAULT_DEVICE_ID,
-            name: "facial-sim".to_owned(),
+            name: "lunatrack-sim".to_owned(),
             control_bind: SocketAddr::V4(SocketAddrV4::new(
                 Ipv4Addr::UNSPECIFIED,
                 DEFAULT_CONTROL_PORT,

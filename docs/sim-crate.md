@@ -70,7 +70,7 @@ Run from the repository root with `cargo run -p sim -- <flags>`.
 | `--key KEY` | none | Device key, 16 to 63 bytes. Required unless `--generate-key` is given. |
 | `--generate-key` | off | Generates a key, prints it and uses it. Conflicts with `--key`. |
 | `--device-id HEX16` | `53494dc500000001` | Device id as 16 hex digits. |
-| `--name NAME` | `facial-sim` | Name announced in `DISCOVERY`. |
+| `--name NAME` | `lunatrack-sim` | Name announced in `DISCOVERY`. |
 | `--control-port PORT` | 47531 | Control UDP port, bound on all interfaces. |
 | `--discovery-target IP:PORT` | `255.255.255.255:47530` | Where `DISCOVERY` is sent while idle. |
 | `--session-store PATH` | none | JSON session store. Without it, sessions are kept in memory. |
@@ -129,7 +129,7 @@ Public items are re-exported from [`lib.rs`](../crates/sim/src/lib.rs).
 | --- | --- | --- |
 | `key` | `DEFAULT_TEST_KEY` | Device key, 16 to 63 bytes. |
 | `device_id` | `DEFAULT_DEVICE_ID` | Announced in `DISCOVERY`. |
-| `name` | `"facial-sim"` | Announced name, at most 32 bytes. |
+| `name` | `"lunatrack-sim"` | Announced name, at most 32 bytes. |
 | `control_bind` | `0.0.0.0:47531` | Control socket address. Port 0 picks a free port. |
 | `discovery_target` | `255.255.255.255:47530` | Destination of `DISCOVERY` while idle. |
 | `discovery_interval_ms` | 1000 | Time between idle `DISCOVERY` sends. Must be nonzero. |

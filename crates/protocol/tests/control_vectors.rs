@@ -1421,7 +1421,7 @@ fn result_bodies_round_trip() {
         bitstream_sha256_prefix: [1, 2, 3, 4, 5, 6, 7, 8],
         c5_identity: "1.2.0+g1a2b3c4.3fa81c02".into(),
         ag32_identity: "0.1.0+gffbadfb.0d01b13f".into(),
-        name: "facial-v2-0708".into(),
+        name: "LunaTrack-0708".into(),
         image_flags: protocol::IMAGE_TRIAL,
         boot_number: 42,
         log_flags: protocol::LOG_RECORDING_STORED,

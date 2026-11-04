@@ -42,7 +42,7 @@ impl TempDir {
     /// A fresh, empty directory under the OS temp directory.
     pub fn new(tag: &str) -> Self {
         let dir = std::env::temp_dir().join(format!(
-            "facial-client-test-{tag}-{}-{}",
+            "lunatrack-client-test-{tag}-{}-{}",
             std::process::id(),
             UNIQUE.fetch_add(1, Ordering::Relaxed)
         ));
@@ -136,14 +136,14 @@ pub fn client_config(state_dir: &Path, discovery_port: u16, sim_addr: SocketAddr
     }
 }
 
-/// Prints the client's log to stderr when `FACIAL_TEST_LOG` holds a filter,
-/// for example `FACIAL_TEST_LOG=client=debug cargo test -p client -- --nocapture`.
+/// Prints the client's log to stderr when `LUNATRACK_TEST_LOG` holds a filter,
+/// for example `LUNATRACK_TEST_LOG=client=debug cargo test -p client -- --nocapture`.
 /// Without the variable the tests stay silent.
 pub fn init_logging() {
     static ONCE: Once = Once::new();
 
     ONCE.call_once(|| {
-        let Ok(filter) = std::env::var("FACIAL_TEST_LOG") else {
+        let Ok(filter) = std::env::var("LUNATRACK_TEST_LOG") else {
             return;
         };
 

@@ -23,7 +23,7 @@ fn discovery_uses_fresh_nonces_and_probe_gets_unicast_reply() {
     let third = recv_discovery(&rig.disc, WAIT).expect("third broadcast");
 
     assert_eq!(first.device_id, DEFAULT_DEVICE_ID);
-    assert_eq!(first.name, "facial-sim");
+    assert_eq!(first.name, "lunatrack-sim");
     assert!(!first.active);
     assert_eq!(first.src, rig.addr);
     assert_ne!(first.nonce, second.nonce);

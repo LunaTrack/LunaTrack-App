@@ -1,4 +1,4 @@
-//! facial_v2 image codec: the MED/Rice stream shared by the three cameras.
+//! LunaTrack image codec: the MED/Rice stream shared by the three cameras.
 //!
 //! The format is defined by the FPGA pipeline (`SHARED_IMAGE_CODEC.md` and the
 //! C++ reference model in the hdl repository). Each camera produces one

@@ -33,7 +33,7 @@ struct Args {
     device_id: Option<String>,
 
     /// Device name announced in DISCOVERY.
-    #[arg(long, default_value = "facial-sim")]
+    #[arg(long, default_value = "lunatrack-sim")]
     name: String,
 
     /// UDP control port to listen on.

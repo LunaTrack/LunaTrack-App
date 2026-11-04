@@ -5,11 +5,11 @@ use std::net::Ipv4Addr;
 use std::path::Path;
 
 use client::{Client, ClientConfig};
-use facial_v2_pc_lib::commands::{
+use lunatrack_lib::commands::{
     CommandError, get_build_info, get_network_info, list_devices, parse_id,
 };
-use facial_v2_pc_lib::frames::FrameHub;
-use facial_v2_pc_lib::state::AppState;
+use lunatrack_lib::frames::FrameHub;
+use lunatrack_lib::state::AppState;
 use tauri::Manager;
 use tauri::test::{MockRuntime, mock_app};
 
@@ -51,7 +51,7 @@ fn errors_serialize_as_plain_strings() {
 #[test]
 fn commands_answer_through_a_mock_app() {
     // Property: commands reach the managed client and return its data.
-    let dir = std::env::temp_dir().join(format!("facial_v2_pc_test_{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("lunatrack_test_{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("temp dir");
     let app = app_with_client(&dir);
 

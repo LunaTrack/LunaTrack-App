@@ -2,17 +2,15 @@
 
 use std::path::PathBuf;
 
-use facial_v2_pc_lib::settings::{CameraView, UiSettings};
+use lunatrack_lib::settings::{CameraView, UiSettings};
 
 /// Removes the temp directory when the test ends, also on a panic.
 struct TempDir(PathBuf);
 
 impl TempDir {
     fn new(name: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!(
-            "facial_v2_pc_settings_{name}_{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("lunatrack_settings_{name}_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("temp dir");
 

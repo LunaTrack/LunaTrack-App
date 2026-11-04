@@ -8,14 +8,14 @@ use std::time::{Duration, Instant};
 
 use client::{Client, ClientConfig};
 use codec::{FRAME_PIXELS, reconstruct};
-use facial_v2_pc_lib::commands::{
+use lunatrack_lib::commands::{
     disconnect, list_devices, pair, start_capture, stop_capture, subscribe_frames,
     unsubscribe_frames,
 };
-use facial_v2_pc_lib::frames::{FRAME_HEADER_BYTES, FRAME_MESSAGE_BYTES, FrameHub};
-use facial_v2_pc_lib::sim::{start_embedded_sim, stop_embedded_sim};
-use facial_v2_pc_lib::state::AppState;
-use facial_v2_pc_lib::{CLIENT_EVENT, forward_events};
+use lunatrack_lib::frames::{FRAME_HEADER_BYTES, FRAME_MESSAGE_BYTES, FrameHub};
+use lunatrack_lib::sim::{start_embedded_sim, stop_embedded_sim};
+use lunatrack_lib::state::AppState;
+use lunatrack_lib::{CLIENT_EVENT, forward_events};
 use serde_json::Value;
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::test::{MockRuntime, mock_app};
@@ -56,8 +56,7 @@ fn full_user_journey_delivers_exact_frames_and_ordered_events() {
     // Property: start sim, pair, capture and stop through the commands yield
     // frames of every stream that match the simulator's content bit for bit,
     // and the frontend sees devices, then connected, then stats events.
-    let dir =
-        TempDir(std::env::temp_dir().join(format!("facial_v2_pc_full_{}", std::process::id())));
+    let dir = TempDir(std::env::temp_dir().join(format!("lunatrack_full_{}", std::process::id())));
     std::fs::create_dir_all(&dir.0).expect("temp dir");
 
     // Loopback and ephemeral ports keep the run isolated from other instances.

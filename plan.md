@@ -1,4 +1,4 @@
-# facial_v2_pc — app plan
+# LunaTrack — app plan
 
 **Status (2026-11-02):** M0 to M10 are done and merged to main, and so is the PC side of the hdl repo's production firmware plan up to its M8. The board exists and the app has run against it. What is left is under [Open / deferred](#open--deferred). The sections before the milestones record the original pre-hardware plan, corrected where a later milestone changed a decision; the specs in `spec/v2` win over them.
 
@@ -90,7 +90,7 @@ The old v1 PC crate (`git show 26948e6^:pc/crates/facial-protocol/src/lib.rs` in
 ## Repository layout (target)
 
 ```
-facial_v2_pc/
+lunatrack/
   Cargo.toml          # [workspace]: src-tauri, crates/*
   spec/               # vendored hdl protocol docs + golden vectors (v2 data, v2 control) + PROVENANCE.md (hdl commit)
   crates/

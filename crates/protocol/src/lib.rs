@@ -1,4 +1,4 @@
-//! Wire formats for facial_v2: the AG32 data record (v2) with its optional
+//! Wire formats for LunaTrack: the AG32 data record (v2) with its optional
 //! encryption, and the PC to ESP32-C5 UDP control protocol (v2, as amended on
 //! 2026-10-25).
 //!

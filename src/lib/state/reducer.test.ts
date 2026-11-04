@@ -4,7 +4,7 @@ import { captureAvailability, EMPTY_SNAPSHOT, reduceClientEvent } from './reduce
 
 const device: DeviceView = {
     deviceId: '53494dc500000001',
-    name: 'facial-sim',
+    name: 'lunatrack-sim',
     addr: '127.0.0.1:47531',
     discovered: true,
     active: false,

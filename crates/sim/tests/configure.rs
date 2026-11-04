@@ -58,7 +58,7 @@ fn wildcard_get_expands_to_every_parameter_of_the_target() {
     assert!(device.entries.iter().all(|e| e.param() != dp::CONFIRM));
     assert_eq!(
         device.entries.last(),
-        Some(&ConfigEntry::text(dp::DEVICE_NAME, "facial-sim"))
+        Some(&ConfigEntry::text(dp::DEVICE_NAME, "lunatrack-sim"))
     );
 
     // Entries come back in request order; a string GET sends L = 0.
@@ -74,7 +74,7 @@ fn wildcard_get_expands_to_every_parameter_of_the_target() {
     );
     assert_eq!(
         mixed.entries[0],
-        ConfigEntry::text(dp::DEVICE_NAME, "facial-sim")
+        ConfigEntry::text(dp::DEVICE_NAME, "lunatrack-sim")
     );
     assert_eq!(value_of(&mixed, dp::LOG_LEVEL_C5, TARGET_GLOBAL), 2);
 }

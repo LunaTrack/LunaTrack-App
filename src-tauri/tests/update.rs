@@ -3,8 +3,8 @@
 use std::path::PathBuf;
 
 use client::ClientError;
-use facial_v2_pc_lib::config::error_text;
-use facial_v2_pc_lib::update::read_firmware;
+use lunatrack_lib::config::error_text;
+use lunatrack_lib::update::read_firmware;
 use protocol::ReasonCode;
 
 /// A file named `name` in the OS temp directory, removed on drop.
