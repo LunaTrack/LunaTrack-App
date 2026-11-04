@@ -248,6 +248,7 @@ export function installBackend(scenario: string | null): void {
 
         ...createCalibrationHandlers(),
 
+        'plugin:app|version': () => '0.1.0',
         'plugin:window|is_maximized': () => maximized,
         'plugin:window|toggle_maximize': () => {
             maximized = !maximized

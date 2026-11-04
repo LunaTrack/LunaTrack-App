@@ -1,53 +1,74 @@
 <script lang="ts">
     import AppearanceSection from '$lib/components/settings/AppearanceSection.svelte'
     import CalibrationSection from '$lib/components/settings/CalibrationSection.svelte'
-    import ConnectionSection from '$lib/components/settings/ConnectionSection.svelte'
     import DeveloperSection from '$lib/components/settings/DeveloperSection.svelte'
-    import DeviceSection from '$lib/components/settings/DeviceSection.svelte'
+    import { SECTIONS } from '$lib/components/settings/sections'
     import SettingsNav from '$lib/components/settings/SettingsNav.svelte'
-    import UpdateSection from '$lib/components/settings/UpdateSection.svelte'
-    import Page from '$lib/components/shell/Page.svelte'
-    import { Panel } from '$lib/ui'
+    import { m } from '$lib/paraglide/messages'
+    import { SplitPane } from '$lib/ui'
     import type { PageProps } from './$types'
 
     let { data }: PageProps = $props()
+
+    const section = $derived(SECTIONS.find(candidate => candidate.slug === data.section))
 </script>
 
-<Page>
-    <div class="layout">
-        <SettingsNav current={data.section} />
+<div class="workbench">
+    <SplitPane id="settings.list" defaultSize={260} min={180} max={360} label={m.settings_list_resize()}>
+        {#snippet pane()}
+            <div class="list">
+                <SettingsNav current={data.section} />
+            </div>
+        {/snippet}
 
-        <Panel>
-            <div class="column">
+        <div class="detail">
+            <h1>{section?.title()}</h1>
+
+            <!-- One surface per group; each section brings its own groups -->
+            <div class="groups">
                 {#if data.section === 'appearance'}
                     <AppearanceSection />
-                {:else if data.section === 'connection'}
-                    <ConnectionSection />
-                {:else if data.section === 'device'}
-                    <DeviceSection />
-                {:else if data.section === 'update'}
-                    <UpdateSection />
                 {:else if data.section === 'calibration'}
                     <CalibrationSection />
                 {:else}
                     <DeveloperSection />
                 {/if}
             </div>
-        </Panel>
-    </div>
-</Page>
+        </div>
+    </SplitPane>
+</div>
 
 <style>
-    .layout {
-        display: grid;
-        grid-template-columns: 14rem minmax(0, 1fr);
-        gap: var(--s-6);
-        align-items: start;
+    .workbench {
+        height: 100%;
     }
 
-    /* Panel and rows follow the window width, with each control at the row's right end */
-    .column {
+    .list {
+        height: 100%;
+        padding: var(--s-3);
+        overflow-y: auto;
+        background: var(--dusk);
+    }
+
+    /* The detail scrolls by itself, so the list stays put */
+    .detail {
         display: grid;
-        gap: var(--s-6);
+        align-content: start;
+        gap: var(--s-4);
+        height: 100%;
+        padding: var(--s-5) var(--s-6) var(--s-6);
+        overflow-y: auto;
+    }
+
+    h1 {
+        font-size: var(--fs-xl);
+    }
+
+    /* Panels and rows follow the pane's width up to 770 px, each control at its row's right end */
+    .groups {
+        display: grid;
+        gap: var(--s-4);
+        width: 100%;
+        max-width: 55rem;
     }
 </style>

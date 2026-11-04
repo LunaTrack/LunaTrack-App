@@ -4,8 +4,7 @@
     import type { Action } from '$lib/state/action.svelte'
     import { settings } from '$lib/state/settings.svelte'
     import { formatUptime } from '$lib/state/update'
-    import { Button } from '$lib/ui'
-    import SettingGroup from './SettingGroup.svelte'
+    import { Button, Panel } from '$lib/ui'
     import { faultText, resetText } from './updateText'
 
     let { info, load, refresh }: { info: DeviceInfoView | null; load: Action; refresh: () => void } = $props()
@@ -28,7 +27,13 @@
     })
 </script>
 
-<SettingGroup title={m.device_info_group()}>
+<Panel>
+    {#snippet heading()}{m.device_info_group()}{/snippet}
+
+    {#snippet aside()}
+        <Button variant="secondary" size="sm" disabled={load.pending} onclick={refresh}>{m.device_info_refresh()}</Button>
+    {/snippet}
+
     {#if info !== null}
         <dl>
             <dt>{m.device_info_c5()}</dt>
@@ -65,11 +70,7 @@
     {#if load.error !== null}
         <p class="error" role="alert">{load.error}</p>
     {/if}
-
-    <div>
-        <Button variant="secondary" size="sm" disabled={load.pending} onclick={refresh}>{m.device_info_refresh()}</Button>
-    </div>
-</SettingGroup>
+</Panel>
 
 <style>
     dl {

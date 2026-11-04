@@ -124,7 +124,7 @@
 <style>
     figure {
         display: grid;
-        gap: var(--s-2);
+        gap: var(--s-1);
         margin: 0;
     }
 
@@ -138,6 +138,7 @@
 
     figcaption {
         color: var(--ink-dim);
-        font-size: var(--fs-sm);
+        font-size: var(--fs-xs);
+        text-align: center;
     }
 </style>

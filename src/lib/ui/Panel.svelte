@@ -1,5 +1,6 @@
 <script lang="ts">
     import type { Snippet } from 'svelte'
+    import Separator from './Separator.svelte'
 
     interface Props {
         heading?: Snippet
@@ -17,6 +18,8 @@
             <h2>{@render heading()}</h2>
             {@render aside?.()}
         </header>
+
+        <Separator />
     {/if}
 
     {@render children?.()}
@@ -39,7 +42,8 @@
         gap: var(--s-2) var(--s-3);
     }
 
+    /* The board's panel heading is body-sized; the line under it does the separating */
     h2 {
-        font-size: var(--fs-xl);
+        font-size: var(--fs-md);
     }
 </style>

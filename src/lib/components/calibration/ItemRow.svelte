@@ -1,0 +1,81 @@
+<script lang="ts">
+    import { page } from '$app/state'
+    import type { Item, ItemCalib } from '$lib/api/types'
+    import { layoutLabel } from '$lib/calibration/labels'
+    import { m } from '$lib/paraglide/messages'
+    import { settings } from '$lib/state/settings.svelte'
+
+    interface Props {
+        item: Item
+        /** The calibration of the item, for the L/R chip; without it there is none. */
+        calib?: ItemCalib
+    }
+
+    let { item, calib }: Props = $props()
+
+    const selected = $derived(page.params.item === item.id)
+    const sync = $derived(Math.round((calib?.lrSync ?? 0) * 100))
+
+    // The chip follows the item's Simple/Advanced switch, not the values: advanced values on a simple item show nothing
+    const advanced = $derived(settings.isAdvanced(item.id))
+</script>
+
+<a href="/calibration/{item.id}" aria-current={selected ? 'page' : undefined}>
+    <span class="label">{layoutLabel(item.label)}</span>
+
+    {#if advanced || sync > 0}
+        <span class="chips">
+            {#if advanced}<span>{m.calib_advanced()}</span>{/if}
+            {#if sync > 0}<span class="num">{m.calib_chip_sync({ percent: sync })}</span>{/if}
+        </span>
+    {/if}
+</a>
+
+<style>
+    a {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: var(--s-3);
+        min-height: 44px;
+        padding: 0 var(--s-3);
+        border-radius: var(--r-control);
+        color: var(--ink);
+        text-decoration: none;
+        transition:
+            background-color 120ms var(--ease),
+            color 120ms var(--ease);
+
+        &:hover {
+            background: var(--twilight);
+        }
+
+        &:focus-visible {
+            outline: 2px solid var(--moon);
+            outline-offset: -2px;
+        }
+
+        &[aria-current='page'] {
+            background: var(--moon-soft);
+            color: var(--moon);
+        }
+    }
+
+    .label {
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+
+    /* Stacked, so a row with both chips still fits the 44 px height */
+    .chips {
+        display: flex;
+        flex: none;
+        flex-direction: column;
+        align-items: flex-end;
+        color: var(--ink-dim);
+        font-size: var(--fs-xs);
+        line-height: 1.2;
+    }
+</style>

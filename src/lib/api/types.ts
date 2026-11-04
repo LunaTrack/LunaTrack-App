@@ -21,6 +21,12 @@ export interface UiSettings {
     developerMode: boolean
     /** How each camera is shown on this PC. */
     cameraViews: CameraViewSettings[]
+    /** Remembered size of each resizable pane in pixels, by pane id. */
+    paneSizes: Record<string, number>
+    /** Calibration items whose Simple/Advanced switch was left on Advanced. */
+    advancedItems: string[]
+    /** What Advanced held for each item now on Simple, by item id. */
+    advancedSnapshots: Record<string, AdvancedSnapshot>
 }
 
 /** One device as seen by the client (`DeviceView`). */
@@ -459,6 +465,16 @@ export interface AxisParams {
     /** Graph mode on a signed axis: the curve stays point-symmetric through the origin. */
     symmetric: boolean
 }
+
+/** What Advanced mode held for one item, by side id: the part Simple mode has no place for. */
+export type AdvancedSnapshot = Record<
+    string,
+    {
+        mode: MapMode
+        /** By axis id. */
+        axes: Record<string, { filter: FilterSettings; clamp: [number, number] }>
+    }
+>
 
 /** Calibration of one side, keyed by axis id. */
 export interface SideCalib {

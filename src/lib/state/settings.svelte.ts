@@ -1,7 +1,7 @@
 import { getUiSettings, setUiSettings, toError } from '../api/commands'
-import type { CameraViewSettings, UiSettings } from '../api/types'
+import type { AdvancedSnapshot, CameraViewSettings, UiSettings } from '../api/types'
 import { applyLocale } from '../i18n'
-import { clampFontScale, DEFAULT_SETTINGS, normalizeLocale } from './settings'
+import { clampFontScale, DEFAULT_SETTINGS, normalizeLocale, withAdvancedItem } from './settings'
 
 /** Display preferences, mirrored from the backend. */
 class SettingsStore {
@@ -56,6 +56,49 @@ class SettingsStore {
         const cameraViews = this.value.cameraViews.map((view, index) => (index === camera ? { ...view, ...patch } : view))
 
         return this.update({ cameraViews })
+    }
+
+    /**
+     * The remembered size of a resizable pane.
+     *
+     * @param id The pane's id.
+     * @param fallback The size to use when none is remembered.
+     */
+    paneSize(id: string, fallback: number): number {
+        return this.value.paneSizes[id] ?? fallback
+    }
+
+    /**
+     * Remember the size of a resizable pane.
+     *
+     * @param id The pane's id.
+     * @param size The size in pixels.
+     * @returns An error message if saving failed; the change stays applied for this session.
+     */
+    setPaneSize(id: string, size: number): Promise<string | null> {
+        return this.update({ paneSizes: { ...this.value.paneSizes, [id]: size } })
+    }
+
+    /** Whether a calibration item's Simple/Advanced switch was left on Advanced. */
+    isAdvanced(item: string): boolean {
+        return this.value.advancedItems.includes(item)
+    }
+
+    /**
+     * Remember a calibration item's Simple/Advanced switch.
+     *
+     * @param item The item's id.
+     * @param advanced Whether the item is now on Advanced.
+     * @param snapshot What Advanced held, for an item going back to Simple. Coming back to Advanced ends it.
+     * @returns An error message if saving failed; the change stays applied for this session.
+     */
+    setAdvanced(item: string, advanced: boolean, snapshot?: AdvancedSnapshot): Promise<string | null> {
+        const { [item]: _old, ...advancedSnapshots } = this.value.advancedSnapshots
+
+        return this.update({
+            advancedItems: withAdvancedItem(this.value.advancedItems, item, advanced),
+            advancedSnapshots: snapshot ? { ...advancedSnapshots, [item]: snapshot } : advancedSnapshots
+        })
     }
 
     /** Push the current settings into the document: font scale, motion, language. */

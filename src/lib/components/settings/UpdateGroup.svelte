@@ -5,8 +5,7 @@
     import { captureOf } from '$lib/state/config'
     import { updateCancellable, updateShare, updateWarning } from '$lib/state/update'
     import { update } from '$lib/state/update.svelte'
-    import { Button } from '$lib/ui'
-    import SettingGroup from './SettingGroup.svelte'
+    import { Button, Panel } from '$lib/ui'
     import SettingRow from './SettingRow.svelte'
     import { updateErrorText } from './updateText'
 
@@ -61,7 +60,9 @@
     const shown = $derived(update.phase === null ? null : describe(update.phase))
 </script>
 
-<SettingGroup title={m.update_group()}>
+<Panel>
+    {#snippet heading()}{m.update_group()}{/snippet}
+
     <SettingRow
         label={m.update_file()}
         hint={update.file === null
@@ -116,7 +117,7 @@
             {/if}
         </div>
     {/if}
-</SettingGroup>
+</Panel>
 
 <style>
     .buttons {

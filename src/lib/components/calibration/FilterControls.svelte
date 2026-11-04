@@ -10,7 +10,7 @@
     import { layoutLabel } from '$lib/calibration/labels'
     import { m } from '$lib/paraglide/messages'
     import { calibration } from '$lib/state/calibration.svelte'
-    import { Button, Collapsible, NumberStepper, Segmented, Slider } from '$lib/ui'
+    import { Button, NumberStepper, Select, ValueSlider } from '$lib/ui'
 
     interface Props {
         /** Identifies this control for remembering whether "Fine tune" is open. */
@@ -34,9 +34,6 @@
 
     /** Quiet time before the parameters of a strength are asked for. */
     const RESOLVE_DELAY_MS = 150
-
-    // What the user is dragging; the parent only hears about the final value.
-    let dragged = $state<number | null>(null)
 
     // The id of a control never changes during its life, so reading it once is right.
     // svelte-ignore state_referenced_locally
@@ -63,8 +60,9 @@
         { value: 'predict', label: m.calib_filter_predict() }
     ])
 
-    function rememberOpen(next: boolean) {
-        openState.set(id, next)
+    function toggleOpen() {
+        open = !open
+        openState.set(id, open)
     }
 
     // The stepper values of a strength come from the backend, because the mapping lives there.
@@ -102,12 +100,10 @@
     }
 
     function dragStrength(percent: number) {
-        dragged = percent
         onPreview?.({ mode: value.mode, tuning: { kind: 'strength', value: percent / 100 } })
     }
 
     function commitStrength(percent: number) {
-        dragged = null
         onChange({ mode: value.mode, tuning: { kind: 'strength', value: percent / 100 } })
     }
 
@@ -132,119 +128,117 @@
 </script>
 
 <div class="filter">
-    <Segmented bind:value={() => value.mode, setMode} aria-label={m.calib_filtering()} options={modeOptions} />
+    <div class="line">
+        <span class="name">{m.calib_filtering()}</span>
+
+        <Select value={value.mode} aria-label={m.calib_filtering()} options={modeOptions} onValueChange={setMode} />
+
+        <div class="end">
+            {#if value.mode === 'inherit'}
+                <a class="defaults" href="/settings/calibration">{m.calib_edit_defaults()}</a>
+            {:else if value.mode !== 'none' && specs.length > 0}
+                <Button size="sm" variant="secondary" aria-expanded={open} onclick={toggleOpen}>
+                    {#snippet icon()}<SlidersHorizontal size="1em" aria-hidden="true" />{/snippet}
+                    {m.calib_filter_fine_tune()}
+                </Button>
+            {/if}
+        </div>
+    </div>
 
     {#if mode !== 'none'}
         <!-- A custom tuning keeps the slider in place, disabled, so switching back does not move the layout -->
-        <div class="tuning">
+        <div class="line">
+            <span class="name">{m.calib_filter_strength()}</span>
+
             <div class="strength">
-                <span class="name">{m.calib_filter_strength()}</span>
-
-                <div class="slider">
-                    <Slider
-                        bind:value={() => dragged ?? strength, v => dragStrength(Array.isArray(v) ? v[0] : v)}
-                        min={0}
-                        max={100}
-                        step={1}
-                        disabled={custom || value.mode === 'inherit'}
-                        format={v => `${v}%`}
-                        onValueCommit={v => commitStrength(Array.isArray(v) ? v[0] : v)}
-                        aria-label={m.calib_filter_strength()}
-                    />
-                </div>
-
-                <span class="percent num" class:off={custom || value.mode === 'inherit'}>{dragged ?? strength}%</span>
+                <ValueSlider
+                    value={strength}
+                    min={0}
+                    max={100}
+                    suffix="%"
+                    disabled={custom || value.mode === 'inherit'}
+                    aria-label={m.calib_filter_strength()}
+                    onInput={dragStrength}
+                    onCommit={commitStrength}
+                />
             </div>
-
-            {#if custom}
-                <div class="custom">
-                    <p>{m.calib_filter_custom()}</p>
-
-                    {#if value.mode !== 'inherit'}
-                        <Button size="sm" variant="secondary" onclick={useStrength}>
-                            {#snippet icon()}<SlidersHorizontal size="1em" aria-hidden="true" />{/snippet}
-                            {m.calib_filter_simple_mode()}
-                        </Button>
-                    {/if}
-                </div>
-            {/if}
         </div>
+
+        {#if custom}
+            <div class="custom">
+                <p>{m.calib_filter_custom()}</p>
+
+                {#if value.mode !== 'inherit'}
+                    <Button size="sm" variant="secondary" onclick={useStrength}>
+                        {m.calib_filter_simple_mode()}
+                    </Button>
+                {/if}
+            </div>
+        {/if}
     {/if}
 
-    {#if value.mode === 'inherit'}
-        <a class="defaults" href="/settings/calibration">{m.calib_edit_defaults()}</a>
-    {:else if value.mode !== 'none' && specs.length > 0}
-        <Collapsible bind:open={() => open, v => ((open = v), rememberOpen(v))}>
-            {#snippet title()}{m.calib_filter_fine_tune()}{/snippet}
+    {#if open && value.mode !== 'inherit' && value.mode !== 'none' && specs.length > 0}
+        <div class="params">
+            {#each specs as spec (spec.id)}
+                <span class="name">{layoutLabel(spec.labelKey)}</span>
 
-            <div class="params">
-                {#each specs as spec (spec.id)}
-                    <span class="name">{layoutLabel(spec.labelKey)}</span>
-
-                    <NumberStepper
-                        value={resolved[spec.id] ?? spec.default}
-                        min={spec.min}
-                        max={spec.max}
-                        step={spec.step}
-                        decimals={decimalsOf(spec.step)}
-                        suffix={spec.unit}
-                        width="100%"
-                        aria-label={layoutLabel(spec.labelKey)}
-                        decreaseLabel={m.calib_step_decrease()}
-                        increaseLabel={m.calib_step_increase()}
-                        onCommit={next => setParam(spec, next)}
-                    />
-                {/each}
-            </div>
-        </Collapsible>
+                <NumberStepper
+                    value={resolved[spec.id] ?? spec.default}
+                    min={spec.min}
+                    max={spec.max}
+                    step={spec.step}
+                    decimals={decimalsOf(spec.step)}
+                    suffix={spec.unit}
+                    width="100%"
+                    aria-label={layoutLabel(spec.labelKey)}
+                    decreaseLabel={m.calib_step_decrease()}
+                    increaseLabel={m.calib_step_increase()}
+                    onCommit={next => setParam(spec, next)}
+                />
+            {/each}
+        </div>
     {/if}
 </div>
 
 <style>
     .filter {
         display: grid;
-        justify-items: start;
         gap: var(--s-3);
+        min-width: 0;
     }
 
-    /* The strength slider and, when tuning is custom, the way back to it sit in one row */
-    .tuning {
+    /* A label column, so the dropdown and the slider start at the same place */
+    .line {
         display: flex;
         flex-wrap: wrap;
         align-items: center;
-        gap: var(--s-2) var(--s-6);
-        width: 100%;
-    }
-
-    .strength {
-        display: grid;
-        grid-template-columns: auto minmax(8rem, 1fr) 3.5ch;
-        align-items: center;
-        gap: var(--s-3);
-        flex: 1 1 18rem;
-        max-width: 28rem;
-        font-size: var(--fs-sm);
+        gap: var(--s-2);
+        min-width: 0;
     }
 
     .name {
         color: var(--ink-dim);
+        font-size: var(--fs-sm);
     }
 
-    .percent {
-        color: var(--ink-dim);
-        text-align: right;
+    .line > .name {
+        flex: 0 0 5rem;
+    }
 
-        /* Matches the disabled slider beside it */
-        &.off {
-            opacity: 0.5;
-        }
+    .end {
+        margin-left: auto;
+    }
+
+    .strength {
+        flex: 1;
+        min-width: 0;
     }
 
     .custom {
         display: flex;
+        flex-wrap: wrap;
         align-items: center;
-        gap: var(--s-3);
-
+        gap: var(--s-2) var(--s-3);
         color: var(--ink-dim);
         font-size: var(--fs-sm);
     }
@@ -261,9 +255,8 @@
     /* Label and stepper columns: every stepper has the same width, so the buttons line up in a column */
     .params {
         display: grid;
-        grid-template-columns: max-content 11rem;
+        grid-template-columns: minmax(0, 1fr) 11rem;
         align-items: center;
-        gap: var(--s-2) var(--s-6);
-        font-size: var(--fs-sm);
+        gap: var(--s-2) var(--s-3);
     }
 </style>

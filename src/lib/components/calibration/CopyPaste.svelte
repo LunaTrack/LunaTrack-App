@@ -6,6 +6,7 @@
     import { m } from '$lib/paraglide/messages'
     import { formatRange } from '$lib/state/calibration'
     import { clipboard } from '$lib/state/clipboard.svelte'
+    import { IconButton } from '$lib/ui'
 
     type Props = {
         domain: Domain
@@ -68,26 +69,28 @@
 </script>
 
 <span class="copypaste">
-    <button
-        type="button"
+    <IconButton
+        size="sm"
         title={copied ? m.calib_copied() : m.calib_copy({ label: props.label })}
         aria-label={m.calib_copy({ label: props.label })}
         onclick={copy}
     >
         <!-- Both icons share one cell, so the swap does not move anything -->
-        <span class="icon" class:shown={!copied}><Copy size="1em" aria-hidden="true" /></span>
-        <span class="icon" class:shown={copied}><Check size="1em" aria-hidden="true" /></span>
-    </button>
+        <span class="swap">
+            <span class="icon" class:shown={!copied}><Copy size="1em" aria-hidden="true" /></span>
+            <span class="icon" class:shown={copied}><Check size="1em" aria-hidden="true" /></span>
+        </span>
+    </IconButton>
 
-    <button
-        type="button"
+    <IconButton
+        size="sm"
         title={pasteTitle}
         aria-label={m.calib_paste({ label: props.label })}
         disabled={!pasteable}
         onclick={paste}
     >
         <ClipboardPaste size="1em" aria-hidden="true" />
-    </button>
+    </IconButton>
 </span>
 
 <span class="visually-hidden" role="status">{copied ? m.calib_copied() : ''}</span>
@@ -96,32 +99,12 @@
     .copypaste {
         display: inline-flex;
         align-items: center;
+        gap: 2px;
     }
 
-    /* Same square as the compact reset next to it */
-    button {
+    .swap {
         display: inline-grid;
         place-items: center;
-        width: 2rem;
-        height: 2rem;
-        padding: 0;
-        border: 0;
-        border-radius: var(--r-control);
-        background: transparent;
-        color: var(--ink-dim);
-        transition:
-            background-color 150ms var(--ease),
-            color 150ms var(--ease);
-
-        &:hover:not(:disabled) {
-            background: var(--twilight);
-            color: var(--ink);
-        }
-
-        &:disabled {
-            opacity: 0.35;
-            cursor: default;
-        }
     }
 
     .icon {

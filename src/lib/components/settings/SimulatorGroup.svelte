@@ -1,8 +1,11 @@
 <script lang="ts">
+    import Check from '@lucide/svelte/icons/check'
+    import Copy from '@lucide/svelte/icons/copy'
     import { m } from '$lib/paraglide/messages'
     import { Action } from '$lib/state/action.svelte'
     import { sim } from '$lib/state/sim.svelte'
-    import { Badge, Button, Field, TextInput } from '$lib/ui'
+    import { toasts } from '$lib/state/toast.svelte'
+    import { Badge, Button, Field, IconButton, TextInput } from '$lib/ui'
     import SettingGroup from './SettingGroup.svelte'
     import SettingRow from './SettingRow.svelte'
 
@@ -12,7 +15,7 @@
     let copied = $state(false)
 
     async function start() {
-        await action.run(() => sim.start(keyInput.trim() === '' ? null : keyInput))
+        await action.runToast(() => sim.start(keyInput.trim() === '' ? null : keyInput))
         copied = false
     }
 
@@ -23,7 +26,7 @@
             await navigator.clipboard.writeText(sim.started.key)
             copied = true
         } catch {
-            action.error = m.sim_copy_failed()
+            toasts.error(m.sim_copy_failed())
         }
     }
 </script>
@@ -47,22 +50,24 @@
 
     <div class="buttons">
         {#if sim.started}
-            <Button busy={action.pending} onclick={() => action.run(() => sim.stop())}>{m.sim_stop()}</Button>
+            <Button busy={action.pending} onclick={() => action.runToast(() => sim.stop())}>{m.sim_stop()}</Button>
         {:else}
             <Button busy={action.pending} onclick={start}>{m.sim_start()}</Button>
         {/if}
     </div>
-
-    {#if action.error}
-        <p class="error" role="alert">{action.error}</p>
-    {/if}
 
     {#if sim.started}
         <dl>
             <dt>{m.sim_key()}</dt>
             <dd class="code">
                 {sim.started.key}
-                <Button size="sm" onclick={copyKey}>{copied ? m.sim_copied() : m.sim_copy()}</Button>
+                <IconButton size="sm" variant="soft" aria-label={copied ? m.sim_copied() : m.sim_copy()} onclick={copyKey}>
+                    {#if copied}
+                        <Check size="1em" aria-hidden="true" />
+                    {:else}
+                        <Copy size="1em" aria-hidden="true" />
+                    {/if}
+                </IconButton>
             </dd>
 
             <dt>{m.sim_control_address()}</dt>
@@ -81,11 +86,6 @@
     .buttons {
         display: flex;
         gap: var(--s-2);
-    }
-
-    .error {
-        color: var(--bad);
-        font-size: var(--fs-sm);
     }
 
     dl {

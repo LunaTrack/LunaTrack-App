@@ -16,18 +16,18 @@
 
 <style>
     nav {
-        position: sticky;
-        top: 0;
         display: grid;
         align-content: start;
         gap: var(--s-1);
     }
 
+    /* Rows are as tall as the rail's, so the two lists read as one family */
     a {
         display: flex;
         align-items: center;
         gap: var(--s-3);
-        padding: var(--s-2) var(--s-3);
+        height: 44px;
+        padding: 0 var(--s-3);
         border-radius: var(--r-control);
         color: var(--ink-dim);
         text-decoration: none;
@@ -36,7 +36,7 @@
             color 120ms var(--ease);
 
         &:hover {
-            background: var(--dusk);
+            background: var(--twilight);
             color: var(--ink);
         }
 
