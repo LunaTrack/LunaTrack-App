@@ -39,6 +39,8 @@ export interface ParamUi {
     actual?: number
     /** The lowest value a read-only parameter really takes: below it, the device has nothing to report yet. */
     least?: number
+    /** The highest value, where it depends on another global parameter and is below the spec's. */
+    limit?: (read: (param: number) => ConfigScalar | undefined) => number
 }
 
 /** Capture parameter numbers. */
@@ -92,9 +94,18 @@ function row(
     when: ParamWhen,
     control: ParamControl,
     label: () => string,
-    extra: Partial<Pick<ParamUi, 'developer' | 'hint' | 'suffix' | 'format' | 'actual' | 'least'>> = {}
+    extra: Partial<Pick<ParamUi, 'developer' | 'hint' | 'suffix' | 'format' | 'actual' | 'least' | 'limit'>> = {}
 ): ParamUi {
     return { name, place, when, control, label, developer: false, ...extra }
+}
+
+/**
+ * The highest `WIFI_TX_POWER` of a band. Both can land on 5 GHz, so it has that limit.
+ *
+ * @param band The `WIFI_BAND` value.
+ */
+export function txPowerLimit(band: number): number {
+    return band === 1 ? 19 : 18
 }
 
 const SWITCH: ParamControl = { type: 'switch' }
@@ -253,7 +264,9 @@ export const DEVICE_UI: Readonly<Record<number, ParamUi>> = {
         hint: () => m.config_discovery_hint()
     }),
     [DP.WIFI_TX_POWER]: row('WIFI_TX_POWER', 'device', 'apply', { type: 'stepper', step: 1 }, () => m.config_wifi_power(), {
-        suffix: 'dBm'
+        hint: () => m.config_wifi_power_hint(),
+        suffix: 'dBm',
+        limit: read => txPowerLimit(Number(read(DP.WIFI_BAND)))
     }),
     [DP.WIFI_BAND]: row(
         'WIFI_BAND',

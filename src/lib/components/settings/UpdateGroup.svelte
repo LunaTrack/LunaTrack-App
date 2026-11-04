@@ -1,13 +1,13 @@
 <script lang="ts">
-    import type { DeviceInfoView, UpdatePhase } from '$lib/api/types'
+    import type { DeviceInfoView } from '$lib/api/types'
     import { m } from '$lib/paraglide/messages'
     import { client } from '$lib/state/client.svelte'
     import { captureOf } from '$lib/state/config'
-    import { updateCancellable, updateShare, updateWarning } from '$lib/state/update'
+    import { updateCancellable, updateOutcome, updateShare, updateWarning } from '$lib/state/update'
     import { update } from '$lib/state/update.svelte'
     import { Button, Panel } from '$lib/ui'
     import SettingRow from './SettingRow.svelte'
-    import { updateErrorText } from './updateText'
+    import { megabytes, updatePhaseText } from './updateText'
 
     let { info }: { info: DeviceInfoView | null } = $props()
 
@@ -16,48 +16,8 @@
     const share = $derived(updateShare(update.phase))
     const warning = $derived(update.file !== null && info !== null ? updateWarning(update.file.identity, info.c5Identity) : null)
 
-    /** A size in MB, which is how firmware images are talked about. */
-    const megabytes = (bytes: number) => (bytes / (1024 * 1024)).toFixed(2)
-
-    /** What a phase says, and whether it went wrong. */
-    function describe(phase: UpdatePhase): { text: string; bad: boolean } {
-        switch (phase.kind) {
-            case 'sending':
-                return { text: m.update_phase_sending(), bad: false }
-            case 'receiving':
-                return {
-                    text: m.update_phase_receiving({ received: megabytes(phase.received), total: megabytes(phase.total) }),
-                    bad: false
-                }
-            case 'verifying':
-                return { text: m.update_phase_verifying(), bad: false }
-            case 'restarting':
-                return { text: m.update_phase_restarting(), bad: false }
-            case 'selfTest':
-                return { text: m.update_phase_self_test(), bad: false }
-            case 'confirmed':
-                return { text: m.update_phase_confirmed({ before: phase.before, after: phase.after }), bad: false }
-            case 'rolledBack':
-                return { text: m.update_phase_rolled_back({ why: updateErrorText(phase.error, phase.detail) }), bad: true }
-            case 'cancelled':
-                return { text: m.update_phase_cancelled(), bad: false }
-            case 'held':
-                return { text: m.update_phase_held(), bad: true }
-            case 'noOutcome':
-                return { text: m.update_phase_no_outcome(), bad: true }
-            case 'failed':
-                if (phase.reason === 'INVALID_STATE') return { text: m.update_refused_state(), bad: true }
-                if (phase.reason === 'UPDATE_ACTIVE') return { text: m.update_refused_active(), bad: true }
-                if (phase.reason === 'INVALID_PARAM') return { text: m.update_refused_size(), bad: true }
-
-                return {
-                    text: m.update_phase_failed({ why: phase.error !== null ? updateErrorText(phase.error, 0xff) : phase.text }),
-                    bad: true
-                }
-        }
-    }
-
-    const shown = $derived(update.phase === null ? null : describe(update.phase))
+    // How an update ended is the popup's to say.
+    const shown = $derived(update.phase === null || updateOutcome(update.phase) !== null ? null : updatePhaseText(update.phase))
 </script>
 
 <Panel>
@@ -103,9 +63,9 @@
     </div>
 
     {#if shown !== null}
-        <div class="status" class:bad={shown.bad} role="status">
+        <div class="status" role="status">
             <div class="line">
-                <span>{shown.text}</span>
+                <span>{shown}</span>
 
                 {#if !update.active}
                     <Button variant="quiet" size="sm" onclick={() => update.dismiss()}>{m.config_band_dismiss()}</Button>
@@ -150,10 +110,6 @@
         background: var(--twilight);
         font-size: var(--fs-sm);
         overflow-wrap: anywhere;
-
-        &.bad {
-            color: var(--warn);
-        }
     }
 
     .line {

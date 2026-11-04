@@ -40,7 +40,7 @@
             params={[DP.WIFI_BAND]}
             target={() => TARGET_GLOBAL}
             read={(param, id) => form.draft.value(param, id)}
-            write={(param, id, value) => form.draft.edit(param, id, value)}
+            write={(_param, _id, value) => form.editBand(Number(value))}
             disabled={form.draft.pending || !connected}
             {capture}
         />

@@ -6,6 +6,7 @@
     import Rail from '$lib/components/shell/Rail.svelte'
     import Splash from '$lib/components/shell/Splash.svelte'
     import TitleBar from '$lib/components/shell/TitleBar.svelte'
+    import UpdateResultDialog from '$lib/components/shell/UpdateResultDialog.svelte'
     import { installDevMock } from '$lib/mock'
     import { reducedMotion } from '$lib/motion'
     import { m } from '$lib/paraglide/messages'
@@ -75,6 +76,8 @@
         </div>
 
         <LookAroundOverlay />
+
+        <UpdateResultDialog />
     {/key}
 {/if}
 
