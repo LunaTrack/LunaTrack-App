@@ -25,7 +25,7 @@ pub use control::bodies::{
     IMAGE_PROBE_ACTIVE, IMAGE_ROLLED_BACK, IMAGE_TRIAL, LOG_PART_INDEX, LOG_PART_MORE,
     LOG_RECORDING_ARMED, LOG_RECORDING_ERASING, LOG_RECORDING_FULL, LOG_RECORDING_NOW,
     LOG_RECORDING_STORED, LogArea, LogChunk, LogLevel, LogLine, LogRead, LogSource, PARAM_WILDCARD,
-    SessionEntry, SessionList, StatusResult, TARGET_GLOBAL, TARGET_STRING, UpdateBegin,
+    SessionEntry, SessionPage, StatusResult, TARGET_GLOBAL, TARGET_STRING, UpdateBegin,
     UpdateError, UpdateState, UpdateStatus, UpdateTicket, capture_param, device_param,
 };
 pub use control::codec::{

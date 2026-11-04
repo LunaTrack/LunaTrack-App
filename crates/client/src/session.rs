@@ -27,8 +27,9 @@ use std::time::{Duration, Instant};
 use protocol::{
     CONFIRM_VALUE, CaptureState, ConfigEntry, ConfigOp, Configure, ControlError, DeviceAction,
     DeviceId, DeviceInfo, EndingReason, Event, LogChunk, LogLevel as DeviceLevel, LogRead,
-    MAX_IDENTITY_BYTES, ReasonCode, RequestKind, SessionId, SessionList, StatusResult, UpdateBegin,
-    UpdateStatus, UpdateTicket, capture_param, device_param, validate_device_key,
+    MAX_IDENTITY_BYTES, ReasonCode, RequestKind, SessionEntry, SessionId, SessionPage,
+    StatusResult, UpdateBegin, UpdateStatus, UpdateTicket, capture_param, device_param,
+    validate_device_key,
 };
 use sha2::{Digest, Sha256};
 use tokio::sync::{MutexGuard, broadcast};
@@ -632,11 +633,26 @@ impl Client {
         .map(|_| ())
     }
 
-    /// Lists the sessions stored on the device.
-    pub async fn list_sessions(&self) -> Result<SessionList, ClientError> {
-        let bytes = self.device_action(DeviceAction::ListSessions).await?;
+    /// Lists the sessions stored on the device, asking page by page.
+    pub async fn list_sessions(&self) -> Result<Vec<SessionEntry>, ClientError> {
+        let mut entries = Vec::new();
 
-        decoded("LIST_SESSIONS", SessionList::decode(&bytes))
+        loop {
+            let first = u8::try_from(entries.len()).unwrap_or(u8::MAX);
+            let bytes = self
+                .device_action(DeviceAction::ListSessions { first })
+                .await?;
+            let page = decoded("LIST_SESSIONS", SessionPage::decode(&bytes))?;
+
+            // An empty page ends the list whatever its total says, so a wrong
+            // total cannot keep this asking.
+            let ended = page.entries.is_empty();
+            entries.extend(page.entries);
+
+            if ended || entries.len() >= usize::from(page.total) {
+                return Ok(entries);
+            }
+        }
     }
 
     /// Removes a stored session; an all-zero id removes every session except
@@ -1898,7 +1914,7 @@ impl Inner {
                 );
             }
 
-            DeviceAction::ListSessions
+            DeviceAction::ListSessions { .. }
             | DeviceAction::RevokeSession(_)
             | DeviceAction::LogDelivered { .. }
             | DeviceAction::RecordNextBoot { .. }

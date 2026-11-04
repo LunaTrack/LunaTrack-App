@@ -220,7 +220,7 @@ pub async fn set_encryption_policy(
 pub async fn list_sessions(state: State<'_, AppState>) -> CommandResult<Vec<SessionEntryView>> {
     let list = state.client()?.list_sessions().await?;
 
-    Ok(list.0.iter().map(SessionEntryView::from).collect())
+    Ok(list.iter().map(SessionEntryView::from).collect())
 }
 
 /// Removes one session from the connected device, or all but the current one

@@ -603,8 +603,11 @@ impl Server {
         self.issued.retain(|i| i.nonce != request.c5_nonce);
 
         let (session_id, saved) = match request.mode {
-            HandshakeMode::Key => self.store.issue(),
-            HandshakeMode::Session => (request.session_id, self.store.touch(&request.session_id)),
+            HandshakeMode::Key => self.store.issue(&request.pc_name),
+            HandshakeMode::Session => (
+                request.session_id,
+                self.store.touch(&request.session_id, &request.pc_name),
+            ),
         };
 
         // The session stays valid in memory; only persistence failed.

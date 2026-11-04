@@ -4,7 +4,7 @@ use protocol::{
     DataRecord, DeviceAction, DeviceId, DeviceInfo, EndingReason, Event, HandshakeMode,
     HandshakeRequest, HandshakeResponse, LOG_PART_MORE, LogArea, LogChunk, LogLevel, LogLine,
     LogRead, LogRecord, LogSource, Nonce, PARAM_WILDCARD, ReasonCode, RequestKind, S2C,
-    SessionEntry, SessionId, SessionKey, SessionList, SessionRequest, StatusResult, TARGET_GLOBAL,
+    SessionEntry, SessionId, SessionKey, SessionPage, SessionRequest, StatusResult, TARGET_GLOBAL,
     UpdateBegin, UpdateError, UpdateState, UpdateStatus, UpdateTicket, capture_param, decode_c2s,
     decode_s2c, decrypt_record, derive_conn_key, derive_data_key, derive_session_key, device_param,
     encode_c2s, encode_record, encode_s2c, encrypt_record, parse_records, validate_device_key,
@@ -1428,15 +1428,45 @@ fn result_bodies_round_trip() {
     };
     assert_eq!(DeviceInfo::decode(&info.encode().unwrap()).unwrap(), info);
 
-    let sessions = SessionList(vec![SessionEntry {
-        session_id: SESSION,
-        idle_s: 5,
-        current: true,
-    }]);
+    let sessions = SessionPage {
+        total: 3,
+        entries: vec![
+            SessionEntry {
+                session_id: SESSION,
+                idle_s: 5,
+                current: true,
+                pc_name: "lab-pc".to_owned(),
+            },
+            SessionEntry {
+                session_id: SESSION,
+                idle_s: 6,
+                current: false,
+                pc_name: String::new(),
+            },
+        ],
+    };
     assert_eq!(
-        SessionList::decode(&sessions.encode().unwrap()).unwrap(),
+        SessionPage::decode(&sessions.encode().unwrap()).unwrap(),
         sessions
     );
+
+    // Eight full names take two pages, and each page fits an `ACK` result.
+    let full = SessionEntry {
+        session_id: SESSION,
+        idle_s: 5,
+        current: false,
+        pc_name: "n".repeat(protocol::MAX_NAME_BYTES),
+    };
+    let all = vec![full; 8];
+    let page = SessionPage::of(&all, 0).unwrap();
+
+    assert_eq!((page.total, page.entries.len()), (8, 5));
+    assert!(page.encode().unwrap().len() <= protocol::MAX_BODY_BYTES - 5);
+
+    let rest = SessionPage::of(&all, 5).unwrap();
+
+    assert_eq!((rest.total, rest.entries.len()), (8, 3));
+    assert_eq!(SessionPage::of(&all, 8).unwrap().entries.len(), 0);
 
     let ticket = UpdateTicket {
         port: 47_532,
