@@ -698,7 +698,7 @@ Every command is registered in `lib.rs` through `tauri::generate_handler!`. The 
 | `connect` | `deviceId: string, takeover: boolean` | `void` | Not paired: `device is not paired`. Already connected to it: succeeds. Held by another PC without `takeover`: `device in use by "<name>" (unverified)`. |
 | `connect_without_encryption` | `deviceId: string, takeover: boolean` | `void` | The user's choice for a device with `encryptionRefused`: connects without asking for encryption, and stores that once connected. Not paired: `device is not paired`. |
 | `set_encryption_policy` | `policy: number, loweringConfirmed: boolean` | `{ reconnected: boolean; nextConnection: boolean; reconnectError: string \| null }` | Section 6.6. Not connected: `not connected`. |
-| `list_sessions` | none | `{ sessionId: string; idleS: number; current: boolean }[]` | The sessions stored on the connected device. |
+| `list_sessions` | none | `{ sessionId: string; idleS: number; current: boolean; pcName: string }[]` | The sessions stored on the connected device, all pages together. `pcName` is the name in the last handshake of the session, empty when not known. |
 | `revoke_session` | `sessionId: string \| null` | `void` | Null revokes every session but the current one. The device refuses the current one: `INVALID_PARAM`. |
 | `disconnect` | none | `void` | Sends `DISCONNECT`. Succeeds even when nothing is connected. |
 | `forget` | `deviceId: string` | `void` | Unknown device: `unknown device`. Disconnects first if it is the active device. |

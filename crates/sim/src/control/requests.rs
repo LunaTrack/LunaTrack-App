@@ -7,7 +7,7 @@ use protocol::{
     CAMERA_CONFIGURED, CAMERA_FAULT, CAMERA_PRESENT, CONFIRM_VALUE, CaptureState, Configure,
     ControlType, DeviceAction, DeviceInfo, EndingReason, Event, LOG_RECORDING_ARMED, LogArea,
     LogChunk, LogLevel, LogRead, LogSource, ReasonCode, RequestKind, S2C, SessionEntry, SessionId,
-    SessionList, StatusResult, UpdateBegin,
+    SessionPage, StatusResult, UpdateBegin,
 };
 
 use super::{
@@ -531,7 +531,7 @@ impl Server {
 
                 self.restart_c5("factory reset", now, Some(self.setup_silence));
             }
-            DeviceAction::ListSessions => self.on_list_sessions(txid, now),
+            DeviceAction::ListSessions { first } => self.on_list_sessions(txid, first, now),
             DeviceAction::RevokeSession(session_id) => self.on_revoke_session(txid, session_id),
 
             // The simulator keeps no stored logs: nothing is pushed, so
@@ -606,32 +606,33 @@ impl Server {
         }
     }
 
-    /// `LIST_SESSIONS`.
-    fn on_list_sessions(&mut self, txid: u32, now: Instant) {
+    /// `LIST_SESSIONS`: the page that starts at `first`.
+    fn on_list_sessions(&mut self, txid: u32, first: u8, now: Instant) {
         let current = self.conn.as_ref().map(|conn| conn.session_id);
 
-        let entries = self
+        let entries: Vec<_> = self
             .store
-            .ids()
+            .sessions()
             .iter()
-            .map(|id| {
+            .map(|stored| {
                 // Sessions loaded from disk count from the simulator's start.
                 let seen = self
                     .session_seen
                     .iter()
-                    .find(|(seen_id, _)| seen_id == id)
+                    .find(|(seen_id, _)| *seen_id == stored.id)
                     .map_or(self.started, |(_, at)| *at);
                 let idle = now.saturating_duration_since(seen).as_secs();
 
                 SessionEntry {
-                    session_id: *id,
+                    session_id: stored.id,
                     idle_s: u32::try_from(idle).unwrap_or(u32::MAX),
-                    current: Some(*id) == current,
+                    current: Some(stored.id) == current,
+                    pc_name: stored.pc_name.clone(),
                 }
             })
             .collect();
 
-        match SessionList(entries).encode() {
+        match SessionPage::of(&entries, first).and_then(|page| page.encode()) {
             Ok(result) => self.ack(txid, ControlType::DeviceAction, result),
             Err(_) => self.refuse(
                 txid,

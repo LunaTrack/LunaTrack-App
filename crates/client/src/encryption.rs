@@ -37,6 +37,9 @@ pub struct SessionEntryView {
 
     /// Whether it is the session of this connection.
     pub current: bool,
+
+    /// The name in its last handshake; empty when that is not known.
+    pub pc_name: String,
 }
 
 impl From<&SessionEntry> for SessionEntryView {
@@ -45,6 +48,7 @@ impl From<&SessionEntry> for SessionEntryView {
             session_id: format_session_id(&entry.session_id),
             idle_s: entry.idle_s,
             current: entry.current,
+            pc_name: entry.pc_name.clone(),
         }
     }
 }

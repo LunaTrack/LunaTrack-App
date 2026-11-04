@@ -10,10 +10,13 @@
 
 use super::codec::ControlError;
 use super::types::{
-    CaptureState, DeviceId, MAX_IDENTITY_BYTES, MAX_LOG_CHUNK_DATA_BYTES, MAX_LOG_PART_BYTES,
-    MAX_NAME_BYTES, SessionId, UnknownValue,
+    CaptureState, DeviceId, MAX_BODY_BYTES, MAX_IDENTITY_BYTES, MAX_LOG_CHUNK_DATA_BYTES,
+    MAX_LOG_PART_BYTES, MAX_NAME_BYTES, SessionId, UnknownValue,
 };
 use super::wire::{BodyReader, BodyWriter};
+
+/// Longest `ACK` result: the body limit less `conn_id` and `request_type`.
+const MAX_ACK_RESULT_BYTES: usize = MAX_BODY_BYTES - 4 - 1;
 
 /// Longest string a configure entry can carry (its length is one byte).
 const MAX_ENTRY_STRING_BYTES: usize = 255;
@@ -339,8 +342,11 @@ pub enum DeviceAction {
         confirm: u32,
     },
 
-    /// List the stored sessions.
-    ListSessions,
+    /// List the stored sessions, one page at a time.
+    ListSessions {
+        /// Index of the first entry wanted.
+        first: u8,
+    },
 
     /// Remove a session, or every other one when zero.
     RevokeSession(SessionId),
@@ -387,7 +393,7 @@ impl DeviceAction {
             Self::RebootAg32 => 2,
             Self::EnterSetup => 3,
             Self::FactoryReset { .. } => 4,
-            Self::ListSessions => 5,
+            Self::ListSessions { .. } => 5,
             Self::RevokeSession(_) => 6,
             Self::LogDelivered { .. } => 7,
             Self::RecordNextBoot { .. } => 8,
@@ -404,7 +410,7 @@ impl DeviceAction {
             Self::RebootAg32 => "REBOOT_AG32",
             Self::EnterSetup => "ENTER_SETUP",
             Self::FactoryReset { .. } => "FACTORY_RESET",
-            Self::ListSessions => "LIST_SESSIONS",
+            Self::ListSessions { .. } => "LIST_SESSIONS",
             Self::RevokeSession(_) => "REVOKE_SESSION",
             Self::LogDelivered { .. } => "LOG_DELIVERED",
             Self::RecordNextBoot { .. } => "RECORD_NEXT_BOOT",
@@ -422,6 +428,7 @@ impl DeviceAction {
             Self::RevokeSession(session_id) => w.bytes(&session_id.0),
             Self::LogDelivered { area, generation } => w.u8(*area as u8).u32(*generation),
             Self::RecordNextBoot { arm } => w.u8(u8::from(*arm)),
+            Self::ListSessions { first } => w.u8(*first),
             Self::ClearLogs { confirm } => w.u32(*confirm),
             Self::TestFault(kind) => w.u8(*kind as u8),
             Self::Other { args, .. } => w.bytes(args),
@@ -435,7 +442,7 @@ impl DeviceAction {
             2 => Self::RebootAg32,
             3 => Self::EnterSetup,
             4 => Self::FactoryReset { confirm: r.u32()? },
-            5 => Self::ListSessions,
+            5 => Self::ListSessions { first: r.u8()? },
             6 => Self::RevokeSession(SessionId(r.array()?)),
             7 => Self::LogDelivered {
                 area: read_enum(r, "unknown log area")?,
@@ -455,7 +462,7 @@ impl DeviceAction {
 }
 
 /// One stored session in the `LIST_SESSIONS` result.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionEntry {
     /// Session id.
     pub session_id: SessionId,
@@ -465,24 +472,61 @@ pub struct SessionEntry {
 
     /// Whether it is the session of the asking connection.
     pub current: bool,
+
+    /// The name in its last handshake; empty when that is not known.
+    pub pc_name: String,
 }
 
-/// `LIST_SESSIONS` result: `total` u8 and the entries.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct SessionList(pub Vec<SessionEntry>);
+impl SessionEntry {
+    /// Bytes of the entry on the wire.
+    fn wire_bytes(&self) -> usize {
+        8 + 4 + 1 + 1 + self.pc_name.len()
+    }
+}
 
-impl SessionList {
+/// `LIST_SESSIONS` result: one page of the stored sessions.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SessionPage {
+    /// All stored sessions, in every page.
+    pub total: u8,
+
+    /// The entries of this page.
+    pub entries: Vec<SessionEntry>,
+}
+
+impl SessionPage {
+    /// The page of `all` that starts at `first` and holds as many whole entries
+    /// as fit an `ACK` result.
+    pub fn of(all: &[SessionEntry], first: u8) -> Result<Self, ControlError> {
+        let total =
+            u8::try_from(all.len()).map_err(|_| ControlError::BadBody("more than 255 sessions"))?;
+
+        let mut used = 2;
+        let entries = all
+            .iter()
+            .skip(usize::from(first))
+            .take_while(|entry| {
+                used += entry.wire_bytes();
+                used <= MAX_ACK_RESULT_BYTES
+            })
+            .cloned()
+            .collect();
+
+        Ok(Self { total, entries })
+    }
+
     /// Encodes the result.
     pub fn encode(&self) -> Result<Vec<u8>, ControlError> {
-        let total = u8::try_from(self.0.len())
+        let count = u8::try_from(self.entries.len())
             .map_err(|_| ControlError::BadBody("more than 255 sessions"))?;
 
-        let mut w = BodyWriter::new().u8(total);
-        for entry in &self.0 {
+        let mut w = BodyWriter::new().u8(self.total).u8(count);
+        for entry in &self.entries {
             w = w
                 .bytes(&entry.session_id.0)
                 .u32(entry.idle_s)
-                .u8(u8::from(entry.current));
+                .u8(u8::from(entry.current))
+                .string(&entry.pc_name, MAX_NAME_BYTES)?;
         }
         Ok(w.into_inner())
     }
@@ -491,16 +535,18 @@ impl SessionList {
     pub fn decode(bytes: &[u8]) -> Result<Self, ControlError> {
         decode_whole(bytes, |r| {
             let total = r.u8()?;
-            let entries = (0..total)
+            let count = r.u8()?;
+            let entries = (0..count)
                 .map(|_| {
                     Ok(SessionEntry {
                         session_id: SessionId(r.array()?),
                         idle_s: r.u32()?,
                         current: r.flag()?,
+                        pc_name: r.string(MAX_NAME_BYTES)?,
                     })
                 })
                 .collect::<Result<_, ControlError>>()?;
-            Ok(Self(entries))
+            Ok(Self { total, entries })
         })
     }
 }

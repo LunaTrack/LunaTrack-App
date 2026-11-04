@@ -151,7 +151,7 @@ slice to be consumed):
 | --- | --- |
 | `Configure { op, entries }` | `CONFIGURE_CAPTURE` / `CONFIGURE_DEVICE` tail and their `ACK` result. `ConfigEntry::Numeric { param, target, value }` or `ConfigEntry::Text { param, value }` (target `0xFE`). Parameter numbers are in `capture_param` and `device_param`. |
 | `DeviceAction` | `DEVICE_ACTION` tail. Unknown actions decode as `Other { action, args }`, so the C5 can answer `UNSUPPORTED`. |
-| `SessionList` | `LIST_SESSIONS` result. |
+| `SessionPage` | `LIST_SESSIONS` result: `total` and one page of `SessionEntry`. `SessionPage::of` cuts a page from the whole list. |
 | `StatusResult` | `STATUS` result (62 bytes). |
 | `DeviceInfo` | `DEVICE_INFO` result; `IMAGE_*` flag constants. |
 | `UpdateBegin` / `UpdateTicket` | `UPDATE_BEGIN` tail / result (TCP port and token). |

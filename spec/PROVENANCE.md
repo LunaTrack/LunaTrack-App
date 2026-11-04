@@ -25,3 +25,7 @@ at once, with `AG32_REBOOTED` once the AG32 is up.
 
 Relative links inside the copied documents that point outside `protocol/v2/`
 refer to the HDL repository.
+
+`v2/CONTROL_UDP.md` also carries the fourth amendment of 2026-11-02 (`SAVE` names
+what it persists) and the fifth of 2026-11-04 (stored sessions keep a PC name, and
+`LIST_SESSIONS` answers in pages; HDL `feature/session-names`).

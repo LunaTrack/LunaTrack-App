@@ -7,8 +7,8 @@ use std::time::Duration;
 use common::*;
 use protocol::{
     CONFIRM_VALUE, CaptureState, ConfigEntry, ConfigOp, ControlType, DeviceAction, DeviceInfo,
-    Event, IMAGE_ROLLED_BACK, IMAGE_TRIAL, LogSource, ReasonCode, RequestKind, S2C, SessionId,
-    SessionList, TARGET_GLOBAL, capture_param as cp, device_param as dp,
+    Event, IMAGE_ROLLED_BACK, IMAGE_TRIAL, LogSource, ReasonCode, RequestKind, S2C, SessionEntry,
+    SessionId, SessionPage, TARGET_GLOBAL, capture_param as cp, device_param as dp,
 };
 use sim::{DEFAULT_DEVICE_ID, DEFAULT_FIRMWARE};
 
@@ -26,10 +26,23 @@ fn info(pc: &mut Pc) -> DeviceInfo {
     DeviceInfo::decode(&result).expect("a device info result")
 }
 
-/// The sessions listed by `LIST_SESSIONS`.
-fn sessions(pc: &mut Pc) -> SessionList {
-    SessionList::decode(&ack_result(act(pc, DeviceAction::ListSessions), ACTION))
-        .expect("a session list")
+/// The sessions listed by `LIST_SESSIONS`, every page together.
+fn sessions(pc: &mut Pc) -> Vec<SessionEntry> {
+    let mut entries = Vec::new();
+
+    loop {
+        let first = u8::try_from(entries.len()).expect("a page start");
+        let action = DeviceAction::ListSessions { first };
+        let page =
+            SessionPage::decode(&ack_result(act(pc, action), ACTION)).expect("a session page");
+
+        assert!(!page.entries.is_empty() || entries.is_empty());
+        entries.extend(page.entries);
+
+        if entries.len() >= usize::from(page.total) {
+            return entries;
+        }
+    }
 }
 
 #[test]
@@ -66,8 +79,8 @@ fn list_and_revoke_sessions() {
 
     // Three sessions, the newest is current; nobody has been idle long.
     let list = sessions(&mut third);
-    assert_eq!(list.0.len(), 3);
-    for entry in &list.0 {
+    assert_eq!(list.len(), 3);
+    for entry in &list {
         assert_eq!(entry.current, entry.session_id == c);
         assert!(entry.idle_s <= 5);
     }
@@ -84,15 +97,11 @@ fn list_and_revoke_sessions() {
         ),
         ACTION,
     );
-    assert_eq!(sessions(&mut third).0.len(), 3);
+    assert_eq!(sessions(&mut third).len(), 3);
 
     // One session goes.
     ack_result(act(&mut third, DeviceAction::RevokeSession(a)), ACTION);
-    let ids: Vec<_> = sessions(&mut third)
-        .0
-        .iter()
-        .map(|e| e.session_id)
-        .collect();
+    let ids: Vec<_> = sessions(&mut third).iter().map(|e| e.session_id).collect();
     assert_eq!(ids.len(), 2);
     assert!(ids.contains(&b) && ids.contains(&c) && !ids.contains(&a));
 
@@ -105,8 +114,59 @@ fn list_and_revoke_sessions() {
         ACTION,
     );
     let list = sessions(&mut third);
-    assert_eq!(list.0.len(), 1);
-    assert!(list.0[0].current && list.0[0].session_id == c);
+    assert_eq!(list.len(), 1);
+    assert!(list[0].current && list[0].session_id == c);
+}
+
+#[test]
+fn a_session_lists_the_name_of_its_last_handshake() {
+    // Property: LIST_SESSIONS gives the name each session last connected with,
+    // empty when that handshake gave none, and eight full names reach the PC
+    // whole across the pages.
+    let rig = Rig::start(|_| {});
+    let full = "n".repeat(protocol::MAX_NAME_BYTES);
+    let mut pc = Pc::new(rig.addr);
+
+    pc.name = full.clone();
+    let discovery = rig.fresh_discovery();
+    assert!(pc.pair(sim::DEFAULT_TEST_KEY, &discovery).response.accepted);
+
+    let list = sessions(&mut pc);
+    assert_eq!((list.len(), list[0].pc_name.as_str()), (1, full.as_str()));
+
+    // The next handshake of that session gives no name.
+    let mut last = Pc::new(rig.addr);
+    last.takeover = true;
+    last.name.clear();
+    let (session_id, session_key) = pc.session.clone().expect("paired");
+    let discovery = last.probe();
+    let resumed = last.handshake(
+        Mode::Session(&session_key),
+        discovery.device_id,
+        discovery.nonce,
+        session_id,
+    );
+    assert!(resumed.response.accepted);
+    assert_eq!(sessions(&mut last)[0].pc_name, "");
+
+    // Eight full names: the store holds them all, past one page.
+    for _ in 0..8 {
+        let mut next = Pc::new(rig.addr);
+        next.takeover = true;
+        next.name = full.clone();
+        let discovery = next.probe();
+        assert!(
+            next.pair(sim::DEFAULT_TEST_KEY, &discovery)
+                .response
+                .accepted
+        );
+        last = next;
+    }
+
+    let list = sessions(&mut last);
+    assert_eq!(list.len(), 8);
+    assert!(list.iter().all(|entry| entry.pc_name == full));
+    assert_eq!(list.iter().filter(|entry| entry.current).count(), 1);
 }
 
 #[test]
@@ -251,7 +311,7 @@ fn factory_reset_needs_confirm_and_wipes_sessions_and_settings() {
         c.setup_silence_ms = 300;
     });
     let (session_id, session_key) = pc.session.clone().expect("paired");
-    assert_eq!(sessions(&mut pc).0.len(), 1);
+    assert_eq!(sessions(&mut pc).len(), 1);
 
     let wrong = act(&mut pc, DeviceAction::FactoryReset { confirm: 1 });
     assert_eq!(nack_of(wrong), (ReasonCode::Denied, 0xFF));
@@ -291,7 +351,7 @@ fn factory_reset_needs_confirm_and_wipes_sessions_and_settings() {
         ControlType::ConfigureDevice,
     );
     assert_eq!(numeric_values(&policy), vec![1]);
-    assert_eq!(sessions(&mut fresh).0.len(), 1);
+    assert_eq!(sessions(&mut fresh).len(), 1);
 }
 
 #[test]

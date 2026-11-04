@@ -7,7 +7,7 @@ use std::time::Duration;
 use client::{Client, ClientError, Registry, SessionEntryView};
 use common::*;
 use protocol::{
-    CONFIRM_VALUE, ConfigEntry, ConfigOp, Configure, ReasonCode, SessionId, SessionList,
+    CONFIRM_VALUE, ConfigEntry, ConfigOp, Configure, ReasonCode, SessionId, SessionPage,
     TARGET_GLOBAL, device_param,
 };
 use sim::{FaultConfig, SimHandle};
@@ -78,21 +78,24 @@ async fn turn_off_on_the_device(client: &Client) {
 
 #[test]
 fn a_session_list_decodes_from_its_bytes_into_a_view() {
-    // Property: the layout of the spec, `total` then id, `idle_s` and
-    // `current`, gives the fields the table shows.
-    let mut bytes = vec![1u8];
+    // Property: the layout of the spec, `total` and `count` then id, `idle_s`,
+    // `current` and `pc_name`, gives the fields the table shows.
+    let mut bytes = vec![1u8, 1];
     bytes.extend_from_slice(&[0xAB; 8]);
     bytes.extend_from_slice(&300u32.to_le_bytes());
     bytes.push(1);
+    bytes.push(3);
+    bytes.extend_from_slice(b"lab");
 
-    let list = SessionList::decode(&bytes).expect("decode");
+    let page = SessionPage::decode(&bytes).expect("decode");
 
     assert_eq!(
-        SessionEntryView::from(&list.0[0]),
+        SessionEntryView::from(&page.entries[0]),
         SessionEntryView {
             session_id: "ab".repeat(8),
             idle_s: 300,
             current: true,
+            pc_name: "lab".to_owned(),
         }
     );
 }
@@ -334,14 +337,14 @@ async fn sessions_can_be_listed_and_revoked_except_the_current_one() {
         .expect("pair a third time");
 
     let list = client.list_sessions().await.expect("list");
-    let views: Vec<SessionEntryView> = list.0.iter().map(SessionEntryView::from).collect();
+    let views: Vec<SessionEntryView> = list.iter().map(SessionEntryView::from).collect();
 
     assert_eq!(views.len(), 3);
     assert_eq!(views.iter().filter(|view| view.current).count(), 1);
     assert!(views.iter().all(|view| view.session_id.len() == 16));
 
-    let current = list.0.iter().find(|entry| entry.current).expect("current");
-    let other = list.0.iter().find(|entry| !entry.current).expect("other");
+    let current = list.iter().find(|entry| entry.current).expect("current");
+    let other = list.iter().find(|entry| !entry.current).expect("other");
 
     assert!(matches!(
         client.revoke_session(current.session_id).await,
@@ -352,14 +355,14 @@ async fn sessions_can_be_listed_and_revoked_except_the_current_one() {
     ));
 
     client.revoke_session(other.session_id).await.expect("one");
-    assert_eq!(client.list_sessions().await.expect("list").0.len(), 2);
+    assert_eq!(client.list_sessions().await.expect("list").len(), 2);
 
     client
         .revoke_session(SessionId::default())
         .await
         .expect("all others");
 
-    let left = client.list_sessions().await.expect("list").0;
+    let left = client.list_sessions().await.expect("list");
     assert_eq!(left.len(), 1);
     assert!(left[0].current);
     assert_eq!(left[0].session_id, current.session_id);

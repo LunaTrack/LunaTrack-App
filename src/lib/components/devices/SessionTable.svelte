@@ -65,6 +65,7 @@
         <table>
             <thead>
                 <tr>
+                    <th scope="col">{m.sessions_col_pc()}</th>
                     <th scope="col">{m.sessions_col_id()}</th>
                     <th scope="col">{m.sessions_col_last()}</th>
                     <th scope="col"></th>
@@ -74,6 +75,7 @@
             <tbody>
                 {#each sessions as session (session.sessionId)}
                     <tr>
+                        <td>{session.pcName || m.sessions_unknown_pc()}</td>
                         <td class="id">{shortId(session.sessionId)}</td>
                         <td>{formatRelative(0, session.idleS * 1000, getLocale())}</td>
                         <td class="end">

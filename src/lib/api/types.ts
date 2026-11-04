@@ -75,6 +75,8 @@ export interface SessionEntryView {
     idleS: number
     /** It is the session of this connection. */
     current: boolean
+    /** The name in its last handshake; empty when that is not known. */
+    pcName: string
 }
 
 /** Capture state reported by the device. */
