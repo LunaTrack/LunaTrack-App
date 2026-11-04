@@ -10,7 +10,7 @@ import type {
     ConfigScalar,
     DeviceEvent
 } from '../api/types'
-import { configKey, failureAction, LatestSender, mergeItems, offendingKey, type ConfigValues } from './config'
+import { configKey, failureAction, LatestSender, mergeItems, offendingKey, PARAM_WILDCARD, type ConfigValues } from './config'
 
 /** The parameter table, fetched once from the backend. */
 class ParamSpecs {
@@ -49,6 +49,10 @@ export class ConfigStore {
 
     /** The entry the last failure named. */
     errorKey = $state<number | null>(null)
+
+    // What changed since the values were last known to match the boot defaults, and the value it changed from: a change
+    // back, or a read that finds that value again after a restart, ends it.
+    private unsaved = $state.raw<ReadonlyMap<number, ConfigKey & { was: ConfigScalar }>>(new Map())
 
     private users = 0
 
@@ -101,6 +105,20 @@ export class ConfigStore {
     /** The failure text of one entry, if the last failure named it. */
     errorOf(param: number, target: number): string | null {
         return this.errorKey === configKey(param, target) ? (this.error?.text ?? null) : null
+    }
+
+    /**
+     * Whether values in effect differ from the boot defaults, as far as this app has seen.
+     *
+     * @param keys What to ask about, as a save names it; empty for the whole domain.
+     */
+    hasUnsaved(keys: readonly ConfigKey[] = []): boolean {
+        return [...this.unsaved.values()].some(entry => keys.length === 0 || keys.some(key => covers(key, entry)))
+    }
+
+    /** Forget what was unsaved, since it was another device's. */
+    forgetUnsaved(): void {
+        this.unsaved = new Map()
     }
 
     /** Forget the last failure. */
@@ -201,6 +219,10 @@ export class ConfigStore {
         try {
             await saveConfig(this.domain, [...keys])
 
+            this.unsaved = new Map(
+                [...this.unsaved].filter(([, entry]) => keys.length > 0 && !keys.some(key => covers(key, entry)))
+            )
+
             return null
         } catch (error) {
             const failure = toConfigError(error)
@@ -276,8 +298,21 @@ export class ConfigStore {
     private adoptWrite(items: readonly ConfigItem[]): void {
         this.writes++
 
-        for (const item of items) this.lastWrite.set(configKey(item.param, item.target), this.writes)
+        const unsaved = new Map(this.unsaved)
 
+        for (const item of items) {
+            const key = configKey(item.param, item.target)
+            const was = this.confirmed.get(key)
+
+            this.lastWrite.set(key, this.writes)
+
+            if (unsaved.get(key)?.was === item.value) unsaved.delete(key)
+            else if (!unsaved.has(key) && was !== undefined && was !== item.value) {
+                unsaved.set(key, { param: item.param, target: item.target, was })
+            }
+        }
+
+        this.unsaved = unsaved
         this.confirmed = mergeItems(this.confirmed, items)
     }
 
@@ -285,6 +320,15 @@ export class ConfigStore {
     private adoptRead(items: readonly ConfigItem[], since: number): void {
         const current = items.filter(item => (this.lastWrite.get(configKey(item.param, item.target)) ?? 0) <= since)
 
+        const unsaved = new Map(this.unsaved)
+
+        for (const item of current) {
+            const key = configKey(item.param, item.target)
+
+            if (unsaved.get(key)?.was === item.value) unsaved.delete(key)
+        }
+
+        this.unsaved = unsaved
         this.confirmed = mergeItems(this.confirmed, current)
     }
 
@@ -314,7 +358,7 @@ export class ConfigDraft {
 
     /** Whether anything waits for Apply. */
     get dirty(): boolean {
-        return this.edits.size > 0
+        return this.waiting().length > 0
     }
 
     /** The edited value, or the store's. */
@@ -331,7 +375,9 @@ export class ConfigDraft {
 
     /** Whether `param` of `target` has an edit. */
     edited(param: number, target: number): boolean {
-        return this.edits.has(configKey(param, target))
+        const item = this.edits.get(configKey(param, target))
+
+        return item !== undefined && this.store.value(param, target) !== item.value
     }
 
     /** Record an edit; going back to the confirmed value removes it. */
@@ -350,6 +396,11 @@ export class ConfigDraft {
         this.edits = new Map()
     }
 
+    /** The edits that still differ: a reconnect may find the device already holds an edited value. */
+    private waiting(): ConfigItem[] {
+        return [...this.edits.values()].filter(item => this.store.value(item.param, item.target) !== item.value)
+    }
+
     /**
      * Send the edits. They end either way: on success the store has the device's values, on failure the last confirmed
      * ones show again and the store names the field.
@@ -362,7 +413,7 @@ export class ConfigDraft {
         this.pending = true
 
         try {
-            const failure = await this.store.apply([...this.edits.values()])
+            const failure = await this.store.apply(this.waiting())
             this.discard()
 
             return failure
@@ -370,6 +421,11 @@ export class ConfigDraft {
             this.pending = false
         }
     }
+}
+
+/** Whether a save of `key` persists `entry`. */
+function covers(key: ConfigKey, entry: ConfigKey): boolean {
+    return key.target === entry.target && (key.param === PARAM_WILDCARD || key.param === entry.param)
 }
 
 /** The two configure domains. */
@@ -393,8 +449,22 @@ export function onDeviceEvent(event: DeviceEvent): void {
     }
 }
 
-/** Reload both domains after a reconnect: the device may have restarted meanwhile. */
-export function onReconnected(): void {
+/** The device of the last connection, whose unsaved values the stores track. */
+let lastDevice: string | null = null
+
+/**
+ * Reload both domains after a reconnect: the device may have restarted meanwhile.
+ *
+ * @param device The device connected to.
+ */
+export function onReconnected(device: string | null): void {
+    if (device !== lastDevice) {
+        config.capture.forgetUnsaved()
+        config.device.forgetUnsaved()
+    }
+
+    lastDevice = device
+
     config.capture.reloadIfShown()
     config.device.reloadIfShown()
 }

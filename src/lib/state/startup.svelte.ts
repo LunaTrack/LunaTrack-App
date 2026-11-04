@@ -103,7 +103,7 @@ class StartupStore {
             client.handle(event)
 
             if (event.type === 'device') onDeviceEvent(event.data)
-            if (event.type === 'session' && !wasConnected && event.data.state.kind === 'connected') onReconnected()
+            if (event.type === 'session' && !wasConnected && event.data.state.kind === 'connected') onReconnected(event.data.deviceId)
         })
         if (this.disposed) {
             off()

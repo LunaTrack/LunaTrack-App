@@ -1,11 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { getConfig, setConfig, setRoiScale } from '../api/commands'
+import { getConfig, saveConfig, setConfig, setRoiScale } from '../api/commands'
 import type { ConfigError, ConfigItem } from '../api/types'
+import { PARAM_WILDCARD } from './config'
 import { ConfigDraft, ConfigStore } from './config.svelte'
 
 vi.mock('../api/commands', async importActual => ({
     ...(await importActual<typeof import('../api/commands')>()),
     getConfig: vi.fn(),
+    saveConfig: vi.fn(),
     setConfig: vi.fn(),
     setRoiScale: vi.fn()
 }))
@@ -29,6 +31,7 @@ async function loaded(): Promise<ConfigStore> {
 
 beforeEach(() => {
     vi.mocked(getConfig).mockReset()
+    vi.mocked(saveConfig).mockReset()
     vi.mocked(setConfig).mockReset()
     vi.mocked(setRoiScale).mockReset()
 })
@@ -86,6 +89,104 @@ describe('Apply', () => {
         await store.apply([item(GAIN, 40)])
 
         expect(store.error?.reason).toBe('TIMEOUT')
+    })
+})
+
+describe('reconnecting with edits', () => {
+    it('keeps an edit the device does not hold, and drops one it now does', async () => {
+        const store = await loaded()
+        const draft = new ConfigDraft(store)
+
+        draft.edit(GAIN, 0, 32)
+        draft.edit(BRIGHTNESS, 0, 5)
+
+        vi.mocked(getConfig).mockResolvedValueOnce([item(GAIN, 32), item(BRIGHTNESS, 1)])
+        await store.load()
+
+        expect(draft.edited(GAIN, 0)).toBe(false)
+        expect(draft.edited(BRIGHTNESS, 0)).toBe(true)
+        expect(draft.value(BRIGHTNESS, 0)).toBe(5)
+
+        vi.mocked(setConfig).mockResolvedValueOnce([item(BRIGHTNESS, 5)])
+        await draft.apply()
+
+        expect(vi.mocked(setConfig).mock.calls[0][1]).toEqual([item(BRIGHTNESS, 5)])
+    })
+})
+
+describe('unsaved values', () => {
+    /** A store with gain changed from 20 to 32 on camera 0. */
+    async function changed(): Promise<ConfigStore> {
+        const store = await loaded()
+
+        vi.mocked(setConfig).mockResolvedValueOnce([item(GAIN, 32)])
+        await store.apply([item(GAIN, 32)])
+
+        return store
+    }
+
+    it('starts with none, and a change to the same value makes none', async () => {
+        const store = await loaded()
+
+        expect(store.hasUnsaved()).toBe(false)
+
+        vi.mocked(setConfig).mockResolvedValueOnce([item(GAIN, 20)])
+        await store.apply([item(GAIN, 20)])
+
+        expect(store.hasUnsaved()).toBe(false)
+    })
+
+    it('ends when the value changes back', async () => {
+        const store = await changed()
+
+        expect(store.hasUnsaved()).toBe(true)
+
+        vi.mocked(setConfig).mockResolvedValueOnce([item(GAIN, 20)])
+        await store.apply([item(GAIN, 20)])
+
+        expect(store.hasUnsaved()).toBe(false)
+    })
+
+    it('ends when a read finds the old value, as after a restart, and not otherwise', async () => {
+        const store = await changed()
+
+        vi.mocked(getConfig).mockResolvedValueOnce([item(GAIN, 32)])
+        await store.load()
+        expect(store.hasUnsaved()).toBe(true)
+
+        vi.mocked(getConfig).mockResolvedValueOnce([item(GAIN, 20)])
+        await store.load()
+        expect(store.hasUnsaved()).toBe(false)
+    })
+
+    it('ends only for what a save covers, and not when the save fails', async () => {
+        const store = await changed()
+        const camera = [{ param: PARAM_WILDCARD, target: 0 }]
+        const other = [{ param: PARAM_WILDCARD, target: 1 }]
+
+        expect(store.hasUnsaved(camera)).toBe(true)
+        expect(store.hasUnsaved(other)).toBe(false)
+
+        vi.mocked(saveConfig).mockRejectedValueOnce(refusal('FAILED', null))
+        await store.save(camera)
+        expect(store.hasUnsaved()).toBe(true)
+
+        vi.mocked(saveConfig).mockResolvedValueOnce(undefined)
+        await store.save(other)
+        expect(store.hasUnsaved()).toBe(true)
+
+        vi.mocked(saveConfig).mockResolvedValueOnce(undefined)
+        await store.save(camera)
+        expect(store.hasUnsaved()).toBe(false)
+    })
+
+    it('ends with a save of the whole domain', async () => {
+        const store = await changed()
+
+        vi.mocked(saveConfig).mockResolvedValueOnce(undefined)
+        await store.save([])
+
+        expect(store.hasUnsaved()).toBe(false)
     })
 })
 

@@ -42,6 +42,10 @@
     let saved = $state(false)
     let armed = $state(false)
 
+    // Only what this Save would keep. Elsewhere is worth a word too: Tracking saves one target at a time.
+    const unsavedHere = $derived(store.hasUnsaved(saveKeys))
+    const unsavedElsewhere = $derived(!unsavedHere && store.hasUnsaved())
+
     // The question only stands while what it asks about does.
     const asking = $derived(armed && applyConfirm !== null)
 
@@ -88,13 +92,17 @@
 
         {@render extra?.()}
 
-        {#if saved}
+        {#if saved && !unsavedHere}
             <span class="saved">{m.config_saved()}</span>
         {/if}
     </div>
 
     {#if draft.dirty}
         <p class="hint">{m.config_apply_before_save()}</p>
+    {/if}
+
+    {#if !disabled && (unsavedHere || unsavedElsewhere)}
+        <p class="unsaved" role="status">{unsavedHere ? m.config_unsaved() : m.config_unsaved_elsewhere()}</p>
     {/if}
 
     <!-- A failure that names a field shows at that field -->
@@ -130,6 +138,12 @@
     .hint {
         color: var(--star);
         font-size: var(--fs-sm);
+    }
+
+    .unsaved {
+        color: var(--star);
+        font-size: var(--fs-sm);
+        font-weight: 500;
     }
 
     .error {
