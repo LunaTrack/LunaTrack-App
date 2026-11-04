@@ -9,7 +9,7 @@
     const cameras = $derived([m.tracking_left_eye(), m.tracking_right_eye(), m.tracking_lower_face()])
 
     // The camera the settings panel shows, which the tiles and the panel's switch both change. Null is the Global target.
-    let selected = $state<number | null>(0)
+    let selected = $state<number | null>(null)
 
     let panel = $state<SettingsPanel>()
 </script>
