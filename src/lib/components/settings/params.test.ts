@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { CaptureView, ConfigParamSpec } from '$lib/api/types'
 import spec from '../../../../spec/v2/CONFIG_PARAMS.md?raw'
-import { CAPTURE_UI, CP, DEVICE_UI, DP, gainLabel, isReading, paramBlock, paramsOf, type ParamUi } from './params'
+import { CAPTURE_UI, CP, DEVICE_UI, DP, gainLabel, isReading, paramBlock, paramsOf, txPowerLimit, type ParamUi } from './params'
 
 /** The (number, name) rows of the part of the spec between two markers. */
 function rows(text: string): [number, string][] {
@@ -86,6 +86,14 @@ describe('placement', () => {
 
     it('keeps encryption out of the device form, since it has its own', () => {
         expect(paramsOf('device', 'device', 'apply', false)).not.toContain(DP.DATA_ENCRYPTION)
+    })
+})
+
+describe('txPowerLimit', () => {
+    it('allows 19 dBm only with 2.4 GHz alone', () => {
+        expect(txPowerLimit(0)).toBe(18)
+        expect(txPowerLimit(1)).toBe(19)
+        expect(txPowerLimit(2)).toBe(18)
     })
 })
 

@@ -134,7 +134,7 @@ pub const DEVICE_PARAMS: &[ParamDef] = &[
     ParamDef::new(dp::LOG_LEVEL_C5, "LOG_LEVEL_C5", Global, 0, 3, 2),
     ParamDef::new(dp::LOG_LEVEL_AG32, "LOG_LEVEL_AG32", Global, 0, 3, 2),
     ParamDef::new(dp::DISCOVERY_ENABLE, "DISCOVERY_ENABLE", Global, 0, 1, 1),
-    ParamDef::new(dp::WIFI_TX_POWER, "WIFI_TX_POWER", Global, 2, 20, 20),
+    ParamDef::new(dp::WIFI_TX_POWER, "WIFI_TX_POWER", Global, 2, 19, 18),
     ParamDef::new(dp::WIFI_BAND, "WIFI_BAND", Global, 0, 2, 0),
     ParamDef::new(
         dp::STATUS_LED_BRIGHTNESS,

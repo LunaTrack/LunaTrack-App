@@ -1,6 +1,7 @@
 <script lang="ts">
     import type { CaptureView, ConfigDomain, ConfigParamSpec, ConfigScalar } from '$lib/api/types'
     import { m } from '$lib/paraglide/messages'
+    import { TARGET_GLOBAL } from '$lib/state/config'
     import { paramSpecs, type ConfigStore } from '$lib/state/config.svelte'
     import { scaledParser } from '$lib/ui/numeric'
     import { NumberStepper, Segmented, Switch, TextInput, ValueSlider } from '$lib/ui'
@@ -128,7 +129,7 @@
                 <NumberStepper
                     value={Number(value ?? spec.min)}
                     min={spec.min}
-                    max={spec.max}
+                    max={row.limit?.(other => read(other, TARGET_GLOBAL)) ?? spec.max}
                     step={row.control.step}
                     suffix={row.suffix}
                     width={stepperWidth}

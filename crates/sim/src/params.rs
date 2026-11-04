@@ -180,6 +180,12 @@ impl Values {
     }
 }
 
+/// The highest `WIFI_TX_POWER` of a `WIFI_BAND` value: 19 dBm on 2.4 GHz alone, 18
+/// dBm when the station can be on 5 GHz.
+fn tx_power_limit(band: i32) -> i32 {
+    if band == 1 { 19 } else { 18 }
+}
+
 /// Applies the hardware rounding that does not depend on other parameters.
 fn settle(domain: Domain, param: u8, value: i32) -> i32 {
     // Parameter numbers repeat across the domains, so the domain decides.
@@ -622,6 +628,14 @@ impl ParamStore {
 
         if domain == Domain::Capture {
             Self::settle_capture(current, &mut staged, &touched)?;
+        } else {
+            let limit = tx_power_limit(staged.get(dp::WIFI_BAND, TARGET_GLOBAL));
+
+            if staged.get(dp::WIFI_TX_POWER, TARGET_GLOBAL) > limit {
+                staged
+                    .numeric
+                    .insert((dp::WIFI_TX_POWER, TARGET_GLOBAL), limit);
+            }
         }
 
         // Class 2: things that need a setting or a confirmation.

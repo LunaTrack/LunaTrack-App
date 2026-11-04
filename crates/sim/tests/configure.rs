@@ -225,6 +225,30 @@ fn stopped_parameters_change_only_while_capture_is_stopped() {
 }
 
 #[test]
+fn wifi_tx_power_stays_within_the_limit_of_the_band() {
+    // Property: 19 dBm holds only on 2.4 GHz alone; elsewhere the value in
+    // effect is 18, and a band change lowers a power already set.
+    let (_rig, mut pc) = connected(|_| {});
+    let power = |value| num(dp::WIFI_TX_POWER, TARGET_GLOBAL, value);
+    let band = |value| num(dp::WIFI_BAND, TARGET_GLOBAL, value);
+
+    let five = pc.configure_device(ConfigOp::Set, vec![power(19)]);
+    assert_eq!(numeric_values(&configure_result(five, DEVICE)), vec![18]);
+
+    let two = pc.configure_device(ConfigOp::Set, vec![band(1), power(19)]);
+    assert_eq!(numeric_values(&configure_result(two, DEVICE)), vec![1, 19]);
+
+    let both = pc.configure_device(ConfigOp::Set, vec![band(2)]);
+    configure_result(both, DEVICE);
+    let got = configure_result(pc.configure_device(ConfigOp::Get, vec![power(0)]), DEVICE);
+    assert_eq!(numeric_values(&got), vec![18]);
+
+    // Above every band's limit is out of range.
+    let refused = pc.configure_device(ConfigOp::Set, vec![power(20)]);
+    assert_eq!(nack_of(refused), (ReasonCode::InvalidParam, 0));
+}
+
+#[test]
 fn lowering_data_encryption_needs_the_confirm_entry() {
     // Property: SET that lowers DATA_ENCRYPTION is DENIED (detail = its
     // entry) without CONFIRM and accepted with it; raising needs nothing;

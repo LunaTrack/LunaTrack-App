@@ -213,6 +213,7 @@
     "config_wifi_band_confirm": "Connection drops. Apply?",
     "config_wifi_band_hint": "Applying this drops the connection for a moment",
     "config_wifi_power": "Wi-Fi transmit power",
+    "config_wifi_power_hint": "Up to 18 dBm, or 19 dBm with 2.4 GHz only",
     "config_xclk": "Camera clock",
     "config_xclk_hint": "The device rounds to the nearest clock it can make",
     "curve_preset_ease_in": "Ease in",
