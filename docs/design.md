@@ -6,9 +6,9 @@ This document covers how the UI looks and why, and the rules components follow. 
 
 The palette comes from the logo, a lavender crescent with a gold star, and the indigo night around it. LunaTrack is a tool you look at while working, so the UI stays quiet:
 
-- **Flat surfaces separated by tone, not by lines.** The page is `--night`, panels are `--dusk`, and raised or selected things are `--twilight`. Borders appear only where they carry meaning. One example is the rule above the destructive Pairing actions.
-- **One level of depth (Flat 2.0), only for floating things.** The dock and dialogs use `--lift`. Nothing else casts a shadow.
-- **Two accents, each with one job.** `--moon` (lavender) means *where you are*: the active tab, the selected card, the focus ring and selected segments. `--star` (gold) means *act*: the one primary button in a panel, and in M9 the calibration range handles. A panel never shows two gold buttons.
+- **Surfaces separated by tone; sections inside a panel by a line.** The page is `--night`, panels are `--dusk`, and raised or selected things are `--twilight`. The title strip and the rail are `--void`. Inside a panel, sections are split by a 1 px `--twilight-hi` line (`Separator`).
+- **One level of depth (Flat 2.0), only for floating things.** Toasts, dialogs, menus and dropdowns use `--lift`. Nothing else casts a shadow.
+- **Two accents, each with one job.** `--moon` (lavender) means *where you are*: the active rail row, the selected card or list row, the focus ring and selected segments. `--star` (gold) means *act*: the one primary button in a panel, the reminder to apply before saving, and in M9 the calibration range handles. A panel never shows two gold buttons.
 - **Boldness is spent in one place.** In M9 the live calibration bar is the signature element. Everything around it stays plain.
 
 ## 2. Tokens (`src/app.css`)
@@ -30,7 +30,7 @@ The colours are deliberately low in saturation (tuned after the first review), s
 
 ## 3. Type
 
-- **Gmarket Sans** (`--font-display`): page titles (`--fs-3xl`, Medium 500, tight −0.02em), panel and section headings, and the wordmark (Bold 700, splash only).
+- **Gmarket Sans** (`--font-display`): headings (Medium 500, tight −0.02em), and the app's name in the title strip and on the splash (Bold 700). A page has no title row of its own: the rail says where you are.
 - **Pretendard Variable** (`--font-body`): everything else. Live numbers use the `num` class (tabular figures) so they do not jitter.
 - Monospace (`--font-code`) is used only for raw data.
 - The scale is a 1.25 ratio: `--fs-xs` 0.8, `--fs-sm` 0.9, `--fs-md` 1, `--fs-lg` 1.25, `--fs-xl` 1.5625, `--fs-2xl` 1.953 and `--fs-3xl` 2.441 rem.
@@ -39,8 +39,9 @@ The colours are deliberately low in saturation (tuned after the first review), s
 
 ## 4. Shape, spacing, motion
 
-- **Radius encodes hierarchy:** panels use `--r-panel` (14 px), controls use `--r-control` (8 px), and pills, badges and the dock use `--r-pill`.
-- **Spacing** is on a 4 px grid (`--s-1` … `--s-8`). All content keeps `--gutter` (32 px) from the window edge. The UI is left-aligned; only the splash is centred.
+- **Radius encodes hierarchy:** panels use `--r-panel` (14 px), controls use `--r-control` (8 px), and pills, badges and the version capsule use `--r-pill`.
+- **Spacing** is on a 4 px grid (`--s-1` … `--s-8`). The UI is left-aligned; only the splash and a curve with its tools under it are centred.
+- **Responsive by container, not by window.** A pane's width is the user's as much as the window's, because every divider can be dragged. So a layout that adapts asks a container query about the room it really has: `SettingRow`, the axes of Advanced mode (`AdvancedPane`, `AxisPanel`, `CurveEditor`) and `RawRegForm`. Prefer a few fixed arrangements to content that wraps wherever it happens to.
 - **Motion:**
   - On startup, the logo fades in and the star glows once. This happens only when the splash shows at all.
   - A tab change is a 120 ms View Transitions crossfade.
@@ -50,10 +51,13 @@ The colours are deliberately low in saturation (tuned after the first review), s
 
 ## 5. Shell
 
-- **Title bar:** the window is frameless (`decorations: false`). The title bar is a drag region that holds the logo and the page title, our own minimize, maximize and close buttons, and the status pill (on every page except Devices). The pill sits under the caption buttons, flush with the content's right edge. Close turns `--bad` on hover.
-- **Status pill:** shows the device name, a state dot and the mean camera fps. Clicking it opens Devices.
-- **Dock:** sits bottom-centre and floats over the page. Pages reserve `--dock-clearance` below their content (`Page.svelte`).
-- **Window:** 1280×760 by default, with a minimum of 1024×640. It starts hidden and is shown once the UI settings have been applied, so it never flashes white or appears at the wrong text size. The backend shows it after 3 s as a fallback.
+- **Title strip** (`TitleBar`): the window is frameless (`decorations: false`). A 36 px `--void` drag region with the logo, the name, the `VersionCapsule`, and our own minimize, maximize and close buttons. Close turns `--bad` on hover.
+- **Version capsule:** a pill with the app's version, green when it is the latest. An out-of-date state in gold with an update icon exists, but there is no update check behind it yet.
+- **Rail** (`Rail`): the four pages as 44 px rows of icon and label, the active one in `--moon-soft`, with the session card at the bottom. It is 184 px by default and 148 to 280 px when dragged. Dragging it below 108 px collapses it to 64 px, icons only, and dragging back expands it. There is no collapse button.
+- **Session card** (`SessionCard`): device name, state dot and text, fps, ping, and Start or Stop and Restart, so capture can be controlled from every page. Collapsed, it becomes a vertical capsule of the dot and round buttons.
+- **Panes** (`SplitPane`): rail, then a list column where the page has one, then the detail. Every divider is a 7 px drag handle with arrow keys, and each pane's size is remembered in the UI settings (`paneSizes`). A remembered size is clamped to today's limits when read.
+- **Toasts** (`Toaster`): a stack at the bottom right, for failures of a passing action (`Action.runToast`). What lasts, such as taken over, reconnecting or encryption refused, stays on the page.
+- **Window:** 1440×810 by default, with a minimum of 1400×640. It starts hidden and is shown once the UI settings have been applied, so it never flashes white or appears at the wrong text size. The backend shows it after 3 s as a fallback.
 
 ## 6. Primitives (`src/lib/ui/`)
 
@@ -64,12 +68,19 @@ The interactive primitives wrap **bits-ui** (headless, accessible) and style it 
 | `Button` | variants `primary` (gold), `secondary`, `quiet`, `danger`; `busy` overlays a spinner without changing the width, and only the caller's `disabled` dims it |
 | `Switch` | checked track is `--moon` |
 | `Slider` | single or range; slim `--void` track and `--moon` fill, inside a taller invisible grab zone with a larger thumb target |
-| `NumberStepper` | − value + with a typed field; commits on a press, Enter or blur. A grid of button, value, button: the buttons are flush with the edge (the rounded outline clips their hover tint), number and unit are centred together with a real gap, and `width` lets steppers of one list share a width |
-| `ConfirmButton` | quiet button that asks twice: the first click turns it into a warn-tone "Confirm reset" for 3 s, the second click acts; it relaxes on timeout, blur or Escape. No dialog. The two labels crossfade in one grid cell, so the width never changes |
-| `Menu` | a button that opens a short list of options (bits-ui dropdown); used for the curve presets |
+| `ValueSlider` | a `Slider` with an exact value field beside it, wide enough for its longest value plus 1ch. Numeric sliders use this one, not the bare `Slider` |
+| `NumberStepper` | − value + with a typed field; commits on a press, Enter or blur. A grid of 36, 72 and 36 px, so steppers of one list line up; `width` lets a list share a wider one. The buttons are flush with the edge (the rounded outline clips their hover tint). A number without a unit is centred, so numbers of different ranges share a column; with a unit it sits against it, with a real gap |
+| `ConfirmButton` | quiet button that asks twice: the first click turns it into a warn-tone "Confirm reset" for 3 s, the second click acts; it relaxes on timeout, blur or Escape. No dialog. The two labels crossfade in one grid cell, so the width never changes. `size="md"` matches the default `Button` beside it |
+| `IconButton` | a square button with a tooltip and an accessible name; copy, paste and reset are these, never text |
+| `Menu` | a button that opens a short list of actions (bits-ui dropdown); used for the curve presets |
+| `Select` | a dropdown that holds a value; choices with more than a few options use it, such as the filter mode |
 | `Segmented` | single-choice toggle group; options can be disabled |
+| `Tabs` | the tabs of the Devices detail |
+| `Separator` | the 1 px line between the sections of a panel |
+| `SplitPane`, `Splitter` | two panes and the drag handle between them (pointer, arrow keys, optional collapse), with `resizeTo` in `splitter.ts` holding the limits |
+| `Toaster` | the toast stack; the store is `state/toast.svelte.ts` |
 | `Dialog` | `--lift`, blurred overlay, title, body and action snippets |
-| `Collapsible` | rotating chevron; the content grows and shrinks to its measured height (`app.css`, driven by bits-ui's height variable) |
+| `Collapsible` | rotating chevron at either end (`chevron`); the content grows and shrinks to its measured height (`app.css`, driven by bits-ui's height variable) |
 | `Field`, `TextInput` | label, hint and error layout |
 | `Panel`, `Badge` | surface with an optional `aside` at the right end of its heading row (status badges sit there, as on device cards and the device panel); tone pill with a dot |
 
@@ -87,12 +98,14 @@ The calibration pages spend the boldness the concept promised (section 1) on one
   - A bubble with the handle's value appears above it on hover, focus or drag (100 ms fade and scale). Clicking it, or pressing Enter on the handle, turns it into a field: Enter or blur applies the value (clamped and ordered against the other handle), Escape cancels.
   - The readout has a fixed width, so the bar never resizes with the number.
   - The live lanes move every frame, so they only change custom properties (a clip) and never transition. Focus on a handle is shown by tone, not an outline.
-- **ItemTile.** A link tile for one item: its Lucide icon (from the layout, `icons.ts`) in a `--moon-soft` rounded square, the name, a line of sides and axes joined with the conjunction of the locale, and status chips ("Graph fit", "L/R sync 40%", "Custom filter"). Hover lifts the tile tone and nudges the icon and the chevron. The title bar casts one soft shadow so it stays distinct from content below it.
+- **ItemRow.** A 44 px link for one item in the list column: its name and, stacked at the right end, the chips "Advanced" (while the item's Simple/Advanced switch is on Advanced) and "L/R 40%". The selected row is `--moon-soft`.
+- **PreviewPane.** Under the list, above a drag handle: dragged far enough, or through its chevron, it collapses to its heading. Pause and a larger view sit at the right of the heading. The 3D content itself comes later.
 - **GazeView.** A square canvas on `--void` with a faint crosshair and unit circle. The grey dot is the centered gaze, the white dot is the final gaze. It reads the newest snapshot on its own animation frame, not through reactive state.
 - **Clamp zones.** Bars given the clamp hatch the white lane outside it with faint diagonal stripes (`--ink` at 30%, a repeated 6 px SVG tile used as a mask, because a repeating gradient rounds each stripe differently and their widths wobble), the range the final value cannot reach. The grey lane is not hatched, since the clamp limits the output only.
-- **CopyPaste.** Two compact icon buttons next to a reset: copy (turns into a check for a moment) and paste. They use an in-memory, typed clipboard (`state/clipboard.svelte.ts`): a range pastes only into ranges and a curve only into curves, and only between axes of the same domain. The paste tooltip shows what would land. They sit on item rows, the advanced Sensitivity and Clamping headings, and the curve editor toolbar, where a pasted curve follows the editor's symmetry.
-- **RangeChip.** A small dark pill showing a range as "−0.62 – 0.58". It sits at the end of the axis name on item rows and at the end of the Sensitivity and Clamping headings on the advanced page. Clicking it turns it into two fields; Enter or leaving both commits, Escape cancels, and typed ends are clamped and ordered.
-- **CurveEditor.** The graph-mode editor: the curve is drawn from points Rust sampled, points are dragged or moved with arrow keys (Shift for bigger steps), and the live input and output are marked on it. The real output, the clamped curve, is the solid line; the curve through the points is drawn dashed in the same colour under it, so the dashes only show where the clamp cuts in. The live dot is this side's clamped output, without the L/R blend. On signed axes a Symmetric switch keeps the curve point-symmetric: the origin point is fixed and drawn faint, and every edit applies to a point and its mirror. Presets sit in a `Menu`.
+- **CopyPaste.** Two compact icon buttons next to a reset: copy (turns into a check for a moment) and paste. They use an in-memory, typed clipboard (`state/clipboard.svelte.ts`): a range pastes only into ranges and a curve only into curves, and only between axes of the same domain. The paste tooltip shows what would land. They sit on item rows, the Sensitivity and Clamping headings of Advanced mode, and the curve editor toolbar, where a pasted curve follows the editor's symmetry.
+- **RangeChip.** A small dark pill showing a range as "−0.62 – 0.58". It sits at the end of the axis name on item rows and at the end of the Sensitivity and Clamping headings of Advanced mode. Clicking it turns it into two fields; Enter or leaving both commits, Escape cancels, and typed ends are clamped and ordered.
+- **CurveEditor.** The graph-mode editor: the curve is drawn from points Rust sampled, points are dragged or moved with arrow keys (Shift for bigger steps), and the live input and output are marked on it. The real output, the clamped curve, is the solid line; the curve through the points is drawn dashed in the same colour under it, so the dashes only show where the clamp cuts in. The live dot is this side's clamped output, without the L/R blend. On signed axes a Symmetric switch keeps the curve point-symmetric: the origin point is fixed and drawn faint, and every edit applies to a point and its mirror. Presets sit in a `Menu`. It is at most 28 rem wide, centred with its tools under it, and those tools take two fixed lines when the editor is under 27 rem.
+- **Axes of Advanced mode.** `AdvancedPane` has one panel per side, with the axes side by side at equal widths and a line between them that takes width from neither. Under 40 rem of panel the axes stack. An axis in graph mode with 44 rem or more moves Filter and Clamp beside the curve, in a column of at least 22 rem, so a wide pane is not left empty. A range is a bar that simply grows, so it stays in one column.
 - **LookAroundOverlay.** The one full-window moment of the app. While a look-around job runs, the window is covered by a calm overlay with the countdown and a Cancel button, and the rest of the app is inert. It ends by itself when the job ends. Nothing else in the UI takes over the window.
 
 ## 8. Copy and i18n

@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Function map</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Outfit:wght@500&display=swap">
+<style>
+body{margin:0;background:#1c1a2a}
+</style>
+</helmet>
+<div style="min-height: 100vh; box-sizing: border-box; padding: 32px; background: #1c1a2a; color: #ece9f1; font-family: Inter, system-ui, sans-serif; font-size: 13px; line-height: 1.4">
+<div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; align-items: start">
+<sc-for list="{{groups}}" as="group" hint-placeholder-count="6">
+<section style="padding: 16px; border-radius: 14px; background: #262436">
+<h2 style="margin: 0 0 10px; font-family: Outfit, sans-serif; font-size: 18px; font-weight: 500">{{group.title}}</h2>
+<sc-for list="{{group.rows}}" as="row" hint-placeholder-count="6">
+<div style="display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 12px; padding: 7px 0">
+<span>{{row.from}}</span>
+<span style="color: {{row.color}}">{{row.to}}</span>
+</div>
+</sc-for>
+</section>
+</sc-for>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":1020}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const same = '#a29eb3';
+    const moved = '#cdc2da';
+    const rows = (list) => list.map(([from, to, changed]) => ({ from, to, color: changed ? moved : same }));
+    return {
+      groups: [
+        { title: 'Shell', rows: rows([
+          ['Title bar, window buttons', 'Slim title strip', true],
+          ['Status pill: device, state, fps', 'Session card in the rail', true],
+          ['Floating dock, four pages', 'Side rail, resizable and collapsible', true],
+          ['Action errors shown inline', 'Toast area', true],
+          ['New: app version capsule', 'Title strip', true],
+          ['Splash and startup errors', 'Unchanged'],
+          ['Look-around overlay', 'Unchanged'],
+          ['Tab crossfade, reduced motion', 'Unchanged']
+        ]) },
+        { title: 'Devices', rows: rows([
+          ['Device cards and selection', 'List column', true],
+          ['Connect, disconnect, without encryption', 'Detail header', true],
+          ['Pair, takeover and forget dialogs', 'Unchanged'],
+          ['Notices', 'Detail, under the tabs', true],
+          ['Address, ID, ping, last seen, used by', 'Overview tab', true],
+          ['Auto-connect, pair again, forget', 'Overview tab', true],
+          ['Device status popup, refresh', 'Status tab', true],
+          ['Manage sessions popup, revoke', 'Sessions tab', true]
+        ]) },
+        { title: 'Tracking', rows: rows([
+          ['Camera feeds, warnings, figures', 'Camera tiles', true],
+          ['Records and lost chunks (developer)', 'Camera tiles, developer mode', true],
+          ['Start, stop, restart, epoch', 'Capture bar and session card', true],
+          ['Pause tracking placeholder', 'Capture bar', true],
+          ['Camera settings popup', 'Right-hand panel', true],
+          ['Start and stop preview', 'Right-hand panel', true],
+          ['View: rotation, zoom, pad color', 'Right-hand panel', true],
+          ['Blanking, XCLK, sensor register', 'Right-hand panel, developer mode', true],
+          ['Capture settings popup', 'Right-hand panel, All target', true],
+          ['Crop popup', 'Unchanged, opened from the tile']
+        ]) },
+        { title: 'Calibration', rows: rows([
+          ['Item tiles', 'List column, resizable', true],
+          ['Status chips', 'Advanced and L/R, stacked', true],
+          ['Preview column, later', 'Under the list, resizable, collapsible, pause, larger view', true],
+          ['L/R sync, recenter, reset center', 'Detail, top', true],
+          ['Auto calibrate, undo', 'Detail, top', true],
+          ['Gaze views', 'Detail, top right', true],
+          ['Range bars, chips, copy, paste, reset', 'One panel per side', true],
+          ['Advanced page per side', 'Advanced mode, side switch', true],
+          ['Filter, curve editor, clamp', 'One panel per axis', true],
+          ['Load warning and retry', 'Detail, top', true]
+        ]) },
+        { title: 'Settings, device side', rows: rows([
+          ['Connection: search for devices', 'Devices, list column', true],
+          ['Device: name, LEDs, discovery, Wi-Fi power', 'Devices, Configuration tab', true],
+          ['Wi-Fi band, setup mode, band notices', 'Devices, Wi-Fi and encryption tab', true],
+          ['Data encryption', 'Devices, Wi-Fi and encryption tab', true],
+          ['Firmware update, device information', 'Devices, Firmware tab', true],
+          ['Device developer rows', 'Same tabs, developer mode', true]
+        ]) },
+        { title: 'Settings, app side', rows: rows([
+          ['Appearance: text size, motion, language', 'Settings, Appearance'],
+          ['Calibration: engine, filter, gaze actions', 'Settings, Calibration'],
+          ['Developer mode switch', 'Settings, Developer'],
+          ['Simulator, faults, statistics, log', 'Settings, Developer'],
+          ['Engine timing', 'Settings, Developer'],
+          ['Bound addresses', 'Settings, Developer', true]
+        ]) }
+      ]
+    };
+  }
+}
+</script>
+</body>
+</html>
