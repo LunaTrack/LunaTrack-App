@@ -1,4 +1,4 @@
-//! Tauri backend of the facial_v2 PC app.
+//! Tauri backend of the LunaTrack PC app.
 //!
 //! The app wraps the `client` crate. At startup it opens the client with its
 //! state under the app config directory, forwards every `ClientEvent` to the

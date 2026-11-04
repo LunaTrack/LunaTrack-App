@@ -5,7 +5,7 @@ import SlidersHorizontal from '@lucide/svelte/icons/sliders-horizontal'
 import type { Component } from 'svelte'
 import { m } from '$lib/paraglide/messages'
 
-/** One top-level page, shown in the dock and as the title of the window. */
+/** One top-level page, shown as a row of the side rail. */
 export interface NavItem {
     href: string
     icon: Component
@@ -28,9 +28,4 @@ export const NAV_ITEMS: readonly NavItem[] = [
  */
 export function isActive(pathname: string, href: string): boolean {
     return pathname === href || pathname.startsWith(`${href}/`)
-}
-
-/** The nav item a path belongs to, if any. */
-export function navItemFor(pathname: string): NavItem | undefined {
-    return NAV_ITEMS.find(item => isActive(pathname, item.href))
 }

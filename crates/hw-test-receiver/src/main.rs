@@ -1,4 +1,4 @@
-//! Board bring-up stage 7 receiver for the facial_v2 C5 hw-test firmware.
+//! Board bring-up stage 7 receiver for the LunaTrack C5 hw-test firmware.
 //!
 //! Finds the C5 by its control v2 `DISCOVERY` broadcast (or takes `--c5`), asks
 //! it for the records with the hw-test `STREAM` request and checks every record:
@@ -8,9 +8,9 @@
 //! second gives the rate, frames per second and decode discards of each camera;
 //! the latest frames are saved as PNG files for a visual check.
 //!
-//! The record layout is facial_v2_hdl `protocol/v2/DATA_RECORD.md`. The `STREAM`
-//! request is a hw-test message of the C5 firmware (facial_v2_c5
-//! `main/udp_forwarder.hpp`), not part of control v2.
+//! The record layout is `protocol/v2/DATA_RECORD.md` in the HDL repository. The `STREAM`
+//! request is a hw-test message of the C5 firmware
+//! (`main/udp_forwarder.hpp`), not part of control v2.
 
 use std::fs::{self, File};
 use std::io::{self, BufWriter, ErrorKind};

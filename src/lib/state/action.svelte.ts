@@ -1,4 +1,5 @@
 import { toError } from '../api/commands'
+import { toasts } from './toast.svelte'
 
 /** Tracks one asynchronous user action: whether it is running and the error from its last run. */
 export class Action {
@@ -26,5 +27,19 @@ export class Action {
         } finally {
             this.pending = false
         }
+    }
+
+    /**
+     * Run `fn` like `run`, and show a failure as a toast: for failures that are news only for a moment.
+     *
+     * @param fn The operation.
+     * @returns Its result, or undefined if it failed or was refused.
+     */
+    async runToast<T>(fn: () => Promise<T>): Promise<T | undefined> {
+        const result = await this.run(fn)
+
+        if (this.error !== null) toasts.error(this.error)
+
+        return result
     }
 }

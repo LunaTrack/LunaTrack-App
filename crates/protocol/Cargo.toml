@@ -1,7 +1,7 @@
 [package]
 name = "protocol"
 version = "0.1.0"
-description = "Wire formats for the facial_v2 data record (v2) and client-to-server (PC to C5) UDP control (v2)"
+description = "Wire formats for the LunaTrack data record (v2) and client-to-server (PC to C5) UDP control (v2)"
 edition = "2024"
 publish = false
 

@@ -6,7 +6,7 @@
     import { getLocale } from '$lib/paraglide/runtime'
     import { Action } from '$lib/state/action.svelte'
     import { update } from '$lib/state/update.svelte'
-    import { Badge, Button, ConfirmButton } from '$lib/ui'
+    import { Badge, Button, ConfirmButton, Panel } from '$lib/ui'
     import { formatRelative, shortId } from './devices'
 
     const load = new Action()
@@ -23,7 +23,8 @@
 
     /** Revoke one session, or all but the current one for null, and show what is left. */
     async function remove(sessionId: string | null) {
-        await revoke.run(() => revokeSession(sessionId))
+        // A failed revoke is news for a moment; the list is read again either way
+        await revoke.runToast(() => revokeSession(sessionId))
         await refresh()
     }
 
@@ -36,26 +37,28 @@
     })
 </script>
 
-<div class="group">
-    <div class="actions">
-        {#if others}
-            <ConfirmButton
-                label={m.sessions_revoke_others()}
-                confirmLabel={m.sessions_revoke_others_confirm()}
-                disabled={busy}
-                onConfirm={() => remove(null)}
-            />
-        {/if}
+<Panel>
+    {#snippet heading()}{m.sessions_heading()}{/snippet}
 
-        <Button size="sm" busy={load.pending} disabled={busy} onclick={refresh}>{m.sessions_refresh()}</Button>
-    </div>
+    {#snippet aside()}
+        <div class="actions">
+            {#if others}
+                <ConfirmButton
+                    label={m.sessions_revoke_others()}
+                    confirmLabel={m.sessions_revoke_others_confirm()}
+                    disabled={busy}
+                    onConfirm={() => remove(null)}
+                />
+            {/if}
+
+            <Button variant="secondary" size="sm" busy={load.pending} disabled={busy} onclick={refresh}
+                >{m.sessions_refresh()}</Button
+            >
+        </div>
+    {/snippet}
 
     {#if load.error}
         <p class="error" role="alert">{load.error}</p>
-    {/if}
-
-    {#if revoke.error}
-        <p class="error" role="alert">{revoke.error}</p>
     {/if}
 
     {#if sessions !== null}
@@ -92,14 +95,9 @@
             </tbody>
         </table>
     {/if}
-</div>
+</Panel>
 
 <style>
-    .group {
-        display: grid;
-        gap: var(--s-3);
-    }
-
     .actions {
         display: flex;
         flex-wrap: wrap;

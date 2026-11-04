@@ -25,6 +25,30 @@
 </SettingGroup>
 
 {#if settings.value.developerMode}
+    <SettingGroup title={m.settings_group_addresses()}>
+        {#if app.networkInfo}
+            <SettingRow label={m.settings_discovery_address()}>
+                {#snippet children()}
+                    <span class="num value">{app.networkInfo?.discoveryAddr}</span>
+                {/snippet}
+            </SettingRow>
+
+            <SettingRow label={m.settings_control_address()}>
+                {#snippet children()}
+                    <span class="num value">{app.networkInfo?.controlAddr}</span>
+                {/snippet}
+            </SettingRow>
+
+            <SettingRow label={m.settings_data_port()}>
+                {#snippet children()}
+                    <span class="num value">{app.networkInfo?.dataPort}</span>
+                {/snippet}
+            </SettingRow>
+        {:else}
+            <p class="note">{m.settings_addresses_unavailable()}</p>
+        {/if}
+    </SettingGroup>
+
     {#if app.buildInfo?.embeddedSim}
         <SimulatorGroup />
         <FaultsGroup />
@@ -42,5 +66,10 @@
 <style>
     .note {
         color: var(--ink-dim);
+    }
+
+    /* The addresses are there to be copied by hand */
+    .value {
+        user-select: text;
     }
 </style>

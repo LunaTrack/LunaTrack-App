@@ -14,6 +14,7 @@
     let busy = $state(false)
     let result = $state<string | null>(null)
     let error = $state<string | null>(null)
+    let denied = $state(false)
 
     /** A hexadecimal byte, or null if the text is not one. */
     function byte(text: string): number | null {
@@ -33,6 +34,7 @@
     async function access(op: () => Promise<{ value: unknown }[]>, describe: (value: number) => string) {
         busy = true
         error = null
+        denied = false
         result = null
 
         try {
@@ -40,7 +42,9 @@
             result = describe(rawRegValue(Number(reply?.value)))
         } catch (reason) {
             const failure = toConfigError(reason)
-            error = failure.reason === 'DENIED' ? m.config_raw_denied() : failure.text
+
+            if (failure.reason === 'DENIED') denied = true
+            else error = failure.text
         } finally {
             busy = false
         }
@@ -76,28 +80,21 @@
     </p>
 
     <div class="fields">
-        <Segmented
-            bind:value={page}
-            {disabled}
-            aria-label={m.config_raw_page()}
-            options={[
-                { value: '0', label: m.config_raw_page_n({ page: 0 }) },
-                { value: '1', label: m.config_raw_page_n({ page: 1 }) }
-            ]}
-        />
-
-        <span class="byte">
-            <TextInput
-                bind:value={register}
+        <div class="page">
+            <Segmented
+                bind:value={page}
                 {disabled}
-                placeholder={m.config_raw_register()}
-                aria-label={m.config_raw_register()}
+                aria-label={m.config_raw_page()}
+                options={[
+                    { value: '0', label: m.config_raw_page_n({ page: 0 }) },
+                    { value: '1', label: m.config_raw_page_n({ page: 1 }) }
+                ]}
             />
-        </span>
+        </div>
 
-        <span class="byte">
-            <TextInput bind:value {disabled} placeholder={m.config_raw_value()} aria-label={m.config_raw_value()} />
-        </span>
+        <TextInput bind:value={register} {disabled} placeholder={m.config_raw_register()} aria-label={m.config_raw_register()} />
+
+        <TextInput bind:value {disabled} placeholder={m.config_raw_value()} aria-label={m.config_raw_value()} />
 
         <Button variant="secondary" disabled={disabled || busy || registerByte === null} onclick={read}>
             {m.config_raw_read()}
@@ -114,6 +111,13 @@
         <p class="result num">{result}</p>
     {/if}
 
+    {#if denied}
+        <p class="error" role="alert">
+            <a href="/devices?tab=configuration">{m.config_raw_denied_action()}</a>
+            {m.config_raw_denied_where()}
+        </p>
+    {/if}
+
     {#if error !== null}
         <p class="error" role="alert">{error}</p>
     {/if}
@@ -121,6 +125,7 @@
 
 <style>
     .form {
+        container-type: inline-size;
         display: grid;
         gap: var(--s-2);
     }
@@ -132,15 +137,35 @@
         color: var(--warn);
     }
 
+    /* Narrow: the page, then the two bytes, then the two actions, each pair sharing its line evenly */
     .fields {
-        display: flex;
-        flex-wrap: wrap;
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
         align-items: center;
         gap: var(--s-2);
     }
 
-    .byte {
-        width: 6.5rem;
+    .page {
+        grid-column: 1 / -1;
+    }
+
+    .page :global(.lt-segmented) {
+        display: flex;
+    }
+
+    .page :global(.lt-segment) {
+        flex: 1;
+    }
+
+    /* Wide enough for everything on one line, where the bytes take what the rest leaves */
+    @container (min-width: 40rem) {
+        .fields {
+            grid-template-columns: auto repeat(2, minmax(0, 1fr)) auto auto;
+        }
+
+        .page {
+            grid-column: auto;
+        }
     }
 
     .hint {
@@ -155,5 +180,10 @@
     .error {
         color: var(--bad);
         font-size: var(--fs-sm);
+
+        & a {
+            color: inherit;
+            text-decoration: underline;
+        }
     }
 </style>

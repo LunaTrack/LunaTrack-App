@@ -54,7 +54,7 @@ impl TempFile {
     /// A unique path; the file is not created.
     pub fn new(tag: &str) -> Self {
         let name = format!(
-            "facial-sim-test-{tag}-{}-{}.json",
+            "lunatrack-sim-test-{tag}-{}-{}.json",
             std::process::id(),
             UNIQUE.fetch_add(1, Ordering::Relaxed)
         );

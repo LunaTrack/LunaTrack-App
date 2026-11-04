@@ -128,5 +128,5 @@ fn default_pc_name() -> String {
     ["COMPUTERNAME", "HOSTNAME"]
         .iter()
         .find_map(|name| std::env::var(name).ok().filter(|v| !v.is_empty()))
-        .unwrap_or_else(|| "facial-pc".to_owned())
+        .unwrap_or_else(|| "lunatrack-pc".to_owned())
 }

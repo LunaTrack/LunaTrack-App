@@ -1,7 +1,7 @@
 # Vendored protocol specification
 
 The files under `v2/` are verbatim copies of the shared protocol contract
-maintained in the facial_v2 HDL repository (`protocol/v2/`), which remains
+maintained in the HDL repository (`protocol/v2/`), which remains
 the authority. Do not edit them here; change the HDL repository first and
 re-vendor.
 

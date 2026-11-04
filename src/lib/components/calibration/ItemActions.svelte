@@ -1,0 +1,216 @@
+<script lang="ts">
+    import type { Action, Item, JobKind } from '$lib/api/types'
+    import { layoutLabel } from '$lib/calibration/labels'
+    import { m } from '$lib/paraglide/messages'
+    import { actionKey } from '$lib/state/calibration'
+    import { calibration } from '$lib/state/calibration.svelte'
+    import { toasts } from '$lib/state/toast.svelte'
+    import { Button, ValueSlider } from '$lib/ui'
+    import GazeView from './GazeView.svelte'
+    import RecenterButton from './RecenterButton.svelte'
+
+    type AutoAction = Extract<Action, { kind: 'autoCalibrate' }>
+
+    interface Props {
+        item: Item
+        /** Simple mode: automatic calibration only makes sense there, since it sets what Simple mode shows. */
+        simple: boolean
+    }
+
+    // The page keys this by item, so what the last job did never carries over to another item
+    let { item, simple }: Props = $props()
+
+    const itemCalib = $derived(calibration.itemCalib(item.id))
+    const sync = $derived(Math.round((itemCalib?.lrSync ?? 0) * 100))
+    const busy = $derived(calibration.job !== null)
+
+    const recenters = $derived(item.actions.filter(action => action.kind === 'recenter'))
+    const autos = $derived(item.actions.filter((action): action is AutoAction => action.kind === 'autoCalibrate'))
+
+    // What the last job did, kept after the snapshot stops carrying it, until the user changes something.
+    let lastJob = $state<{ kind: JobKind; ok: boolean; message: string | null } | null>(null)
+    let seen = false
+
+    $effect(() => {
+        const result = calibration.jobResult
+
+        if (!result) {
+            seen = false
+
+            return
+        }
+        if (seen) return
+
+        seen = true
+        lastJob = result
+    })
+
+    /** Forget what the last job did, because the user changed something since. */
+    export function clearResult() {
+        lastJob = null
+    }
+
+    // Each step of the drag is shown and previewed; the last one is saved
+    function dragSync(percent: number) {
+        clearResult()
+        calibration.preview({ kind: 'lrSync', item: item.id, value: percent / 100 }, message => toasts.error(message))
+    }
+
+    async function commitSync(percent: number) {
+        clearResult()
+
+        const error = await calibration.edit({ kind: 'lrSync', item: item.id, value: percent / 100 })
+        if (error) toasts.error(error)
+    }
+
+    async function resetCenter() {
+        clearResult()
+
+        const error = await calibration.edit({ kind: 'resetCenter', item: item.id })
+        if (error) toasts.error(error)
+    }
+
+    async function start(kind: JobKind) {
+        clearResult()
+
+        const error = await calibration.startJob(item.id, kind)
+        if (error) toasts.error(error)
+    }
+
+    async function undo() {
+        const error = await calibration.undoJob(item.id)
+
+        if (error) toasts.error(error)
+        else clearResult()
+    }
+
+    /** Whether the engine can run the action; automatic eyelid calibration has no job kind yet. */
+    function available(action: Action): boolean {
+        if (action.kind === 'autoCalibrate' && action.method === 'eyelid') return false
+
+        return calibration.isAvailable(item.id, actionKey(action))
+    }
+</script>
+
+{#if item.lrSync || item.actions.length > 0 || item.gazeView}
+    <div class="top">
+        <div class="controls">
+            {#if item.actions.length > 0}
+                <div class="buttons">
+                    {#each autos as action (actionKey(action))}
+                        <Button
+                            variant="primary"
+                            disabled={!simple || !available(action) || busy || action.method !== 'lookAround'}
+                            title={simple ? undefined : m.calib_auto_simple_only()}
+                            onclick={() => start('lookAround')}
+                        >
+                            {m.calib_action_auto()}
+                        </Button>
+                    {/each}
+
+                    {#each recenters as action (actionKey(action))}
+                        <RecenterButton item={item.id} disabled={!available(action)} />
+
+                        <Button variant="secondary" disabled={!available(action) || busy} onclick={resetCenter}>
+                            {m.calib_reset_center()}
+                        </Button>
+                    {/each}
+
+                    <!-- Offered only while the last job can be taken back -->
+                    <Button variant="quiet" disabled={!lastJob?.ok} onclick={undo}>{m.calib_undo()}</Button>
+
+                    {#each item.actions as action (actionKey(action))}
+                        {#if !available(action)}
+                            <span class="later">{m.calib_action_coming_later()}</span>
+                        {/if}
+                    {/each}
+                </div>
+            {/if}
+
+            <!-- A failed job leaves its reason here, since it is still true after the toast is gone -->
+            {#if lastJob?.kind === 'lookAround'}
+                <p class="result" class:problem={!lastJob.ok} role={lastJob.ok ? undefined : 'alert'}>
+                    {lastJob.ok ? m.calib_job_done() : (lastJob.message ?? m.calib_job_failed())}
+                </p>
+            {/if}
+
+            {#if item.lrSync}
+                <div class="sync">
+                    <span class="label">{m.calib_lr_sync()}</span>
+
+                    <ValueSlider
+                        value={sync}
+                        min={0}
+                        max={100}
+                        suffix="%"
+                        aria-label={m.calib_lr_sync()}
+                        onInput={dragSync}
+                        onCommit={commitSync}
+                    />
+                </div>
+            {/if}
+        </div>
+
+        {#if item.gazeView}
+            <div class="gaze">
+                {#each item.sides as side (side.id)}
+                    <GazeView side={side.id} label={layoutLabel(side.label)} />
+                {/each}
+            </div>
+        {/if}
+    </div>
+{/if}
+
+<style>
+    .top {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--s-4);
+    }
+
+    .controls {
+        display: flex;
+        flex: 1 1 20rem;
+        flex-direction: column;
+        justify-content: center;
+        gap: var(--s-4);
+        min-width: 0;
+    }
+
+    .buttons {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--s-2);
+    }
+
+    .sync {
+        display: flex;
+        align-items: center;
+        gap: var(--s-3);
+        max-width: 28rem;
+
+        & :global(.value-slider) {
+            flex: 1;
+        }
+    }
+
+    .later,
+    .result {
+        color: var(--ink-dim);
+        font-size: var(--fs-sm);
+    }
+
+    .result.problem {
+        color: var(--warn);
+    }
+
+    .gaze {
+        display: flex;
+        gap: var(--s-3);
+
+        & :global(figure) {
+            width: 132px;
+        }
+    }
+</style>

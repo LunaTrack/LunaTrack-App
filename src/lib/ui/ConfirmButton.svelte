@@ -11,6 +11,8 @@
         icon?: Snippet
         /** Icon only: a square button whose icon turns into a check while it waits. */
         compact?: boolean
+        /** The size of the buttons it stands beside. */
+        size?: 'sm' | 'md'
         disabled?: boolean
         /** Called on the second click, within `timeoutMs` of the first. */
         onConfirm: () => void
@@ -18,7 +20,16 @@
         timeoutMs?: number
     }
 
-    let { label, confirmLabel, icon, compact = false, disabled = false, onConfirm, timeoutMs = 3000 }: Props = $props()
+    let {
+        label,
+        confirmLabel,
+        icon,
+        compact = false,
+        size = 'sm',
+        disabled = false,
+        onConfirm,
+        timeoutMs = 3000
+    }: Props = $props()
 
     let armed = $state(false)
 
@@ -56,6 +67,7 @@
     class="confirm"
     class:armed
     class:compact
+    class:md={size === 'md'}
     {disabled}
     title={compact ? (armed ? confirmLabel : label) : undefined}
     aria-label={compact ? (armed ? confirmLabel : label) : undefined}
@@ -95,6 +107,11 @@
 
         &:hover:not(:disabled) {
             background: var(--twilight-hi);
+        }
+
+        &.md {
+            padding: var(--s-2) var(--s-4);
+            font-size: var(--fs-md);
         }
 
         /* Warn tone: the next click does something that cannot be taken back. Hover only deepens it. */

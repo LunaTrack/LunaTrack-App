@@ -8,7 +8,7 @@
     import { captureAvailability } from '$lib/state/reducer'
     import { settings } from '$lib/state/settings.svelte'
     import { cameraStatusLabel, captureLabel } from '$lib/state/status'
-    import { Button, Collapsible } from '$lib/ui'
+    import { Button, Collapsible, Panel } from '$lib/ui'
 
     const action = new Action()
 
@@ -49,10 +49,13 @@
     })
 </script>
 
-<div class="group">
-    <div class="actions">
-        <Button size="sm" busy={action.pending} disabled={!available} onclick={read}>{m.status_read()}</Button>
-    </div>
+<Panel>
+    {#snippet heading()}{m.status_heading()}{/snippet}
+
+    {#snippet aside()}
+        <Button variant="secondary" size="sm" busy={action.pending} disabled={!available} onclick={read}>{m.status_read()}</Button
+        >
+    {/snippet}
 
     {#if action.error}
         <p class="error" role="alert">{action.error}</p>
@@ -99,19 +102,9 @@
             </Collapsible>
         {/if}
     {/if}
-</div>
+</Panel>
 
 <style>
-    .group {
-        display: grid;
-        gap: var(--s-3);
-    }
-
-    .actions {
-        display: flex;
-        justify-content: flex-end;
-    }
-
     .error {
         color: var(--bad);
         font-size: var(--fs-sm);

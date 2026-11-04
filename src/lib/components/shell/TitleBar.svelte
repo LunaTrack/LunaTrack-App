@@ -5,17 +5,10 @@
     import X from '@lucide/svelte/icons/x'
     import { getCurrentWindow } from '@tauri-apps/api/window'
     import { onMount } from 'svelte'
-    import { page } from '$app/state'
     import { m } from '$lib/paraglide/messages'
-    import { navItemFor } from './nav'
-    import StatusPill from './StatusPill.svelte'
+    import VersionCapsule from './VersionCapsule.svelte'
 
     const appWindow = getCurrentWindow()
-
-    const title = $derived(navItemFor(page.url.pathname)?.label() ?? m.app_name())
-
-    // The Devices page shows the same information in full
-    const showPill = $derived(page.url.pathname !== '/devices')
 
     let maximized = $state(false)
 
@@ -45,67 +38,55 @@
 <!-- Only the element itself drags, so every non-button child carries the attribute too -->
 <header data-tauri-drag-region>
     <img class="logo" src="/logo/LunaColored.svg" alt="" data-tauri-drag-region />
-    <h1 data-tauri-drag-region>{title}</h1>
+    <h1 data-tauri-drag-region>{m.app_name()}</h1>
+
+    <VersionCapsule />
 
     <div class="gap" data-tauri-drag-region></div>
 
-    <!-- Caption buttons on top, the status pill under them, flush with the content's right edge -->
-    <div class="right" data-tauri-drag-region>
-        <div class="window-buttons">
-            <button type="button" aria-label={m.window_minimize()} onclick={() => appWindow.minimize()}>
-                <Minus size="1.1em" />
-            </button>
+    <div class="window-buttons">
+        <button type="button" aria-label={m.window_minimize()} onclick={() => appWindow.minimize()}>
+            <Minus size="1.1em" />
+        </button>
 
-            <button
-                type="button"
-                aria-label={maximized ? m.window_restore() : m.window_maximize()}
-                onclick={() => appWindow.toggleMaximize()}
-            >
-                {#if maximized}
-                    <Copy size="1em" />
-                {:else}
-                    <Square size="1em" />
-                {/if}
-            </button>
+        <button
+            type="button"
+            aria-label={maximized ? m.window_restore() : m.window_maximize()}
+            onclick={() => appWindow.toggleMaximize()}
+        >
+            {#if maximized}
+                <Copy size="1em" />
+            {:else}
+                <Square size="1em" />
+            {/if}
+        </button>
 
-            <button type="button" class="close" aria-label={m.window_close()} onclick={() => appWindow.close()}>
-                <X size="1.1em" />
-            </button>
-        </div>
-
-        {#if showPill}
-            <div class="pill">
-                <StatusPill />
-            </div>
-        {/if}
+        <button type="button" class="close" aria-label={m.window_close()} onclick={() => appWindow.close()}>
+            <X size="1.1em" />
+        </button>
     </div>
 </header>
 
 <style>
-    /* One soft level of depth, so the header reads as separate from content that scrolls below it */
     header {
-        position: relative;
-        z-index: 10;
         display: flex;
         align-items: center;
-        gap: var(--s-4);
+        gap: var(--s-2);
         height: var(--header-h);
-        padding-left: var(--gutter);
-        box-shadow: 0 6px 16px -10px color-mix(in oklab, black 70%, transparent);
+        padding-left: var(--s-3);
+        background: var(--void);
     }
 
-    /* Offsets tuned by eye: the mark's crescent sits off-centre in its square, and Gmarket Sans rides high */
     .logo {
-        height: 4.3rem;
-        margin-top: 5px;
-        margin-left: -18px;
+        height: 20px;
     }
 
+    /* Gmarket Sans reserves extra room below its letters, so centring its line box leaves them high; trimming the box to the capitals centres the letters themselves */
     h1 {
-        margin-top: 10px;
-        font-size: calc(var(--fs-3xl) + 0.3rem);
-        font-weight: 500;
-        letter-spacing: -0.02em;
+        font-size: var(--fs-md);
+        font-weight: 700;
+        line-height: 1;
+        text-box: trim-both cap alphabetic;
         white-space: nowrap;
     }
 
@@ -114,29 +95,17 @@
         align-self: stretch;
     }
 
-    .right {
-        display: flex;
-        flex-direction: column;
-        justify-content: space-between;
-        align-items: flex-end;
-        align-self: stretch;
-        padding-bottom: 7px;
-    }
-
-    /* Caption buttons keep the usual Windows size in the top corner, whatever the header height */
     .window-buttons {
         display: flex;
+        align-self: stretch;
     }
 
-    .pill {
-        margin-right: var(--gutter);
-    }
-
+    /* The buttons fill the strip, whatever its height */
     button {
         display: grid;
         place-items: center;
         width: 46px;
-        height: 36px;
+        height: 100%;
         padding: 0;
         border: 0;
         background: transparent;

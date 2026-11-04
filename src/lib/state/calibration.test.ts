@@ -3,6 +3,7 @@ import layoutJson from '../../../crates/calib/schema/default_layout.json'
 import type { Layout } from '../api/types'
 import {
     actionKey,
+    advancedSnapshot,
     applyEdit,
     axisParamsOf,
     defaultAxisParams,
@@ -11,6 +12,8 @@ import {
     findItem,
     formatRange,
     formatSigned,
+    restoreEdits,
+    simpleEdits,
     unavailableSet
 } from './calibration'
 
@@ -147,5 +150,61 @@ describe('formatRange', () => {
         expect(formatSigned(-0.624)).toBe('−0.62')
         expect(formatSigned(0.5, 1)).toBe('0.5')
         expect(formatRange([-0.62, 0.58])).toBe('−0.62 – 0.58')
+    })
+})
+
+describe('Simple and Advanced', () => {
+    const calibrationLayout = layoutJson as unknown as Layout
+    const gaze = findItem(calibrationLayout, 'gaze')!
+
+    // An item with everything only Advanced can set: a graph fit, a custom filter and a changed clamp.
+    function tuned() {
+        const calib = structuredClone(defaultCalibration(calibrationLayout).items.gaze)
+
+        calib.sides.left.mode = 'graph'
+        calib.sides.left.axes.x.filter = { mode: 'smooth', tuning: { kind: 'strength', value: 0.8 } }
+        calib.sides.left.axes.x.clamp = [-0.5, 0.5]
+
+        return calib
+    }
+
+    it('has nothing to undo for an item that only uses what Simple shows', () => {
+        // Such an item switches back without asking.
+        expect(simpleEdits(gaze, defaultCalibration(calibrationLayout).items.gaze)).toEqual([])
+    })
+
+    it('counts a graph fit, a custom filter and a changed clamp as advanced', () => {
+        const edits = simpleEdits(gaze, tuned())
+
+        expect(edits.map(edit => edit.kind)).toEqual(['axis', 'mode'])
+
+        const axisEdit = edits[0]
+        if (axisEdit.kind !== 'axis') throw new Error('expected an axis edit')
+
+        expect(axisEdit.params.filter.mode).toBe('inherit')
+        expect(axisEdit.params.clamp).toEqual([-1, 1])
+    })
+
+    it('brings back what Advanced held, and keeps a range edited on Simple', () => {
+        const before = tuned()
+        const snapshot = advancedSnapshot(gaze, before)
+
+        // A time on Simple: everything advanced undone, and the range changed there.
+        const simple = structuredClone(defaultCalibration(calibrationLayout).items.gaze)
+        simple.sides.left.axes.x.range = [-0.2, 0.2]
+
+        const edits = restoreEdits(gaze, simple, snapshot)
+        const axisEdit = edits.find(edit => edit.kind === 'axis' && edit.side === 'left' && edit.axis === 'x')
+
+        if (axisEdit?.kind !== 'axis') throw new Error('expected an axis edit')
+
+        expect(axisEdit.params.filter).toEqual(before.sides.left.axes.x.filter)
+        expect(axisEdit.params.clamp).toEqual([-0.5, 0.5])
+        expect(axisEdit.params.range).toEqual([-0.2, 0.2])
+        expect(edits).toContainEqual({ kind: 'mode', item: 'gaze', side: 'left', mode: 'graph' })
+    })
+
+    it('has nothing to bring back without a snapshot', () => {
+        expect(restoreEdits(gaze, tuned(), undefined)).toEqual([])
     })
 })

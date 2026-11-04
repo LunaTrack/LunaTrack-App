@@ -3,7 +3,7 @@
 
 use std::net::SocketAddr;
 
-use facial_v2_pc_lib::sim::{FaultsArg, loopback_target};
+use lunatrack_lib::sim::{FaultsArg, loopback_target};
 
 #[test]
 fn unspecified_discovery_address_becomes_loopback() {

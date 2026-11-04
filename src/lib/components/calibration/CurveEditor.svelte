@@ -1,4 +1,5 @@
 <script lang="ts">
+    import RotateCcw from '@lucide/svelte/icons/rotate-ccw'
     import { scaleLinear } from 'd3-scale'
     import { onMount } from 'svelte'
     import { sampleCurve } from '$lib/api/commands'
@@ -8,7 +9,7 @@
     import { m } from '$lib/paraglide/messages'
     import { calibration } from '$lib/state/calibration.svelte'
     import { domainRange } from '$lib/state/calibration'
-    import { Button, Menu, Switch } from '$lib/ui'
+    import { Button, IconButton, Menu, Switch } from '$lib/ui'
     import CopyPaste from './CopyPaste.svelte'
     import {
         insertAtWidestGap,
@@ -257,101 +258,145 @@
 </script>
 
 <div class="editor">
-    <div class="toolbar">
-        <Menu
-            label={m.calib_graph_preset()}
-            options={presets.map(p => ({ value: p.id, label: layoutLabel(p.labelKey) }))}
-            disabled={presets.length === 0}
-            onSelect={choosePreset}
-        />
+    <div class="body">
+        <!-- Double-clicking empty space adds a point; keyboard users have the Add point button instead -->
+        <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+        <svg bind:this={svg} viewBox="0 0 {size} {size}" role="group" aria-label={m.calib_graph_label()} ondblclick={onAdd}>
+            {#each quarters as q (q)}
+                <line class="grid" x1={xs(q)} y1={ys(lo)} x2={xs(q)} y2={ys(hi)} />
+                <line class="grid" x1={xs(lo)} y1={ys(q)} x2={xs(hi)} y2={ys(q)} />
+            {/each}
 
-        <Button size="sm" variant="quiet" onclick={addAtWidestGap}>{m.calib_graph_add_point()}</Button>
-        <Button size="sm" variant="quiet" onclick={reset}>{m.calib_graph_reset()}</Button>
+            <line class="diagonal" x1={xs(lo)} y1={ys(lo)} x2={xs(hi)} y2={ys(hi)} />
 
-        <!-- A pasted curve follows this editor's symmetry, like a preset does -->
-        <CopyPaste
-            kind="curve"
-            {domain}
-            label={m.calib_graph_heading()}
-            value={shown}
-            onPaste={pasted => onCommit(mirrored ? symmetrize(pasted) : pasted)}
-        />
-
-        {#if domain === 'signed' && onSymmetricChange}
-            <label class="symmetric">
-                <Switch checked={symmetric} onCheckedChange={setSymmetric} />
-                {m.calib_graph_symmetric()}
-            </label>
-        {/if}
-    </div>
-
-    <!-- Double-clicking empty space adds a point; keyboard users have the Add point button instead -->
-    <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-    <svg bind:this={svg} viewBox="0 0 {size} {size}" role="group" aria-label={m.calib_graph_label()} ondblclick={onAdd}>
-        {#each quarters as q (q)}
-            <line class="grid" x1={xs(q)} y1={ys(lo)} x2={xs(q)} y2={ys(hi)} />
-            <line class="grid" x1={xs(lo)} y1={ys(q)} x2={xs(hi)} y2={ys(q)} />
-        {/each}
-
-        <line class="diagonal" x1={xs(lo)} y1={ys(lo)} x2={xs(hi)} y2={ys(hi)} />
-
-        <!-- The real output (clamped) is solid; the curve as drawn by its points is dashed under it,
+            <!-- The real output (clamped) is solid; the curve as drawn by its points is dashed under it,
              so the dashes only show where the clamp cuts the curve off -->
-        {#if clampedLine}
-            <polyline class="curve unclamped" points={line} />
-            <polyline class="curve" points={clampedLine} />
-        {:else}
-            <polyline class="curve" points={line} />
-        {/if}
+            {#if clampedLine}
+                <polyline class="curve unclamped" points={line} />
+                <polyline class="curve" points={clampedLine} />
+            {:else}
+                <polyline class="curve" points={line} />
+            {/if}
 
-        {#if live}
-            <line class="marker" x1={xs(live.x)} y1={ys(lo)} x2={xs(live.x)} y2={ys(hi)} />
-            <circle class="live" cx={xs(live.x)} cy={ys(live.y)} r="4" />
-        {/if}
+            {#if live}
+                <line class="marker" x1={xs(live.x)} y1={ys(lo)} x2={xs(live.x)} y2={ys(hi)} />
+                <circle class="live" cx={xs(live.x)} cy={ys(live.y)} r="4" />
+            {/if}
 
-        {#each shown as point, index (index)}
-            <circle
-                class="point"
-                class:active={dragging === index}
-                class:fixed={mirrored && isOrigin(point)}
-                cx={xs(point.x)}
-                cy={ys(point.y)}
-                r={POINT_RADIUS}
-                tabindex="0"
-                role="slider"
-                aria-label={m.calib_graph_point({ number: index + 1 })}
-                aria-valuemin={lo}
-                aria-valuemax={hi}
-                aria-valuenow={point.y}
-                aria-valuetext={m.calib_graph_point_value({ x: fmt(point.x), y: fmt(point.y) })}
-                onpointerdown={event => onPointDown(event, index)}
-                onpointermove={event => onPointMove(event, index)}
-                onpointerup={() => onPointUp(index)}
-                onpointercancel={() => {
-                    dragging = null
-                    working = null
-                }}
-                oncontextmenu={event => {
-                    event.preventDefault()
-                    remove(index)
-                }}
-                onkeydown={event => onPointKey(event, index)}
-            />
-        {/each}
-    </svg>
+            {#each shown as point, index (index)}
+                <circle
+                    class="point"
+                    class:active={dragging === index}
+                    class:fixed={mirrored && isOrigin(point)}
+                    cx={xs(point.x)}
+                    cy={ys(point.y)}
+                    r={POINT_RADIUS}
+                    tabindex="0"
+                    role="slider"
+                    aria-label={m.calib_graph_point({ number: index + 1 })}
+                    aria-valuemin={lo}
+                    aria-valuemax={hi}
+                    aria-valuenow={point.y}
+                    aria-valuetext={m.calib_graph_point_value({ x: fmt(point.x), y: fmt(point.y) })}
+                    onpointerdown={event => onPointDown(event, index)}
+                    onpointermove={event => onPointMove(event, index)}
+                    onpointerup={() => onPointUp(index)}
+                    onpointercancel={() => {
+                        dragging = null
+                        working = null
+                    }}
+                    oncontextmenu={event => {
+                        event.preventDefault()
+                        remove(index)
+                    }}
+                    onkeydown={event => onPointKey(event, index)}
+                />
+            {/each}
+        </svg>
+
+        <div class="toolbar">
+            <div class="adding">
+                <Menu
+                    label={m.calib_graph_preset()}
+                    options={presets.map(p => ({ value: p.id, label: layoutLabel(p.labelKey) }))}
+                    disabled={presets.length === 0}
+                    onSelect={choosePreset}
+                />
+
+                <Button size="sm" variant="quiet" onclick={addAtWidestGap}>{m.calib_graph_add_point()}</Button>
+            </div>
+
+            {#if domain === 'signed' && onSymmetricChange}
+                <label class="symmetric">
+                    <Switch checked={symmetric} onCheckedChange={setSymmetric} />
+                    {m.calib_graph_symmetric()}
+                </label>
+            {/if}
+
+            <span class="tools">
+                <!-- A pasted curve follows this editor's symmetry, like a preset does -->
+                <CopyPaste
+                    kind="curve"
+                    {domain}
+                    label={m.calib_graph_heading()}
+                    value={shown}
+                    onPaste={pasted => onCommit(mirrored ? symmetrize(pasted) : pasted)}
+                />
+
+                <IconButton size="sm" aria-label={m.calib_graph_reset()} onclick={reset}>
+                    <RotateCcw size="1em" aria-hidden="true" />
+                </IconButton>
+            </span>
+        </div>
+    </div>
 </div>
 
 <style>
     .editor {
+        container-type: inline-size;
+    }
+
+    /* Square, so its width is capped: any larger and it dwarfs the controls. The spare width goes evenly to both sides */
+    .body {
         display: grid;
+        gap: var(--s-2);
+        max-width: 28rem;
+        margin-inline: auto;
+    }
+
+    .tools {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--s-1);
+    }
+
+    .adding {
+        display: flex;
+        align-items: center;
         gap: var(--s-2);
     }
 
+    /* Narrow: two fixed lines, so both axes of a side look the same instead of each wrapping where it happens to */
     .toolbar {
-        display: flex;
-        flex-wrap: wrap;
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
         align-items: center;
         gap: var(--s-2);
+    }
+
+    .adding {
+        grid-column: 1 / -1;
+    }
+
+    /* Wide enough for one line */
+    @container (min-width: 27rem) {
+        .toolbar {
+            display: flex;
+        }
+
+        .tools {
+            margin-left: auto;
+        }
     }
 
     svg {
@@ -425,7 +470,6 @@
         display: inline-flex;
         align-items: center;
         gap: var(--s-2);
-        margin-left: auto;
         color: var(--ink-dim);
         font-size: var(--fs-sm);
     }

@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use calib::{AxisParams, Global, JobKind, MapMode};
-use facial_v2_pc_lib::calibration::{CalibrationEdit, CalibrationService, LiveSnapshot, Runtime};
+use lunatrack_lib::calibration::{CalibrationEdit, CalibrationService, LiveSnapshot, Runtime};
 use tauri::ipc::{Channel, InvokeResponseBody};
 
 /// Removes the temp directory when the test ends, also on a panic.
@@ -13,7 +13,7 @@ struct TempDir(PathBuf);
 impl TempDir {
     fn new(name: &str) -> Self {
         let dir = std::env::temp_dir().join(format!(
-            "facial_v2_pc_calibration_{name}_{}",
+            "lunatrack_calibration_{name}_{}",
             std::process::id()
         ));
         let _ = std::fs::remove_dir_all(&dir);

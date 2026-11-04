@@ -24,7 +24,7 @@ async fn discovery_lists_the_simulator() {
     let devices = client.devices();
     assert_eq!(devices.len(), 1);
     assert_eq!(devices[0].device_id, format_device_id(&sim_id()));
-    assert_eq!(devices[0].name, "facial-sim");
+    assert_eq!(devices[0].name, "lunatrack-sim");
     assert!(!devices[0].paired && !devices[0].active && !devices[0].connected);
     wait_for(LIMIT, "the Discovered state", || {
         client.session().state == SessionState::Discovered

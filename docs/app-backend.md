@@ -63,7 +63,7 @@ Public re-exports (`lib.rs`) are: `Client`, `ClientConfig`, `Timing`, the two de
 | `probe_target` | `255.255.255.255:47531` | Destination of broadcast `PROBE`s. |
 | `control_bind` | `0.0.0.0:0` | Local control socket. Port 0 picks a free port. |
 | `data_bind` | `0.0.0.0:0` | Local data socket. The bound port is announced to the C5 as `data_port`. |
-| `pc_name` | `COMPUTERNAME`, else `HOSTNAME`, else `facial-pc` | Name sent in the handshake, truncated to 32 bytes. |
+| `pc_name` | `COMPUTERNAME`, else `HOSTNAME`, else `lunatrack-pc` | Name sent in the handshake, truncated to 32 bytes. |
 | `encrypt_data` | `true` | Asks for encrypted data records in the handshakes with a device not paired yet, and at every pairing; a paired device has its own flag. A connection that comes up plaintext is then refused (section 6.6). |
 | `ping_interval_ms` | `1000` | Interval between `PING`s. |
 | `offline_after_missed_pings` | `3` | Missed `PONG`s in a row before the device counts as offline. |
@@ -192,7 +192,7 @@ The control and session state use `std::sync::Mutex` values that are never held 
   "devices": [
     {
       "device_id": "53494dc500000001",
-      "name": "facial-sim",
+      "name": "lunatrack-sim",
       "session_id": "16 hex digits",
       "session_key": "64 hex digits",
       "last_addr": "127.0.0.1:47531",
@@ -789,7 +789,7 @@ The message has the form `cannot start the network client: I/O error: discovery:
   - `control_bind` on `127.0.0.1:0`;
   - `discovery_target` set to the client's discovery address, with an unspecified address changed to loopback (`loopback_target`), so `DISCOVERY` reaches the client without a broadcast;
   - the session store `sim-sessions.json` in the app config directory.
-- The simulator's device id is `53494dc500000001` (`sim::DEFAULT_DEVICE_ID`), and its name is `facial-sim`. The UI pairs with the key returned by `start_embedded_sim`.
+- The simulator's device id is `53494dc500000001` (`sim::DEFAULT_DEVICE_ID`), and its name is `lunatrack-sim`. The UI pairs with the key returned by `start_embedded_sim`.
 - The simulator's session store is a separate file. It is not reviewed here. The store of the simulator's own sessions is described in [sim-crate section 6.4](sim-crate.md#64-session-store).
 
 Typical sequence: `start_embedded_sim()` (returns the key), then `pair(id, key)`, then `start_capture()`. Faults are changed with `set_sim_faults`.
@@ -809,7 +809,7 @@ Scripts in [`package.json`](../package.json) that matter for M5 and M6:
 
 ### 11.1 Startup
 
-1. `main.rs` sets the Windows subsystem for release builds and calls `facial_v2_pc_lib::run()`.
+1. `main.rs` sets the Windows subsystem for release builds and calls `lunatrack_lib::run()`.
 2. `run()` calls `init_logging()`. The filter comes from `RUST_LOG`; the default is `info`, plus `debug` for the `client` crate in debug builds (section 11.6). Output goes to stderr with uptime timestamps and targets. A second initialization is ignored.
 3. The builder registers `setup`, then the invoke handler. The handler list depends on the feature (section 10.1).
 4. `setup` calls `build_state`:
@@ -869,8 +869,8 @@ RUST_LOG=info,client::packets=debug                 # only the control packets
 RUST_LOG=warn                                       # quiet
 ```
 
-For the `client` tests, set `FACIAL_TEST_LOG` (same filter syntax) and add
-`-- --nocapture`: `FACIAL_TEST_LOG=client=debug cargo test -p client --test capture -- --nocapture`.
+For the `client` tests, set `LUNATRACK_TEST_LOG` (same filter syntax) and add
+`-- --nocapture`: `LUNATRACK_TEST_LOG=client=debug cargo test -p client --test capture -- --nocapture`.
 
 | Level | What it shows |
 | --- | --- |
@@ -940,12 +940,12 @@ Counted from the sources (`#[test]` and `#[tokio::test]`).
 
 ```text
 cargo test -p client
-cargo test -p facial_v2_pc
-cargo test -p facial_v2_pc --features embedded-sim
+cargo test -p lunatrack
+cargo test -p lunatrack --features embedded-sim
 ```
 
 - `cargo test -p client` runs the 34 client tests (the soak test is ignored by default). The integration tests use real loopback sockets and the `sim` crate (a dev dependency).
-- `cargo test -p facial_v2_pc` runs `commands.rs` and `frames.rs`. `--features embedded-sim` adds `sim.rs`.
+- `cargo test -p lunatrack` runs `commands.rs` and `frames.rs`. `--features embedded-sim` adds `sim.rs`.
 - The brief gives about 6 s for the client suite. This review did not run it.
 
 ## 14. Known limitations and open items

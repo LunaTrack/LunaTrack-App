@@ -14,4 +14,14 @@ describe('isSection', () => {
     it('has a default that is a section', () => {
         expect(isSection(DEFAULT_SECTION)).toBe(true)
     })
+
+    // Property: the device-side sections moved to Devices, so their old addresses are unknown and fall back to the default.
+    it('rejects the sections that moved to Devices', () => {
+        for (const slug of ['connection', 'device', 'update']) expect(isSection(slug)).toBe(false)
+    })
+
+    // Property: Settings holds the app-level sections only, in the order the list shows them.
+    it('lists appearance, calibration and developer', () => {
+        expect(SECTIONS.map(section => section.slug)).toEqual(['appearance', 'calibration', 'developer'])
+    })
 })

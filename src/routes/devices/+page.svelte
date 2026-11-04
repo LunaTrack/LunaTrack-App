@@ -1,20 +1,48 @@
 <script lang="ts">
+    import { page } from '$app/state'
     import Antenna from '@lucide/svelte/icons/antenna'
     import RefreshCw from '@lucide/svelte/icons/refresh-cw'
-    import { onMount } from 'svelte'
+    import { onMount, untrack } from 'svelte'
     import { probe } from '$lib/api/commands'
     import DeviceCard from '$lib/components/devices/DeviceCard.svelte'
     import DeviceDetails from '$lib/components/devices/DeviceDetails.svelte'
-    import { resolveSelection } from '$lib/components/devices/devices'
-    import Page from '$lib/components/shell/Page.svelte'
+    import { DeviceForm } from '$lib/components/devices/deviceForm'
+    import { DeviceInfo } from '$lib/components/devices/deviceInfo.svelte'
+    import { isFormTab, resolveSelection } from '$lib/components/devices/devices'
+    import UnsavedDialog from '$lib/components/settings/UnsavedDialog.svelte'
     import { m } from '$lib/paraglide/messages'
     import { Action } from '$lib/state/action.svelte'
     import { client } from '$lib/state/client.svelte'
+    import { captureOf } from '$lib/state/config'
+    import { encryption } from '$lib/state/encryption.svelte'
     import { startup } from '$lib/state/startup.svelte'
     import { deviceStatus } from '$lib/state/status'
-    import { Button } from '$lib/ui'
+    import { update } from '$lib/state/update.svelte'
+    import { Button, SplitPane } from '$lib/ui'
 
     const search = new Action()
+
+    // Everything below that a tab's content would lose when the tab changes lives here, in what stays mounted:
+    // the form with its unsaved edits, the device information, and the tab itself.
+    const form = new DeviceForm()
+    const info = new DeviceInfo()
+
+    // Another page's link may ask for a form tab, such as the one that turns on what it needs.
+    const asked = page.url.searchParams.get('tab')
+
+    let tab = $state(asked !== null && isFormTab(asked) ? asked : 'overview')
+
+    let guard = $state<UnsavedDialog>()
+
+    // The two form tabs share one draft and its Apply bar, so only leaving both takes the edits out of view
+    function chooseTab(next: string) {
+        if (isFormTab(tab) && isFormTab(next)) tab = next
+        else guard?.leave(() => (tab = next))
+    }
+
+    function chooseDevice(next: string) {
+        if (next !== selectedId) guard?.leave(() => (chosen = next))
+    }
 
     // The user's pick; the default and a vanished pick are resolved below.
     let chosen = $state<string | null>(null)
@@ -25,108 +53,140 @@
     const selectedId = $derived(resolveSelection(client.devices, chosen))
     const selected = $derived(client.devices.find(d => d.deviceId === selectedId))
 
+    const sessionDevice = $derived(client.session?.deviceId ?? null)
+    const connected = $derived(captureOf(client.session) !== null)
+
+    // The device an update began on: the session may lose its device while that one restarts.
+    let updateDevice = $state<string | null>(null)
+
     onMount(() => {
         const timer = setInterval(() => (now = Date.now()), 15_000)
 
         return () => clearInterval(timer)
     })
+
+    // The edits and what was read belong to one device, so another one starts clean. Untracked: only a new device counts.
+    let formDevice: string | null = null
+
+    $effect(() => {
+        const next = sessionDevice
+
+        untrack(() => {
+            if (next === null) return
+
+            if (formDevice !== null && formDevice !== next) {
+                form.draft.discard()
+                info.reset()
+            }
+
+            formDevice = next
+        })
+    })
+
+    $effect(() => {
+        const phase = update.phase
+        const device = sessionDevice
+
+        untrack(() => {
+            if (phase === null) updateDevice = null
+            else if (updateDevice === null) updateDevice = device
+        })
+    })
+
+    // Each connection ends what the last policy change had to say. Untracked: its result arrives while connected.
+    $effect(() => {
+        void sessionDevice
+
+        if (connected) untrack(() => encryption.clear())
+    })
+
+    // Connecting while this page is open must load the values too.
+    $effect(() => {
+        if (connected) return form.store.acquire()
+    })
+
+    // Each connection may be to another device or another image, and so is each new update phase.
+    const phaseKind = $derived(update.phase?.kind)
+
+    $effect(() => {
+        void phaseKind
+        void sessionDevice
+
+        // Untracked: what the load itself changes must not start the next one.
+        if (connected) untrack(() => void info.refresh())
+    })
 </script>
 
-{#snippet searchButton(variant: 'quiet' | 'secondary')}
-    <Button {variant} busy={search.pending} onclick={() => search.run(probe)}>
-        {#snippet icon()}<RefreshCw size="1.1em" aria-hidden="true" />{/snippet}
-        {m.devices_search_again()}
-    </Button>
-{/snippet}
+<UnsavedDialog
+    bind:this={guard}
+    store={form.store}
+    draft={form.draft}
+    saveKeys={[]}
+    apply={form.apply}
+    warning={form.applyConfirm === null ? null : m.unsaved_band_warning()}
+    canSave={form.applyConfirm === null}
+/>
 
-<Page>
-    <!-- Without a selected device the list takes the full width, so the empty state centres in the window -->
-    <div class="layout" class:solo={!selected}>
+<SplitPane id="devices.list" defaultSize={280} min={260} max={420} label={m.devices_list_resize()}>
+    {#snippet pane()}
         <div class="list">
-            {#if client.devices.length > 0}
-                <header>
-                    <p class="count">
-                        {client.devices.length === 1
-                            ? m.devices_count_one()
-                            : m.devices_count_many({ count: client.devices.length })}
-                    </p>
-
-                    {@render searchButton('quiet')}
-                </header>
-            {/if}
-
-            {#if search.error}
-                <p class="problem" role="alert">{search.error}</p>
-            {/if}
-
             {#if startup.warning}
                 <p class="problem">{startup.warning}</p>
             {/if}
 
-            {#if client.devices.length > 0}
-                <div class="cards">
-                    {#each client.devices as device (device.deviceId)}
-                        <DeviceCard
-                            {device}
-                            status={deviceStatus(device, client.session)}
-                            selected={device.deviceId === selectedId}
-                            {now}
-                            onselect={() => (chosen = device.deviceId)}
-                        />
-                    {/each}
-                </div>
-            {:else}
-                <div class="empty">
-                    <Antenna size="5rem" aria-hidden="true" />
-
-                    <h2>{m.devices_empty_title()}</h2>
-                    <p>{m.devices_empty_body()}</p>
-
-                    {@render searchButton('secondary')}
-                </div>
-            {/if}
-        </div>
-
-        {#if selected}
-            <div class="side">
-                <!-- A new device starts with fresh action state -->
-                {#key selected.deviceId}
-                    <DeviceDetails device={selected} status={deviceStatus(selected, client.session)} {now} />
-                {/key}
+            <div class="cards">
+                {#each client.devices as device (device.deviceId)}
+                    <DeviceCard
+                        {device}
+                        status={deviceStatus(device, client.session)}
+                        selected={device.deviceId === selectedId}
+                        {now}
+                        onselect={() => chooseDevice(device.deviceId)}
+                    />
+                {/each}
             </div>
-        {/if}
-    </div>
-</Page>
+
+            <div class="search">
+                <Button busy={search.pending} onclick={() => search.runToast(probe)}>
+                    {#snippet icon()}<RefreshCw size="1.1em" aria-hidden="true" />{/snippet}
+                    {m.devices_search_again()}
+                </Button>
+            </div>
+        </div>
+    {/snippet}
+
+    {#if selected}
+        <!-- A new device starts with fresh action state -->
+        {#key selected.deviceId}
+            <DeviceDetails
+                device={selected}
+                status={deviceStatus(selected, client.session)}
+                {now}
+                {form}
+                {info}
+                {updateDevice}
+                bind:tab={() => tab, chooseTab}
+            />
+        {/key}
+    {:else}
+        <div class="empty">
+            <Antenna size="5rem" aria-hidden="true" />
+
+            <h2>{m.devices_empty_title()}</h2>
+            <p>{m.devices_empty_body()}</p>
+        </div>
+    {/if}
+</SplitPane>
 
 <style>
-    /* Fills what is left under the header and above the dock; each column scrolls on its own */
-    .layout {
-        display: grid;
-        grid-template-columns: minmax(0, 1fr) 22rem;
-        gap: var(--s-6);
-        height: calc(100vh - var(--header-h) - var(--page-top) - var(--dock-clearance));
-
-        &.solo {
-            grid-template-columns: minmax(0, 1fr);
-        }
-    }
-
+    /* The cards scroll on their own; Search again stays at the bottom */
     .list {
         display: flex;
         flex-direction: column;
-        gap: var(--s-4);
-        min-height: 0;
-    }
-
-    header {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: var(--s-4);
-    }
-
-    .count {
-        color: var(--ink-dim);
+        gap: var(--s-2);
+        height: 100%;
+        padding: var(--s-3);
+        background: var(--dusk);
     }
 
     .problem {
@@ -136,22 +196,31 @@
 
     .cards {
         display: grid;
-        grid-template-columns: repeat(auto-fill, minmax(18rem, 1fr));
+        flex: 1;
         align-content: start;
-        gap: var(--s-4);
+        gap: var(--s-2);
         min-height: 0;
         overflow-y: auto;
     }
 
-    /* Centred in the space the cards would fill */
+    .search {
+        display: grid;
+
+        & > :global(.lt-button) {
+            width: 100%;
+        }
+    }
+
+    /* Centred in the space the detail would fill */
     .empty {
-        flex: 1;
         display: grid;
         align-content: center;
         justify-items: center;
         gap: var(--s-3);
+        height: 100%;
         max-width: 30rem;
         margin-inline: auto;
+        padding: var(--s-6);
         text-align: center;
 
         & :global(svg) {
@@ -164,19 +233,6 @@
 
         & p {
             color: var(--ink-dim);
-        }
-
-        & :global(.lt-button) {
-            margin-top: var(--s-2);
-        }
-    }
-
-    .side {
-        min-height: 0;
-
-        & > :global(.panel) {
-            height: 100%;
-            overflow-y: auto;
         }
     }
 </style>

@@ -2,7 +2,7 @@
     "$schema": "https://schema.tauri.app/config/2",
     "productName": "LunaTrack",
     "version": "0.1.0",
-    "identifier": "dev.renna.facial_v2.pc",
+    "identifier": "dev.renna.lunatrack",
     "build": {
         "beforeDevCommand": "pnpm dev",
         "devUrl": "http://localhost:1420",
@@ -14,9 +14,9 @@
             {
                 "label": "main",
                 "title": "LunaTrack",
-                "width": 1280,
-                "height": 760,
-                "minWidth": 1024,
+                "width": 1440,
+                "height": 810,
+                "minWidth": 1400,
                 "minHeight": 640,
                 "center": true,
                 "decorations": false,

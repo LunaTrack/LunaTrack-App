@@ -1,5 +1,6 @@
 <script lang="ts">
     import type { Snippet } from 'svelte'
+    import { Panel } from '$lib/ui'
 
     interface Props {
         title: string
@@ -9,24 +10,24 @@
     let { title, children }: Props = $props()
 </script>
 
-<section>
-    <h2>{title}</h2>
+<!-- One surface per group; the panel draws the line under the heading -->
+<Panel>
+    {#snippet heading()}{title}{/snippet}
 
-    {@render children()}
-</section>
+    <div class="body">
+        {@render children()}
+    </div>
+</Panel>
 
 <style>
-    section {
+    .body {
         display: grid;
         gap: var(--s-4);
-
-        &:not(:first-child) {
-            padding-top: var(--s-6);
-            border-top: 1px solid var(--twilight);
-        }
     }
 
-    h2 {
-        font-size: var(--fs-xl);
+    /* A line between rows; the row's own padding mirrors the grid gap above it, so the line sits halfway */
+    .body > :global(* + .setting) {
+        padding-top: var(--s-4);
+        border-top: 1px solid var(--twilight-hi);
     }
 </style>

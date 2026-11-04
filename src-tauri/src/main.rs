@@ -2,5 +2,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
-    facial_v2_pc_lib::run()
+    lunatrack_lib::run()
 }

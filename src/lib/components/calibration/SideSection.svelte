@@ -1,35 +1,26 @@
 <script lang="ts">
-    import ChevronRight from '@lucide/svelte/icons/chevron-right'
-    import RotateCcw from '@lucide/svelte/icons/rotate-ccw'
-    import Settings2 from '@lucide/svelte/icons/settings-2'
-    import { Collapsible } from 'bits-ui'
-    import { goto } from '$app/navigation'
-    import type { Axis, Item, Side } from '$lib/api/types'
+    import type { Axis, CalibrationEdit, Item, Side } from '$lib/api/types'
     import { layoutLabel } from '$lib/calibration/labels'
-    import type { CalibrationEdit } from '$lib/api/types'
     import { m } from '$lib/paraglide/messages'
     import { calibration } from '$lib/state/calibration.svelte'
-    import { Badge, Button, ConfirmButton } from '$lib/ui'
+    import { toasts } from '$lib/state/toast.svelte'
+    import { Panel } from '$lib/ui'
+    import CopyPaste from './CopyPaste.svelte'
     import { liveAxis } from './live'
     import RangeBar from './RangeBar.svelte'
-    import CopyPaste from './CopyPaste.svelte'
     import RangeChip from './RangeChip.svelte'
+    import ResetButton from './ResetButton.svelte'
 
     interface Props {
         item: Item
         side: Side
-        /** Show the collapsible side header; single-side items show the axis rows only. */
+        /** Show the side's name as the panel heading; single-side items show the axis rows only. */
         header: boolean
         /** Called when the user changes something, so the page can drop a stale undo offer. */
         onEdit?: () => void
     }
 
     let { item, side, header, onEdit }: Props = $props()
-
-    let open = $state(true)
-    let error = $state<string | null>(null)
-
-    const graph = $derived(calibration.itemCalib(item.id)?.sides[side.id]?.mode === 'graph')
 
     /** The edit that sets the range of one axis, or undefined while the calibration is not there. */
     function rangeEdit(axis: Axis, range: [number, number]): CalibrationEdit | undefined {
@@ -44,7 +35,7 @@
         if (!edit) return
 
         onEdit?.()
-        calibration.preview(edit, message => (error = message))
+        calibration.preview(edit, message => toasts.error(message))
     }
 
     async function setRange(axis: Axis, range: [number, number]) {
@@ -52,189 +43,105 @@
         if (!edit) return
 
         onEdit?.()
-        error = await calibration.edit(edit)
+
+        const error = await calibration.edit(edit)
+        if (error) toasts.error(error)
     }
 
     async function resetAxis(axis: Axis) {
         onEdit?.()
-        error = await calibration.edit({ kind: 'resetAxis', item: item.id, side: side.id, axis: axis.id })
+
+        const error = await calibration.edit({ kind: 'resetAxis', item: item.id, side: side.id, axis: axis.id })
+        if (error) toasts.error(error)
     }
 </script>
 
-{#snippet rows()}
-    <div class="rows">
-        {#each item.axes as axis (axis.id)}
-            {@const params = calibration.axisParams(item.id, side.id, axis.id)}
-            {@const live = liveAxis(calibration.live, item.id, side.id, axis.id)}
+{#snippet sideName()}{layoutLabel(side.label)}{/snippet}
 
-            <div class="row">
-                <span class="name">
-                    <span class="axis">{layoutLabel(axis.label)}</span>
+<Panel heading={header ? sideName : undefined}>
+    {#each item.axes as axis (axis.id)}
+        {@const params = calibration.axisParams(item.id, side.id, axis.id)}
+        {@const live = liveAxis(calibration.live, item.id, side.id, axis.id)}
+        {@const name = layoutLabel(axis.label)}
 
-                    <!-- The range follows the handles while they are dragged; in graph mode the curve replaces it -->
-                    {#if !graph && params}
-                        <RangeChip
-                            value={params.range}
-                            domain={axis.domain}
-                            label={m.calib_range_label({ axis: layoutLabel(axis.label) })}
-                            onCommit={range => setRange(axis, range)}
-                        />
-                    {/if}
-                </span>
+        <div class="row">
+            <span class="name">{name}</span>
 
-                <span class="separator" aria-hidden="true"></span>
-
-                <div class="bar">
-                    <RangeBar
+            <!-- The range follows the handles while they are dragged -->
+            <span class="chip">
+                {#if params}
+                    <RangeChip
+                        value={params.range}
                         domain={axis.domain}
-                        range={graph ? undefined : params?.range}
-                        clamp={params?.clamp}
-                        live={live ? { filtered: live.filtered, final: live.final } : null}
-                        label={m.calib_range_label({ axis: layoutLabel(axis.label) })}
-                        onInput={range => previewRange(axis, range)}
+                        label={m.calib_range_label({ axis: name })}
                         onCommit={range => setRange(axis, range)}
                     />
+                {/if}
+            </span>
 
-                    {#if graph}
-                        <Badge tone="moon">{m.calib_badge_graph()}</Badge>
-                    {/if}
-                </div>
-
-                <span class="reset">
-                    {#if !graph && params}
-                        <CopyPaste
-                            kind="range"
-                            domain={axis.domain}
-                            label={m.calib_sensitivity()}
-                            value={params.range}
-                            onPaste={range => setRange(axis, range)}
-                        />
-                    {/if}
-
-                    <ConfirmButton
-                        compact
-                        label={m.calib_reset()}
-                        confirmLabel={m.calib_reset_confirm()}
-                        onConfirm={() => resetAxis(axis)}
-                    >
-                        {#snippet icon()}<RotateCcw size="1em" aria-hidden="true" />{/snippet}
-                    </ConfirmButton>
-                </span>
+            <div class="bar">
+                <RangeBar
+                    domain={axis.domain}
+                    range={params?.range}
+                    clamp={params?.clamp}
+                    live={live ? { filtered: live.filtered, final: live.final } : null}
+                    label={m.calib_range_label({ axis: name })}
+                    onInput={range => previewRange(axis, range)}
+                    onCommit={range => setRange(axis, range)}
+                />
             </div>
-        {/each}
 
-        {#if error}
-            <p class="error" role="alert">{error}</p>
-        {/if}
-    </div>
-{/snippet}
+            <span class="tools">
+                {#if params}
+                    <CopyPaste
+                        kind="range"
+                        domain={axis.domain}
+                        label={m.calib_range_label({ axis: name })}
+                        value={params.range}
+                        onPaste={range => setRange(axis, range)}
+                    />
+                {/if}
 
-{#if header}
-    <Collapsible.Root bind:open>
-        <div class="head">
-            <Collapsible.Trigger class="side-trigger">
-                <ChevronRight size="1em" class="chevron" aria-hidden="true" />
-                {layoutLabel(side.label)}
-            </Collapsible.Trigger>
-
-            {#if item.advanced}
-                <Button size="sm" variant="secondary" onclick={() => goto(`/calibration/${item.id}/${side.id}/advanced`)}>
-                    {#snippet icon()}<Settings2 size="1em" aria-hidden="true" />{/snippet}
-                    {m.calib_advanced()}
-                </Button>
-            {/if}
+                <ResetButton
+                    label={m.calib_reset_axis({ axis: name })}
+                    confirmLabel={m.calib_reset_confirm()}
+                    onConfirm={() => resetAxis(axis)}
+                />
+            </span>
         </div>
-
-        <Collapsible.Content class="side-content">
-            {@render rows()}
-        </Collapsible.Content>
-    </Collapsible.Root>
-{:else}
-    {@render rows()}
-{/if}
+    {/each}
+</Panel>
 
 <style>
-    .head {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: var(--s-3);
-    }
-
-    /* Same look as the shared Collapsible, but the header also holds a button, which a trigger cannot contain */
-    :global(.side-trigger) {
-        display: flex;
-        align-items: center;
-        gap: var(--s-2);
-        padding: var(--s-1) 0;
-        border: 0;
-        background: transparent;
-        color: var(--ink);
-        font-family: var(--font-display);
-        font-weight: 500;
-
-        &:hover {
-            color: var(--moon);
-        }
-
-        & :global(.chevron) {
-            color: var(--ink-dim);
-            transition: rotate 120ms var(--ease);
-        }
-
-        &[data-state='open'] :global(.chevron) {
-            rotate: 90deg;
-        }
-    }
-
-    :global(.side-content) {
-        padding-top: var(--s-2);
-    }
-
-    .rows {
-        display: grid;
-        gap: var(--s-3);
-    }
-
-    /* The bar is taller than its track (handles and bubbles stand above it), so the name, separator and reset
-       are boxes as tall as the track at the bottom of the row: their centres line up with the track's */
+    /* The bar is taller than its track (handles and bubbles stand above it), so the name, chip and tools are
+       boxes as tall as the track at the bottom of the row: their centres line up with the track's */
     .row {
         --track: 1.1rem;
 
         display: grid;
-        grid-template-columns: 13rem auto minmax(0, 1fr) auto;
+        grid-template-columns: minmax(4.5rem, 7rem) 6.5rem minmax(0, 1fr) auto;
         align-items: end;
-        gap: var(--s-4);
+        gap: var(--s-3);
+        padding-bottom: var(--s-1);
     }
 
-    .separator {
-        width: 1px;
-        height: var(--track);
-        background: var(--ink-faint);
-        opacity: 0.5;
-    }
-
-    .reset {
+    .name,
+    .chip,
+    .tools {
         display: flex;
         align-items: center;
         height: var(--track);
     }
 
-    /* The range sits at the end of the name column, so it lines up from row to row */
     .name {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: var(--s-2);
-        height: var(--track);
-        color: var(--ink-dim);
-        font-size: var(--fs-sm);
-    }
-
-    .axis {
+        min-width: 0;
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
+    }
+
+    .chip {
+        justify-content: center;
     }
 
     .bar {
@@ -248,8 +155,7 @@
         }
     }
 
-    .error {
-        color: var(--warn);
-        font-size: var(--fs-sm);
+    .tools {
+        gap: 2px;
     }
 </style>

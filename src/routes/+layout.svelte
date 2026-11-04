@@ -3,14 +3,16 @@
     import { onMount } from 'svelte'
     import { onNavigate } from '$app/navigation'
     import LookAroundOverlay from '$lib/components/calibration/LookAroundOverlay.svelte'
-    import Dock from '$lib/components/shell/Dock.svelte'
+    import Rail from '$lib/components/shell/Rail.svelte'
     import Splash from '$lib/components/shell/Splash.svelte'
     import TitleBar from '$lib/components/shell/TitleBar.svelte'
     import { installDevMock } from '$lib/mock'
     import { reducedMotion } from '$lib/motion'
+    import { m } from '$lib/paraglide/messages'
     import { calibration } from '$lib/state/calibration.svelte'
     import { settings } from '$lib/state/settings.svelte'
     import { startup } from '$lib/state/startup.svelte'
+    import { SplitPane, Toaster } from '$lib/ui'
 
     let { children } = $props()
 
@@ -48,11 +50,28 @@
         <div class="shell" inert={calibration.job?.kind === 'lookAround'}>
             <TitleBar />
 
-            <main>
-                {@render children()}
-            </main>
+            <SplitPane
+                id="rail"
+                defaultSize={184}
+                min={148}
+                max={280}
+                collapseAt={108}
+                collapsedSize={64}
+                label={m.rail_resize()}
+            >
+                {#snippet pane({ collapsed })}
+                    <Rail {collapsed} />
+                {/snippet}
 
-            <Dock />
+                <!-- Positioned, so the toasts stay in the corner while the page scrolls -->
+                <div class="content">
+                    <main>
+                        {@render children()}
+                    </main>
+
+                    <Toaster />
+                </div>
+            </SplitPane>
         </div>
 
         <LookAroundOverlay />
@@ -68,8 +87,14 @@
         height: 100vh;
     }
 
-    /* Pages scroll inside this region, so the header and dock never move */
+    .content {
+        position: relative;
+        height: 100%;
+    }
+
+    /* Pages scroll inside this region, so the title strip, the rail and the toasts never move */
     main {
+        height: 100%;
         overflow-y: auto;
         view-transition-name: page;
     }

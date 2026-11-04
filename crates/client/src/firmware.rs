@@ -71,7 +71,7 @@ pub fn firmware_identity(image: &[u8]) -> Option<String> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ImageRefusal {
     /// It is not an ESP-IDF application image.
-    #[error("this file is not a firmware update for this device (use facial_v2.bin)")]
+    #[error("this file is not a firmware update for this device (use lunatrack.bin)")]
     NotAnApp,
 
     /// The version in it cannot be read.

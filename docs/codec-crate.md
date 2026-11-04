@@ -69,7 +69,7 @@ from `poll`.
 | `CHUNK_BYTES` | 1400 | Payload of one data record, and the chunk size |
 
 The HDL repository is the source of truth: `docs/SHARED_IMAGE_CODEC.md` and
-`logic/sim/verilator/codec_reference.hpp` in `facial_v2_hdl`. The constants and
+`logic/sim/verilator/codec_reference.hpp` in the HDL repository. The constants and
 the encoder are ported from them.
 
 ### Per-pixel coding

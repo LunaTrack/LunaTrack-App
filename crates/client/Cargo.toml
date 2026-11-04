@@ -3,7 +3,7 @@ name = "client"
 version = "0.1.0"
 edition = "2024"
 publish = false
-description = "PC-side networking core of facial_v2: discovery, pairing, control session and the threaded camera receive pipeline (no UI dependency)"
+description = "PC-side networking core of LunaTrack: discovery, pairing, control session and the threaded camera receive pipeline (no UI dependency)"
 
 [dependencies]
 protocol = { path = "../protocol" }

@@ -15,7 +15,7 @@ export interface DeviceStatus {
     kind: DeviceStatusKind
 }
 
-/** Content of the header status pill. */
+/** Content of the session card. */
 export interface SessionSummary {
     tone: Tone
     /** The session's device, or null when there is none. */

@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Samples the memory of the running facial_v2 app for the M7 memory check.
+    Samples the memory of the running LunaTrack app for the M7 memory check.
 
 .DESCRIPTION
     Prints one line per interval: the backend process (private bytes, working
@@ -15,7 +15,7 @@
 param(
     [int]$IntervalSec = 30,
     [int]$Count = 40,
-    [string]$ProcessName = 'facial_v2_pc',
+    [string]$ProcessName = 'lunatrack',
     [string]$CsvPath = ''
 )
 

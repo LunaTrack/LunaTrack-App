@@ -1,82 +1,97 @@
 <script lang="ts">
     import { onMount, type Snippet } from 'svelte'
-    import Page from '$lib/components/shell/Page.svelte'
+    import ItemList from '$lib/components/calibration/ItemList.svelte'
     import { m } from '$lib/paraglide/messages'
+    import { simpleEdits } from '$lib/state/calibration'
     import { calibration } from '$lib/state/calibration.svelte'
-    import { Button, Panel } from '$lib/ui'
+    import { settings } from '$lib/state/settings.svelte'
+    import { Button, SplitPane } from '$lib/ui'
 
     let { children }: { children: Snippet } = $props()
 
     let retrying = $state(false)
 
+    // Simple mode holds nothing it does not show, so an item that holds more (a file from before the switch existed)
+    // counts as Advanced. A failed save only means this is worked out again next time.
+    async function load() {
+        await calibration.load()
+
+        const held = (calibration.layout?.groups ?? [])
+            .flatMap(group => group.items)
+            .filter(item => item.advanced && !settings.isAdvanced(item.id))
+            .filter(item => simpleEdits(item, calibration.itemCalib(item.id)).length > 0)
+            .map(item => item.id)
+
+        if (held.length > 0) void settings.update({ advancedItems: [...settings.value.advancedItems, ...held] })
+    }
+
     onMount(() => {
-        void calibration.load()
+        void load()
     })
 
     async function retry() {
         retrying = true
-        await calibration.load()
+        await load()
         retrying = false
     }
 </script>
 
-<Page>
-    <div class="layout">
-        <aside>
-            <Panel>
-                {#snippet heading()}{m.calib_preview_heading()}{/snippet}
+<!-- Neither the list nor the detail can show before the layout is there, so the whole workbench waits for it -->
+{#if calibration.loaded}
+    <SplitPane id="calibration.list" defaultSize={232} min={180} max={380} label={m.calib_list_resize()}>
+        {#snippet pane()}
+            <ItemList />
+        {/snippet}
 
-                <p class="quiet">{m.calib_preview_later()}</p>
-            </Panel>
-        </aside>
-
-        <div class="content">
+        <div class="detail">
             {#if calibration.warning}
                 <p class="warning">{m.calib_using_builtin({ warning: calibration.warning })}</p>
             {/if}
 
-            {#if calibration.loaded}
+            <div class="body">
                 {@render children()}
-            {:else if calibration.error}
-                <div class="failed" role="alert">
-                    <p>{m.calib_load_failed()}</p>
-                    <p class="quiet">{calibration.error}</p>
-
-                    <Button busy={retrying} onclick={retry}>{m.calib_retry()}</Button>
-                </div>
-            {:else}
-                <p class="quiet">{m.calib_loading()}</p>
-            {/if}
+            </div>
         </div>
+    </SplitPane>
+{:else}
+    <div class="state">
+        {#if calibration.error}
+            <div class="failed" role="alert">
+                <p>{m.calib_load_failed()}</p>
+                <p class="quiet">{calibration.error}</p>
+
+                <Button busy={retrying} onclick={retry}>{m.calib_retry()}</Button>
+            </div>
+        {:else}
+            <p class="quiet">{m.calib_loading()}</p>
+        {/if}
     </div>
-</Page>
+{/if}
 
 <style>
-    /* Fills what is left under the header and above the dock; only the content column scrolls.
-       The preview column is about 1.3 times wider than a plain side panel, since it will show the face. */
-    .layout {
-        display: grid;
-        grid-template-columns: minmax(18rem, 23.5rem) minmax(0, 1fr);
-        gap: var(--s-6);
-        height: calc(100vh - var(--header-h) - var(--page-top) - var(--dock-clearance));
-    }
-
-    aside {
-        min-height: 0;
-    }
-
-    .content {
+    /* The page below scrolls by itself; this column only stacks the warning above it */
+    .detail {
         display: flex;
         flex-direction: column;
-        gap: var(--s-4);
+        height: 100%;
+    }
+
+    .body {
+        flex: 1;
         min-height: 0;
-        overflow-y: auto;
-        padding-right: var(--s-2);
     }
 
     .warning {
+        flex: none;
+        padding: var(--s-3) var(--s-6) 0;
         color: var(--warn);
         font-size: var(--fs-sm);
+    }
+
+    .state {
+        height: 100%;
+        padding: var(--s-6);
+        overflow-y: auto;
     }
 
     .quiet {

@@ -54,7 +54,7 @@ fn device_info_reports_the_simulator_identity() {
     let info = info(&mut pc);
 
     assert_eq!(info.device_id, DEFAULT_DEVICE_ID);
-    assert_eq!(info.name, "facial-sim");
+    assert_eq!(info.name, "lunatrack-sim");
     assert_eq!(info.c5_identity, DEFAULT_FIRMWARE);
     assert_eq!(info.ag32_identity, "sim-ag32.00000000");
     assert_eq!(info.reset_reason, 1);

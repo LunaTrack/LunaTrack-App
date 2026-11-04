@@ -279,7 +279,7 @@ mod tests {
     /// A unique scratch directory under the OS temp directory.
     fn scratch(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
-            "facial-client-registry-{tag}-{}-{}",
+            "lunatrack-client-registry-{tag}-{}-{}",
             std::process::id(),
             crate::util::unix_ms()
         ));

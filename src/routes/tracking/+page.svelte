@@ -1,29 +1,55 @@
 <script lang="ts">
-    import Page from '$lib/components/shell/Page.svelte'
-    import CameraCard from '$lib/components/tracking/CameraCard.svelte'
-    import CapturePanel from '$lib/components/tracking/CapturePanel.svelte'
+    import CameraTile from '$lib/components/tracking/CameraTile.svelte'
+    import CaptureBar from '$lib/components/tracking/CaptureBar.svelte'
+    import SettingsPanel from '$lib/components/tracking/SettingsPanel.svelte'
     import { m } from '$lib/paraglide/messages'
+    import { SplitPane } from '$lib/ui'
 
     // Camera streams 0 to 2 in head order
-    const cameras = [() => m.tracking_left_eye(), () => m.tracking_right_eye(), () => m.tracking_lower_face()]
+    const cameras = $derived([m.tracking_left_eye(), m.tracking_right_eye(), m.tracking_lower_face()])
+
+    // The camera the settings panel shows, which the tiles and the panel's switch both change. Null is the Global target.
+    let selected = $state<number | null>(0)
+
+    let panel = $state<SettingsPanel>()
 </script>
 
-<Page>
-    <div class="grid">
-        {#each cameras as title, stream (stream)}
-            <CameraCard {stream} title={title()} />
-        {/each}
+<SplitPane id="tracking.panel" side="end" defaultSize={360} min={360} max={520} label={m.tracking_panel_resize()}>
+    {#snippet pane()}
+        <SettingsPanel bind:this={panel} bind:selected titles={cameras} />
+    {/snippet}
 
-        <CapturePanel />
+    <div class="main">
+        <h1>{m.nav_tracking()}</h1>
+
+        <div class="tiles">
+            {#each cameras as title, stream (stream)}
+                <CameraTile {stream} {title} selected={selected === stream} onSelect={() => panel?.choose(stream)} />
+            {/each}
+        </div>
+
+        <CaptureBar />
     </div>
-</Page>
+</SplitPane>
 
 <style>
-    .grid {
-        display: grid;
-        /* Capture narrows before the cameras do, so its controls never leave the screen */
-        grid-template-columns: repeat(3, minmax(0, 1fr)) minmax(12rem, 0.8fr);
+    /* The page scrolls here, beside the panel, which scrolls on its own */
+    .main {
+        display: flex;
+        flex-direction: column;
         gap: var(--s-4);
-        align-items: start;
+        height: 100%;
+        padding: var(--s-5) var(--s-5) var(--s-6) var(--s-6);
+        overflow-y: auto;
+    }
+
+    h1 {
+        font-size: var(--fs-xl);
+    }
+
+    .tiles {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+        gap: var(--s-3);
     }
 </style>

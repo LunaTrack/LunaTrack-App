@@ -2,7 +2,6 @@
     import { getLocale } from '$lib/paraglide/runtime'
     import { m } from '$lib/paraglide/messages'
     import type { DeviceView } from '$lib/api/types'
-    import { client } from '$lib/state/client.svelte'
     import { statusLabel, type DeviceStatus } from '$lib/state/status'
     import { Badge } from '$lib/ui'
     import { formatRelative, lastSeenMs, shortId } from './devices'
@@ -19,9 +18,6 @@
     let { device, status, selected, now, onselect }: Props = $props()
 
     const seen = $derived(lastSeenMs(device, now))
-
-    // Only the connected device has a measured round trip.
-    const ping = $derived(device.connected ? (client.stats?.control.pingRttMs ?? null) : null)
 </script>
 
 <button type="button" class="card" aria-pressed={selected} onclick={onselect}>
@@ -30,46 +26,47 @@
         <Badge tone={status.tone}>{statusLabel(status.kind)}</Badge>
     </span>
 
-    <span class="live">
-        {#if ping !== null}
-            <span class="num">{m.devices_card_ping({ ms: ping.toFixed(1) })}</span>
-        {/if}
-        {#if seen !== null}
-            <span>{m.devices_last_seen({ when: formatRelative(seen, now, getLocale()) })}</span>
-        {/if}
-    </span>
-
-    <span class="ids num">
-        {#if device.addr !== null}<span>{device.addr}</span>{/if}
+    <span class="meta num">
+        <span>{device.addr ?? m.devices_card_no_address()}</span>
         <span>{shortId(device.deviceId)}</span>
     </span>
+
+    {#if seen !== null}
+        <span class="seen">{m.devices_last_seen({ when: formatRelative(seen, now, getLocale()) })}</span>
+    {/if}
 </button>
 
 <style>
+    /* The track gives way to the card's width, so a long name ends in its ellipsis instead of widening the card */
     .card {
         display: grid;
+        grid-template-columns: minmax(0, 1fr);
         align-content: start;
-        gap: var(--s-2);
-        padding: var(--s-4);
+        gap: var(--s-1);
+        width: 100%;
+        padding: var(--s-3);
         border: 0;
-        border-radius: var(--r-panel);
-        background: var(--dusk);
+        border-radius: var(--r-control);
+        background: var(--twilight);
         color: var(--ink);
         text-align: left;
         transition: background-color 120ms var(--ease);
 
         &:hover {
-            background: color-mix(in oklab, var(--twilight) 55%, var(--dusk));
+            background: var(--twilight-hi);
         }
 
-        /* The ring is an inset shadow so the card keeps its size and has no border */
+        /* After the hover rule, so a selected card keeps its tint under the pointer */
         &[aria-pressed='true'] {
-            background: var(--twilight);
-            box-shadow: inset 0 0 0 2px var(--moon);
+            background: var(--moon-soft);
+
+            & .name {
+                color: var(--moon);
+            }
         }
     }
 
-    /* Name and badge share the first row, as in the details panel */
+    /* Name and badge share the first row, as in the detail header */
     .top {
         display: flex;
         align-items: center;
@@ -87,33 +84,26 @@
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
-        font-family: var(--font-display);
-        font-size: var(--fs-lg);
-        letter-spacing: -0.02em;
-        line-height: 1.15;
+        font-weight: 500;
     }
 
-    .ids {
+    /* Address and short id: a dot between them, and the pair may wrap in the narrow list */
+    .meta {
         display: flex;
         flex-wrap: wrap;
-        gap: var(--s-1) var(--s-3);
-        color: var(--ink-faint);
-        font-size: var(--fs-xs);
-    }
-
-    .live {
-        display: flex;
-        flex-wrap: wrap;
-        gap: var(--s-1) var(--s-3);
-        min-height: 1lh;
+        gap: 0 var(--s-2);
         color: var(--ink-dim);
         font-size: var(--fs-xs);
 
-        /* A bar between ping and last seen; the empty alt text keeps screen readers from reading it */
         & > * + *::before {
-            content: '|' / '';
-            margin-right: var(--s-3);
+            content: '·' / '';
+            margin-right: var(--s-2);
             color: var(--ink-faint);
         }
+    }
+
+    .seen {
+        color: var(--ink-faint);
+        font-size: var(--fs-xs);
     }
 </style>

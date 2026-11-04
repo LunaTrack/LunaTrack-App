@@ -1,11 +1,11 @@
 # Agent Notes
 
-This repository is the PC application for facial_v2: a Tauri 2 desktop app with a Rust backend (`src-tauri/`) and a SvelteKit + Svelte 5 + TypeScript frontend (`src/`, static SPA via `adapter-static`). Package manager is `pnpm`.
+This repository is the PC application for LunaTrack: a Tauri 2 desktop app with a Rust backend (`src-tauri/`) and a SvelteKit + Svelte 5 + TypeScript frontend (`src/`, static SPA via `adapter-static`). Package manager is `pnpm`.
 
 ## Project layout
 
 - `src/` — SvelteKit frontend (SPA mode; no SSR, `src/routes/+layout.ts` disables it).
-- `src-tauri/` — Rust crate (`facial_v2_pc_lib` + binary). Tauri commands live in the lib; `main.rs` stays a thin entry point.
+- `src-tauri/` — Rust crate (`lunatrack_lib` + binary). Tauri commands live in the lib; `main.rs` stays a thin entry point.
 - `src-tauri/capabilities/` — Tauri permission sets. Grant the minimum a feature needs.
 - `static/` — static frontend assets.
 

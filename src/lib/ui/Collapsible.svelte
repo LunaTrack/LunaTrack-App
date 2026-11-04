@@ -5,6 +5,8 @@
 
     interface Props {
         open?: boolean
+        /** Where the chevron sits: before the title, or at the end of the row. */
+        chevron?: 'start' | 'end'
         /** The always visible part, next to the chevron. */
         title: Snippet
         /** Controls at the end of the heading row, outside the toggle so they can be clicked on their own. */
@@ -12,12 +14,12 @@
         children: Snippet
     }
 
-    let { open = $bindable(false), title, aside, children }: Props = $props()
+    let { open = $bindable(false), chevron = 'start', title, aside, children }: Props = $props()
 </script>
 
 <Collapsible.Root bind:open>
     <div class="head">
-        <Collapsible.Trigger class="lt-collapsible-trigger">
+        <Collapsible.Trigger class={chevron === 'end' ? 'lt-collapsible-trigger end' : 'lt-collapsible-trigger'}>
             <ChevronRight size="1em" class="chevron" aria-hidden="true" />
             {@render title()}
         </Collapsible.Trigger>
@@ -50,6 +52,12 @@
 
         &:hover {
             color: var(--ink);
+        }
+
+        &.end {
+            flex: 1;
+            flex-direction: row-reverse;
+            justify-content: space-between;
         }
 
         & :global(.chevron) {

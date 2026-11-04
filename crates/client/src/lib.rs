@@ -1,4 +1,4 @@
-//! PC-side networking core of facial_v2, with no UI dependency.
+//! PC-side networking core of LunaTrack, with no UI dependency.
 //!
 //! [`Client`] discovers ESP32-C5 devices, pairs with them, keeps an
 //! authenticated control session (`spec/v2/CONTROL_UDP.md`, client side) and
