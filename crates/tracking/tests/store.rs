@@ -1,0 +1,402 @@
+//! The model store: imports, selections, settings on disk, and the axis availability table.
+
+use std::fs::{self, File};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use tracking::adapter::{Availability, ModelKind, TrackingSlot, axis_availability};
+use tracking::runtime;
+use tracking::store::{
+    MAX_CPU_THREADS, ModelStore, Processor, SlotSettings, StoreError, read_model_file,
+};
+use tracking::worker::Flips;
+
+/// Points the runtime at the DLLs the build fetched. Every test calls this first,
+/// since any of them may open a session, and the first call is the one that counts.
+fn use_runtime_dlls() {
+    if let Some(dir) = option_env!("TRACKING_RUNTIME_DIR") {
+        runtime::set_library_dir(dir);
+    }
+}
+
+/// The path of a fixture model.
+fn fixture_path(name: &str) -> PathBuf {
+    use_runtime_dlls();
+
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(name)
+}
+
+/// The bytes of a fixture model.
+fn fixture(name: &str) -> Vec<u8> {
+    let path = fixture_path(name);
+
+    fs::read(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+}
+
+/// A folder for one test, removed when the test ends, even when it fails.
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new() -> Self {
+        static COUNT: AtomicU64 = AtomicU64::new(0);
+
+        let count = COUNT.fetch_add(1, Ordering::Relaxed);
+        let path =
+            std::env::temp_dir().join(format!("lunatrack-store-{}-{count}", std::process::id()));
+
+        // A folder left by an earlier run with the same id must not leak into this test.
+        let _ = fs::remove_dir_all(&path);
+        fs::create_dir_all(&path).expect("create the test folder");
+
+        Self(path)
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+
+    /// The state and models folders under this one.
+    fn folders(&self) -> (PathBuf, PathBuf) {
+        (self.0.join("state"), self.0.join("models"))
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Opens a store on fresh folders.
+fn store_in(dir: &TempDir) -> ModelStore {
+    let (state, models) = dir.folders();
+
+    ModelStore::load(&state, &models)
+}
+
+// A file of another type is refused, and the message says what the file has instead.
+#[test]
+fn wrong_type_is_refused_with_its_message() {
+    let error = read_model_file(&fixture_path("leap.onnx"), ModelKind::BabbleFace)
+        .expect_err("a LEAP file is not a face model");
+
+    assert!(matches!(error, StoreError::Refused(_)));
+    assert!(
+        error
+            .to_string()
+            .starts_with("this file isn't a Babble face model"),
+        "{error}"
+    );
+}
+
+// The size is checked before any byte is read, so a sparse file this large is refused at once.
+#[test]
+fn oversize_file_is_refused_before_reading() {
+    let dir = TempDir::new();
+    let path = dir.path().join("huge.onnx");
+    let size = tracking::store::MAX_MODEL_BYTES + 1;
+
+    File::create(&path)
+        .and_then(|file| file.set_len(size))
+        .expect("make a sparse file");
+
+    let error = read_model_file(&path, ModelKind::BabbleFace).expect_err("too big");
+
+    assert!(matches!(error, StoreError::TooBig { size: found } if found == size));
+}
+
+// Weights kept in another file are refused, since they could be read from this PC.
+#[test]
+fn external_data_is_refused() {
+    let error = read_model_file(
+        &fixture_path("external_weights.onnx"),
+        ModelKind::BabbleFace,
+    )
+    .expect_err("external weights");
+
+    assert!(matches!(error, StoreError::Refused(_)));
+}
+
+// A custom operator would run code from outside ONNX Runtime, so the file is refused.
+#[test]
+fn custom_operator_is_refused() {
+    let error = read_model_file(&fixture_path("custom_operator.onnx"), ModelKind::EtvrNext)
+        .expect_err("custom operator");
+
+    assert!(matches!(error, StoreError::Refused(_)));
+}
+
+// A right file is read back whole, so what is stored is what was checked.
+#[test]
+fn right_type_is_read_whole() {
+    let bytes = read_model_file(&fixture_path("face.onnx"), ModelKind::BabbleFace)
+        .expect("a face model is accepted");
+
+    assert_eq!(bytes, fixture("face.onnx"));
+}
+
+// Adding writes the file, and the first model of a slot is selected for it.
+#[test]
+fn add_writes_the_file_and_selects_an_empty_slot() {
+    let dir = TempDir::new();
+    let mut store = store_in(&dir);
+    let bytes = fixture("face.onnx");
+
+    let entry = store
+        .add(&bytes, ModelKind::BabbleFace, "face.onnx")
+        .expect("add");
+
+    let (_, models) = dir.folders();
+    assert_eq!(
+        fs::read(models.join(format!("{}.onnx", entry.id))).expect("stored file"),
+        bytes
+    );
+    assert_eq!(store.selected(TrackingSlot::Face), Some(&entry));
+    assert_eq!(entry.size_bytes, bytes.len() as u64);
+    assert_eq!(entry.file_name, "face.onnx");
+}
+
+// A second model doesn't take over a slot that already has one.
+#[test]
+fn add_keeps_an_existing_selection() {
+    let dir = TempDir::new();
+    let mut store = store_in(&dir);
+    let bytes = fixture("face.onnx");
+
+    let first = store
+        .add(&bytes, ModelKind::BabbleFace, "a.onnx")
+        .expect("add");
+    let second = store
+        .add(&bytes, ModelKind::BabbleFace, "b.onnx")
+        .expect("add");
+
+    assert_ne!(first.id, second.id);
+    assert_eq!(store.selected(TrackingSlot::Face), Some(&first));
+    assert_eq!(store.settings().models.len(), 2);
+}
+
+// Two files with one stem get distinct names, so the list can show them apart.
+#[test]
+fn duplicate_names_get_a_number() {
+    let dir = TempDir::new();
+    let mut store = store_in(&dir);
+    let bytes = fixture("face.onnx");
+
+    let names: Vec<String> = (0..3)
+        .map(|_| {
+            store
+                .add(&bytes, ModelKind::BabbleFace, "model.onnx")
+                .expect("add")
+                .name
+        })
+        .collect();
+
+    assert_eq!(names, ["model", "model (2)", "model (3)"]);
+}
+
+// Removing a model clears the slot that selected it and deletes its file.
+#[test]
+fn remove_clears_the_selection_and_the_file() {
+    let dir = TempDir::new();
+    let mut store = store_in(&dir);
+    let entry = store
+        .add(&fixture("face.onnx"), ModelKind::BabbleFace, "face.onnx")
+        .expect("add");
+
+    store.remove(&entry.id).expect("remove");
+
+    let (_, models) = dir.folders();
+    assert!(!models.join(format!("{}.onnx", entry.id)).exists());
+    assert_eq!(store.selected(TrackingSlot::Face), None);
+    assert_eq!(store.slot_settings(TrackingSlot::Face).model_id, None);
+    assert!(store.settings().models.is_empty());
+}
+
+// A model can't be selected for a slot it doesn't run in, and an unknown id is refused.
+#[test]
+fn select_refuses_wrong_slot_and_unknown_id() {
+    let dir = TempDir::new();
+    let mut store = store_in(&dir);
+    let face = store
+        .add(&fixture("face.onnx"), ModelKind::BabbleFace, "face.onnx")
+        .expect("add");
+
+    assert!(matches!(
+        store.select(TrackingSlot::Eye, Some(&face.id)),
+        Err(StoreError::WrongSlot)
+    ));
+    assert!(matches!(
+        store.select(TrackingSlot::Face, Some("no-such-model")),
+        Err(StoreError::UnknownModel)
+    ));
+    assert_eq!(store.selected(TrackingSlot::Face), Some(&face));
+}
+
+// Processor, threads and flips are kept across a reload, so the app starts as the user left it.
+#[test]
+fn settings_survive_a_reload() {
+    let dir = TempDir::new();
+    let mut store = store_in(&dir);
+    let entry = store
+        .add(&fixture("face.onnx"), ModelKind::BabbleFace, "face.onnx")
+        .expect("add");
+    let flips = Flips {
+        left_x: true,
+        right_y: true,
+        ..Flips::default()
+    };
+
+    store
+        .set_options(TrackingSlot::Face, Processor::Gpu, 4)
+        .expect("options");
+    store.set_flips(flips).expect("flips");
+
+    let (state, models) = dir.folders();
+    let reloaded = ModelStore::load(&state, &models);
+
+    assert_eq!(reloaded.selected(TrackingSlot::Face), Some(&entry));
+    assert_eq!(
+        reloaded.slot_settings(TrackingSlot::Face),
+        &SlotSettings {
+            model_id: Some(entry.id),
+            processor: Processor::Gpu,
+            cpu_threads: 4,
+        }
+    );
+    assert_eq!(reloaded.settings().flips, flips);
+}
+
+// A settings file that can't be read is set aside, and the defaults take over.
+#[test]
+fn corrupt_settings_are_set_aside() {
+    let dir = TempDir::new();
+    let (state, models) = dir.folders();
+    fs::create_dir_all(&state).expect("state folder");
+    fs::write(state.join("tracking.json"), "{ not json").expect("write");
+
+    let store = ModelStore::load(&state, &models);
+
+    assert!(store.settings().models.is_empty());
+    assert_eq!(
+        store.slot_settings(TrackingSlot::Eye),
+        &SlotSettings::default()
+    );
+    assert!(state.join("tracking.json.corrupt").exists());
+    assert!(!state.join("tracking.json").exists());
+}
+
+// A selection naming a model that isn't in the list is cleared on load, not kept as a dead link.
+#[test]
+fn selection_of_an_unknown_model_is_cleared_on_load() {
+    let dir = TempDir::new();
+    let (state, models) = dir.folders();
+    fs::create_dir_all(&state).expect("state folder");
+    fs::write(
+        state.join("tracking.json"),
+        r#"{"face": {"modelId": "gone", "processor": "cpu", "cpuThreads": 2}}"#,
+    )
+    .expect("write");
+
+    let store = ModelStore::load(&state, &models);
+
+    assert_eq!(store.selected(TrackingSlot::Face), None);
+    assert_eq!(store.slot_settings(TrackingSlot::Face).model_id, None);
+    assert_eq!(store.slot_settings(TrackingSlot::Face).cpu_threads, 2);
+}
+
+// Threads outside the allowed range are clamped, both when set and when loaded.
+#[test]
+fn threads_are_clamped() {
+    let dir = TempDir::new();
+    let mut store = store_in(&dir);
+
+    store
+        .set_options(TrackingSlot::Eye, Processor::Cpu, 99)
+        .expect("options");
+    assert_eq!(
+        store.slot_settings(TrackingSlot::Eye).cpu_threads,
+        MAX_CPU_THREADS
+    );
+
+    store
+        .set_options(TrackingSlot::Eye, Processor::Cpu, 0)
+        .expect("options");
+    assert_eq!(store.slot_settings(TrackingSlot::Eye).cpu_threads, 1);
+
+    let (state, models) = dir.folders();
+    fs::create_dir_all(&state).expect("state folder");
+    fs::write(
+        state.join("tracking.json"),
+        r#"{"eye": {"cpuThreads": 50}}"#,
+    )
+    .expect("write");
+
+    let reloaded = ModelStore::load(&state, &models);
+    assert_eq!(
+        reloaded.slot_settings(TrackingSlot::Eye).cpu_threads,
+        MAX_CPU_THREADS
+    );
+}
+
+// Fields this version doesn't know are ignored, and missing ones take their defaults.
+#[test]
+fn unknown_and_missing_fields_are_fine() {
+    let dir = TempDir::new();
+    let (state, models) = dir.folders();
+    fs::create_dir_all(&state).expect("state folder");
+    fs::write(
+        state.join("tracking.json"),
+        r#"{"someFutureField": [1, 2], "face": {"processor": "gpu", "futureOption": true}}"#,
+    )
+    .expect("write");
+
+    let store = ModelStore::load(&state, &models);
+
+    assert_eq!(
+        store.slot_settings(TrackingSlot::Face),
+        &SlotSettings {
+            model_id: None,
+            processor: Processor::Gpu,
+            cpu_threads: 1,
+        }
+    );
+    assert_eq!(
+        store.slot_settings(TrackingSlot::Eye),
+        &SlotSettings::default()
+    );
+    assert!(!state.join("tracking.json.corrupt").exists());
+}
+
+// Each axis reads its values from its own slot, and says why when it can't.
+#[test]
+fn axis_availability_gives_all_four_results() {
+    let rows = |eye, face| axis_availability(eye, face);
+    let find = |rows: &[(&tracking::axes::AxisDef, Availability)], item: &str, side: &str| {
+        rows.iter()
+            .find(|(def, _)| def.item == item && def.side == side)
+            .map(|(_, availability)| *availability)
+            .expect("row in the registry")
+    };
+
+    // A face model running gives the face axes; LEAP gives gaze but not brow.
+    let running = rows(
+        Some((ModelKind::EtvrLeap, true)),
+        Some((ModelKind::BabbleFace, true)),
+    );
+    assert_eq!(find(&running, "jaw_open", "center"), Availability::Provided);
+    assert_eq!(find(&running, "gaze", "left"), Availability::Provided);
+    assert_eq!(find(&running, "brow", "left"), Availability::NotProvided);
+
+    // With the face slot empty, its axes have no model.
+    let empty_face = rows(Some((ModelKind::EtvrLeap, true)), None);
+    assert_eq!(
+        find(&empty_face, "jaw_open", "center"),
+        Availability::NoModel
+    );
+
+    // A model that is still loading or has failed gives its axes as not running.
+    let loading = rows(Some((ModelKind::EtvrLeap, false)), None);
+    assert_eq!(find(&loading, "gaze", "left"), Availability::NotRunning);
+}

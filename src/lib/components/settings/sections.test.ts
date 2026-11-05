@@ -21,7 +21,7 @@ describe('isSection', () => {
     })
 
     // Property: Settings holds the app-level sections only, in the order the list shows them.
-    it('lists appearance, calibration and developer', () => {
-        expect(SECTIONS.map(section => section.slug)).toEqual(['appearance', 'calibration', 'developer'])
+    it('lists appearance, calibration, tracking and developer', () => {
+        expect(SECTIONS.map(section => section.slug)).toEqual(['appearance', 'calibration', 'tracking', 'developer'])
     })
 })

@@ -602,3 +602,107 @@ export interface CalibrationStats {
     /** The source chosen for the engine. */
     inputSource: InputSource
 }
+
+// Real tracking (T4). Mirrors the contract in the T4 brief; keep in sync with the Rust side (src-tauri/src/tracking.rs).
+
+/** What a tracking model is for, by its file type. */
+export type ModelKind = 'babbleFace' | 'etvrLeap' | 'etvrNext'
+
+/** Which tracker a model feeds: the eyes or the face. */
+export type TrackingSlot = 'eye' | 'face'
+
+/** Which processor the user asked for. `auto` runs on the CPU for now. */
+export type Processor = 'auto' | 'cpu' | 'gpu'
+
+/** Where a slot's model stands. */
+export type SlotRunState = 'off' | 'loading' | 'running' | 'failed'
+
+/** Where a running model really runs. */
+export type TrackingProvider = 'cpu' | 'directMl'
+
+/**
+ * provided: the slot's model gives this axis.
+ * notProvided: the slot's model doesn't give this axis, for example LEAP and brow.
+ * noModel: the slot has no model selected.
+ * notRunning: the slot's model gives it, but the model is loading or failed.
+ */
+export type AxisAvailability = 'provided' | 'notProvided' | 'noModel' | 'notRunning'
+
+/** An imported model file. */
+export interface ModelInfo {
+    id: string
+    kind: ModelKind
+    /** File stem, unique in the list, shown to the user. */
+    name: string
+    /** The imported file's name. */
+    fileName: string
+    sizeBytes: number
+    /** Unix seconds. */
+    importedAt: number
+}
+
+/** One tracking slot as the backend reports it. */
+export interface SlotView {
+    modelId: string | null
+    processor: Processor
+    /** 1 to 8. */
+    cpuThreads: number
+    state: SlotRunState
+    /** Set while the state is `failed`. */
+    error: string | null
+    /** Where it really runs; null unless running. */
+    provider: TrackingProvider | null
+    /** Why the GPU isn't used although it was asked for. */
+    gpuError: string | null
+}
+
+/** Which gaze axes are flipped. */
+export interface GazeFlips {
+    leftX: boolean
+    leftY: boolean
+    rightX: boolean
+    rightY: boolean
+}
+
+/** Availability of one axis of one side of one calibration item. */
+export interface AxisAvailabilityView {
+    item: string
+    side: string
+    axis: string
+    availability: AxisAvailability
+}
+
+/** Everything the tracking settings show. */
+export interface TrackingState {
+    /** False when the app has no state folder; import is refused then. */
+    usable: boolean
+    models: ModelInfo[]
+    eye: SlotView
+    face: SlotView
+    flips: GazeFlips
+    /** One row per axis of the registry. */
+    axes: AxisAvailabilityView[]
+}
+
+/** Timing of one stage, in milliseconds. */
+export interface StageStats {
+    meanMs: number
+    p95Ms: number
+}
+
+/** Timing and rates of one slot. */
+export interface SlotStats {
+    prepare: StageStats
+    run: StageStats
+    adapter: StageStats
+    frameAge: StageStats
+    inputHz: number
+    processedHz: number
+    dropped: number
+}
+
+/** Statistics of both slots. */
+export interface TrackingStats {
+    eye: SlotStats
+    face: SlotStats
+}

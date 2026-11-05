@@ -10,6 +10,7 @@ use ort::ep;
 use ort::session::Session;
 use ort::session::builder::SessionBuilder;
 use ort::value::{TensorRef, ValueType};
+use serde::Serialize;
 use thiserror::Error;
 
 use crate::model_check::{ModelCheckError, check_model};
@@ -41,7 +42,8 @@ impl<R> From<ort::Error<R>> for RuntimeError {
 }
 
 /// Where a session runs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub enum Provider {
     /// ONNX Runtime's own CPU code.
     Cpu,

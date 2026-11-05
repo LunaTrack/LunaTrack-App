@@ -4,7 +4,7 @@
     import AdvancedPane from '$lib/components/calibration/AdvancedPane.svelte'
     import ItemActions from '$lib/components/calibration/ItemActions.svelte'
     import SideSection from '$lib/components/calibration/SideSection.svelte'
-    import { sidesWithoutData } from '$lib/components/calibration/live'
+    import { inactiveAxes, noDataLines, sidesWithoutData, type NoDataLine } from '$lib/components/calibration/live'
     import { watchItem } from '$lib/components/calibration/watch.svelte'
     import { m } from '$lib/paraglide/messages'
     import type { AdvancedSnapshot, CalibrationEdit } from '$lib/api/types'
@@ -12,6 +12,8 @@
     import { calibration } from '$lib/state/calibration.svelte'
     import { settings } from '$lib/state/settings.svelte'
     import { toasts } from '$lib/state/toast.svelte'
+    import { noDataReason } from '$lib/state/tracking'
+    import { tracking } from '$lib/state/tracking.svelte'
     import { Badge, Button, Dialog, Segmented } from '$lib/ui'
     import type { PageProps } from './$types'
 
@@ -25,7 +27,37 @@
     // One watch for both modes, so the live values keep moving whichever pane is showing
     const watch = watchItem(() => item?.id)
 
-    const noData = $derived(item?.sides.filter(side => sidesWithoutData(calibration.live, item.id).includes(side.id)) ?? [])
+    // Each side without data, with why the tracking state says it has none; the reason is null until that state is known
+    const noData = $derived(
+        item
+            ? noDataLines(
+                  sidesWithoutData(calibration.live, item.id).map(side => ({
+                      side,
+                      reason: noDataReason(tracking.state, item.id, side, inactiveAxes(calibration.live, item.id, side))
+                  })),
+                  item.sides.length
+              )
+            : []
+    )
+
+    /** The wording of one no-data note. A null reason keeps the general wording of before. */
+    function noDataText(line: NoDataLine): string {
+        const sideName =
+            line.side === null || !item ? null : layoutLabel(item.sides.find(side => side.id === line.side)?.label ?? '')
+
+        switch (line.reason) {
+            case 'notProvided':
+                return sideName === null ? m.calib_no_data_not_provided() : m.calib_no_data_not_provided_side({ side: sideName })
+            case 'noModel':
+                return sideName === null ? m.calib_no_data_no_model() : m.calib_no_data_no_model_side({ side: sideName })
+            case 'notRunning':
+                return sideName === null ? m.calib_no_data_not_running() : m.calib_no_data_not_running_side({ side: sideName })
+            case 'camera':
+                return sideName === null ? m.calib_no_data_camera() : m.calib_no_data_camera_side({ side: sideName })
+            default:
+                return sideName === null ? m.calib_no_data() : m.calib_no_data_side({ side: sideName })
+        }
+    }
 
     // The layout is loaded before this page renders, so a missing item is an unknown id
     $effect(() => {
@@ -120,13 +152,9 @@
             <p class="problem" role="alert">{watch.error}</p>
         {/if}
 
-        {#if noData.length > 0 && noData.length === item.sides.length}
-            <p class="note" role="status">{m.calib_no_data()}</p>
-        {:else}
-            {#each noData as side (side.id)}
-                <p class="note" role="status">{m.calib_no_data_side({ side: layoutLabel(side.label) })}</p>
-            {/each}
-        {/if}
+        {#each noData as line (`${line.reason}:${line.side}`)}
+            <p class="note" role="status">{noDataText(line)}</p>
+        {/each}
 
         <!-- Keyed by item: the panes are reused across items by the route, but their side and job state is not -->
         {#key item.id}

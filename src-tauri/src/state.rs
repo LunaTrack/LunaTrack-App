@@ -73,7 +73,7 @@ impl AppState {
         // An empty `state_dir` makes the service keep everything in memory.
         let calibration = CalibrationService::new(&state_dir);
 
-        let tracking = TrackingService::new(&settings.camera_views);
+        let tracking = TrackingService::new(&settings.camera_views, &state_dir);
         frames.set_tap(tracking.tap());
 
         Self {

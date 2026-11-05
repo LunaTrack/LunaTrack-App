@@ -1,22 +1,41 @@
-//! Connects the tracking crate to the app: frames in, camera views, thread lifetime.
+//! Connects the tracking crate to the app: frames in, camera views, the model
+//! store, and thread lifetime.
+//!
+//! Every method that touches the store or reads a file blocks, so the commands run
+//! them on a blocking thread.
 
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use codec::FRAME_PIXELS;
+use serde::Serialize;
+use tracking::adapter::{self, Availability, ModelKind, TrackingSlot};
 use tracking::frames::CameraRole;
 use tracking::preprocess::View;
+use tracking::runtime::Provider;
 use tracking::service::Tracker;
 use tracking::source::TrackingSource;
+use tracking::stats::SlotStats;
+use tracking::store::{
+    ModelEntry, ModelStore, Processor, SlotSettings, TrackingSettings, read_model_file,
+};
+use tracking::worker::{Flips, LoadRequest, SlotState};
 
 use crate::frames::FrameTap;
 use crate::settings::CameraView;
+use crate::state::lock;
 
 // Both crates name this size, so a change in one must not go unnoticed.
 const _: () = assert!(FRAME_PIXELS == tracking::frames::FRAME_PIXELS);
 
 /// How long each worker gets to end when the app exits.
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// What the UI shows when the app has no state folder to keep the models' settings in.
+const UNUSABLE: &str =
+    "Tracking isn't available because the app couldn't open its settings folder.";
 
 /// How a camera view reads for a model: models are gray, so the pad color becomes
 /// the same gray the Tracking page's canvas would give it.
@@ -41,16 +60,93 @@ fn pad_luma(color: &str) -> u8 {
     (0.299 * channel(1..3) + 0.587 * channel(3..5) + 0.114 * channel(5..7) + 0.5) as u8
 }
 
-/// Owns the tracker for the app's lifetime.
-pub struct TrackingService {
+/// What a slot shows of its state. Serializes as `off`, `loading`, `running` or `failed`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SlotRunState {
+    Off,
+    Loading,
+    Running,
+    Failed,
+}
+
+/// One slot as the UI shows it.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SlotView {
+    pub model_id: Option<String>,
+    pub processor: Processor,
+    pub cpu_threads: u32,
+    pub state: SlotRunState,
+
+    /// Set while the state is `failed`.
+    pub error: Option<String>,
+
+    /// Where the model really runs, set only while it is running.
+    pub provider: Option<Provider>,
+
+    /// Why the GPU isn't used although it was asked for.
+    pub gpu_error: Option<String>,
+}
+
+/// Whether one registry axis can get values, and from which axis of the table.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AxisAvailabilityView {
+    pub item: &'static str,
+    pub side: &'static str,
+    pub axis: &'static str,
+    pub availability: Availability,
+}
+
+/// Everything the Tracking page shows about models.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrackingStateView {
+    /// False when the app has no state folder, so nothing can be imported.
+    pub usable: bool,
+    pub models: Vec<ModelEntry>,
+    pub eye: SlotView,
+    pub face: SlotView,
+    pub flips: Flips,
+
+    /// One row per axis of the registry.
+    pub axes: Vec<AxisAvailabilityView>,
+}
+
+/// Timings of both slots.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrackingStatsView {
+    pub eye: SlotStats,
+    pub face: SlotStats,
+}
+
+/// What the service and its loading thread share.
+struct Shared {
     tracker: Arc<Tracker>,
+
+    /// `None` until `start` opens it, and for good when the app has no state folder.
+    store: Mutex<Option<ModelStore>>,
+}
+
+/// Owns the tracker and the model store for the app's lifetime.
+pub struct TrackingService {
+    shared: Arc<Shared>,
+
+    /// Where `tracking.json` lives. Empty when the app failed to start.
+    state_dir: PathBuf,
 }
 
 impl TrackingService {
-    /// Builds the service with no threads running yet.
-    pub fn new(views: &[CameraView; 3]) -> Self {
+    /// Builds the service with no threads running yet and no store open.
+    pub fn new(views: &[CameraView; 3], state_dir: &Path) -> Self {
         let service = Self {
-            tracker: Arc::default(),
+            shared: Arc::new(Shared {
+                tracker: Arc::default(),
+                store: Mutex::new(None),
+            }),
+            state_dir: state_dir.to_path_buf(),
         };
         service.set_views(views);
 
@@ -60,39 +156,292 @@ impl TrackingService {
     /// What the frame forwarder calls for each frame. Frames are copied only while a
     /// model needs them.
     pub fn tap(&self) -> FrameTap {
-        let tracker = Arc::clone(&self.tracker);
+        let tracker = Arc::clone(&self.shared.tracker);
 
         Arc::new(move |frame| tracker.publish_frame(frame.stream, &frame.pixels))
     }
 
-    /// Starts the threads. They block until a model is loaded.
-    pub fn spawn(&self) {
-        if let Err(error) = self.tracker.spawn() {
+    /// Starts the threads, opens the stored settings in `models_dir`, and loads the
+    /// selected models. Does nothing without a state folder: the service then stays
+    /// unusable.
+    pub fn start(&self, models_dir: PathBuf) {
+        if self.state_dir.as_os_str().is_empty() {
+            return;
+        }
+
+        if let Err(error) = self.shared.tracker.spawn() {
             tracing::error!("cannot start the tracking threads: {error}");
+            return;
+        }
+
+        let store = ModelStore::load(&self.state_dir, &models_dir);
+        self.shared.tracker.set_flips(store.settings().flips);
+        *lock(&self.shared.store) = Some(store);
+
+        // Reading and opening the models can take seconds, so setup doesn't wait for them.
+        let shared = Arc::clone(&self.shared);
+        let loader = thread::Builder::new()
+            .name("tracking-models".to_owned())
+            .spawn(move || load_selected(&shared));
+
+        if let Err(error) = loader {
+            tracing::error!("cannot start the model loader: {error}");
         }
     }
 
     /// Applies the camera views. Tile zoom and rotation change what models read.
     pub fn set_views(&self, views: &[CameraView; 3]) {
         for (role, view) in CameraRole::ALL.into_iter().zip(views) {
-            self.tracker.set_view(role, view_of(view));
+            self.shared.tracker.set_view(role, view_of(view));
         }
     }
 
     /// The source for the calibration engine, on the clock that starts at `zero`.
     pub fn source(&self, zero: Instant) -> TrackingSource {
-        self.tracker.source(zero)
+        self.shared.tracker.source(zero)
     }
 
-    /// The tracker, for the commands that load models and read their state.
-    pub fn tracker(&self) -> &Tracker {
-        &self.tracker
+    /// What the Tracking page shows. Without a store, `usable` is false and every
+    /// slot is off.
+    pub fn state(&self) -> TrackingStateView {
+        let store = lock(&self.shared.store);
+
+        view(store.as_ref(), &self.shared.tracker)
+    }
+
+    /// Timings of both slots.
+    pub fn stats(&self) -> TrackingStatsView {
+        TrackingStatsView {
+            eye: self.shared.tracker.stats(TrackingSlot::Eye),
+            face: self.shared.tracker.stats(TrackingSlot::Face),
+        }
+    }
+
+    /// Stores a model file the user picked. It is selected when its slot is empty.
+    pub fn import(&self, path: &Path, kind: ModelKind) -> Result<TrackingStateView, String> {
+        if lock(&self.shared.store).is_none() {
+            return Err(UNUSABLE.to_owned());
+        }
+
+        // Checking the file can take seconds, so the store stays free meanwhile.
+        let bytes = read_model_file(path, kind).map_err(|error| error.to_string())?;
+        let file_name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("model.onnx");
+
+        let mut guard = lock(&self.shared.store);
+        let store = usable(&mut guard)?;
+        let entry = store
+            .add(&bytes, kind, file_name)
+            .map_err(|error| error.to_string())?;
+
+        if store
+            .selected(kind.slot())
+            .is_some_and(|selected| selected.id == entry.id)
+        {
+            apply_slot(&self.shared.tracker, store, kind.slot());
+        }
+
+        Ok(view(Some(&*store), &self.shared.tracker))
+    }
+
+    /// Forgets a model. A slot that ran it is emptied.
+    pub fn remove(&self, id: &str) -> Result<TrackingStateView, String> {
+        let mut guard = lock(&self.shared.store);
+        let store = usable(&mut guard)?;
+
+        let selected_in = [TrackingSlot::Eye, TrackingSlot::Face]
+            .into_iter()
+            .find(|slot| store.slot_settings(*slot).model_id.as_deref() == Some(id));
+
+        store.remove(id).map_err(|error| error.to_string())?;
+
+        if let Some(slot) = selected_in {
+            apply_slot(&self.shared.tracker, store, slot);
+        }
+
+        Ok(view(Some(&*store), &self.shared.tracker))
+    }
+
+    /// Chooses the model of a slot, or none with `None`.
+    pub fn select(
+        &self,
+        slot: TrackingSlot,
+        id: Option<&str>,
+    ) -> Result<TrackingStateView, String> {
+        let mut guard = lock(&self.shared.store);
+        let store = usable(&mut guard)?;
+
+        let before = store.slot_settings(slot).model_id.clone();
+        store.select(slot, id).map_err(|error| error.to_string())?;
+
+        if store.slot_settings(slot).model_id != before {
+            apply_slot(&self.shared.tracker, store, slot);
+        }
+
+        Ok(view(Some(&*store), &self.shared.tracker))
+    }
+
+    /// Sets how a slot runs, and reloads its model when something changed.
+    pub fn set_options(
+        &self,
+        slot: TrackingSlot,
+        processor: Processor,
+        cpu_threads: u32,
+    ) -> Result<TrackingStateView, String> {
+        let mut guard = lock(&self.shared.store);
+        let store = usable(&mut guard)?;
+
+        let before = store.slot_settings(slot).clone();
+        store
+            .set_options(slot, processor, cpu_threads)
+            .map_err(|error| error.to_string())?;
+
+        let after = store.slot_settings(slot).clone();
+        if after != before && after.model_id.is_some() {
+            apply_slot(&self.shared.tracker, store, slot);
+        }
+
+        Ok(view(Some(&*store), &self.shared.tracker))
+    }
+
+    /// Sets which gaze directions to turn around. This applies from the next run.
+    pub fn set_flips(&self, flips: Flips) -> Result<TrackingStateView, String> {
+        let mut guard = lock(&self.shared.store);
+        let store = usable(&mut guard)?;
+
+        store.set_flips(flips).map_err(|error| error.to_string())?;
+        self.shared.tracker.set_flips(flips);
+
+        Ok(view(Some(&*store), &self.shared.tracker))
     }
 
     /// Ends the threads and frees the sessions.
     pub fn shutdown(&self) {
-        if !self.tracker.shutdown(SHUTDOWN_TIMEOUT) {
+        if !self.shared.tracker.shutdown(SHUTDOWN_TIMEOUT) {
             tracing::warn!("a tracking thread did not end in time");
         }
     }
+}
+
+/// The store, or the message for a service without one.
+fn usable(store: &mut Option<ModelStore>) -> Result<&mut ModelStore, String> {
+    store.as_mut().ok_or_else(|| UNUSABLE.to_owned())
+}
+
+/// Loads both slots' selected models, once, at startup.
+fn load_selected(shared: &Shared) {
+    let guard = lock(&shared.store);
+
+    if let Some(store) = guard.as_ref() {
+        apply_slot(&shared.tracker, store, TrackingSlot::Eye);
+        apply_slot(&shared.tracker, store, TrackingSlot::Face);
+    }
+}
+
+/// Makes a slot run what the store selects for it. The caller holds the store's lock,
+/// so two changes to one slot reach the tracker in the order they were made.
+fn apply_slot(tracker: &Tracker, store: &ModelStore, slot: TrackingSlot) {
+    let Some(entry) = store.selected(slot) else {
+        tracker.unload(slot);
+        return;
+    };
+
+    match store.read_selected(slot) {
+        Some(Ok(bytes)) => {
+            let settings = store.slot_settings(slot);
+
+            tracker.load(LoadRequest {
+                kind: entry.kind,
+                bytes: Arc::from(bytes),
+                provider: settings.processor.provider(),
+                cpu_threads: usize::try_from(settings.cpu_threads).unwrap_or(1),
+            });
+        }
+        Some(Err(error)) => tracker.report_failure(slot, entry.kind, error.to_string()),
+        None => tracker.unload(slot),
+    }
+}
+
+/// The state as the UI shows it. Without a store, nothing is usable and every slot is off.
+fn view(store: Option<&ModelStore>, tracker: &Tracker) -> TrackingStateView {
+    let defaults = TrackingSettings::default();
+    let settings = store.map_or(&defaults, ModelStore::settings);
+
+    let eye = slot_view(store, tracker, TrackingSlot::Eye);
+    let face = slot_view(store, tracker, TrackingSlot::Face);
+
+    let axes = adapter::axis_availability(
+        running_model(store, tracker, TrackingSlot::Eye),
+        running_model(store, tracker, TrackingSlot::Face),
+    )
+    .into_iter()
+    .map(|(def, availability)| AxisAvailabilityView {
+        item: def.item,
+        side: def.side,
+        axis: def.axis,
+        availability,
+    })
+    .collect();
+
+    TrackingStateView {
+        usable: store.is_some(),
+        models: settings.models.clone(),
+        eye,
+        face,
+        flips: settings.flips,
+        axes,
+    }
+}
+
+/// One slot's view. A slot without a model is off, whatever an earlier model left.
+fn slot_view(store: Option<&ModelStore>, tracker: &Tracker, slot: TrackingSlot) -> SlotView {
+    let settings = store.map_or_else(SlotSettings::default, |store| {
+        store.slot_settings(slot).clone()
+    });
+
+    let mut view = SlotView {
+        model_id: settings.model_id.clone(),
+        processor: settings.processor,
+        cpu_threads: settings.cpu_threads,
+        state: SlotRunState::Off,
+        error: None,
+        provider: None,
+        gpu_error: None,
+    };
+
+    if store.and_then(|store| store.selected(slot)).is_none() {
+        return view;
+    }
+
+    let status = tracker.status(slot);
+    view.state = match &status.state {
+        SlotState::Off => SlotRunState::Off,
+        SlotState::Loading => SlotRunState::Loading,
+        SlotState::Running => SlotRunState::Running,
+        SlotState::Failed(message) => {
+            view.error = Some(message.clone());
+
+            SlotRunState::Failed
+        }
+    };
+
+    if status.state == SlotState::Running {
+        view.provider = status.provider;
+    }
+    view.gpu_error = status.gpu_error;
+
+    view
+}
+
+/// The selected model's type, and whether its slot runs, for the axis table.
+fn running_model(
+    store: Option<&ModelStore>,
+    tracker: &Tracker,
+    slot: TrackingSlot,
+) -> Option<(ModelKind, bool)> {
+    let entry = store?.selected(slot)?;
+
+    Some((entry.kind, tracker.status(slot).state == SlotState::Running))
 }

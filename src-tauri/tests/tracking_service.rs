@@ -1,5 +1,10 @@
-//! The app's side of tracking: frames reaching the tap, and camera views as models read them.
+//! The app's side of tracking: frames reaching the tap, camera views as models read them,
+//! and the model commands' service: imports, selections, settings and failures.
 
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -9,6 +14,8 @@ use codec::FRAME_PIXELS;
 use lunatrack_lib::frames::{FrameHub, FrameTap};
 use lunatrack_lib::settings::CameraView;
 use lunatrack_lib::tracking::{TrackingService, view_of};
+use serde_json::Value;
+use tracking::adapter::{ModelKind, TrackingSlot};
 
 fn frame(stream: u8, frame_index: u64) -> FrameUpdate {
     FrameUpdate {
@@ -25,6 +32,119 @@ fn view(rotation_deg: i32, zoom_percent: i32, pad_color: &str) -> CameraView {
         zoom_percent,
         pad_color: pad_color.to_owned(),
     }
+}
+
+fn default_views() -> [CameraView; 3] {
+    std::array::from_fn(|_| view(0, 100, "#000000"))
+}
+
+/// Points the runtime at the DLLs that `build.rs` copies to `runtime/`. Test binaries
+/// run from `deps/`, where the DLLs are not, and `TRACKING_RUNTIME_DIR` is set only for
+/// the tracking crate itself, so this crate has to name the folder.
+fn use_runtime_dlls() {
+    tracking::runtime::set_library_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("runtime"));
+}
+
+/// A model in the tracking crate's fixtures.
+fn fixture(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../crates/tracking/tests/fixtures")
+        .join(name)
+}
+
+/// The state folder and the models folder of one test, removed when the test ends.
+struct Folders(PathBuf);
+
+impl Folders {
+    fn new() -> Self {
+        static COUNT: AtomicU64 = AtomicU64::new(0);
+
+        let count = COUNT.fetch_add(1, Ordering::Relaxed);
+        let root =
+            std::env::temp_dir().join(format!("lunatrack-tracking-{}-{count}", std::process::id()));
+
+        // A folder left by an earlier run with the same id must not leak into this test.
+        let _ = fs::remove_dir_all(&root);
+
+        Self(root)
+    }
+
+    fn state(&self) -> PathBuf {
+        self.0.join("state")
+    }
+
+    fn models(&self) -> PathBuf {
+        self.0.join("models")
+    }
+}
+
+impl Drop for Folders {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A service on `folders`, started as the app starts it.
+fn started(folders: &Folders) -> TrackingService {
+    use_runtime_dlls();
+
+    let service = TrackingService::new(&default_views(), &folders.state());
+    service.start(folders.models());
+
+    service
+}
+
+/// The service's state as JSON, which is what the frontend receives.
+fn json(service: &TrackingService) -> Value {
+    serde_json::to_value(service.state()).expect("the state as JSON")
+}
+
+/// Polls the state until `done` holds. Fails with the last state after five seconds.
+fn wait_for(service: &TrackingService, done: impl Fn(&Value) -> bool) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(5);
+
+    loop {
+        let state = json(service);
+        if done(&state) {
+            return state;
+        }
+
+        assert!(
+            Instant::now() < deadline,
+            "the state never got there: {state}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// The availability one axis row has in the state.
+fn availability<'a>(state: &'a Value, item: &str, side: &str) -> Option<&'a str> {
+    let row = state["axes"]
+        .as_array()?
+        .iter()
+        .find(|row| row["item"] == item && row["side"] == side)?;
+
+    row["availability"].as_str()
+}
+
+/// The id of the first model in a state, which is the one a test imported.
+fn first_model_id(state: &Value) -> String {
+    state["models"][0]["id"]
+        .as_str()
+        .expect("an imported model has an id")
+        .to_owned()
+}
+
+/// The keys of a JSON object, as a sorted set for comparing.
+fn keys(value: &Value) -> BTreeSet<String> {
+    value
+        .as_object()
+        .map(|map| map.keys().cloned().collect())
+        .unwrap_or_default()
+}
+
+fn names(list: &[&str]) -> BTreeSet<String> {
+    list.iter().map(|name| (*name).to_owned()).collect()
 }
 
 // Tracking must run with the UI on any page, so the tap can't depend on a subscriber.
@@ -80,11 +200,204 @@ fn view_keeps_rotation_and_zoom() {
 // A service whose threads never started, as in the failed app state, ends at once.
 #[test]
 fn shutdown_without_threads_returns() {
-    let service = TrackingService::new(&[
-        view(0, 100, "#000000"),
-        view(0, 100, "#000000"),
-        view(0, 100, "#000000"),
-    ]);
+    let service = TrackingService::new(&default_views(), Path::new(""));
+
+    service.shutdown();
+}
+
+// A face model imported into an empty slot is selected, and runs on the CPU.
+#[test]
+fn imported_face_model_runs_on_the_cpu() {
+    let folders = Folders::new();
+    let service = started(&folders);
+
+    service
+        .import(&fixture("face.onnx"), ModelKind::BabbleFace)
+        .expect("import");
+
+    let state = wait_for(&service, |state| state["face"]["state"] == "running");
+    assert_eq!(state["face"]["provider"], "cpu");
+
+    // The face slot gives jaw openness, and nothing is in the eye slot for gaze.
+    assert_eq!(availability(&state, "jaw_open", "center"), Some("provided"));
+    assert_eq!(availability(&state, "gaze", "left"), Some("noModel"));
+
+    service.shutdown();
+}
+
+// A file of another type is refused with its message, and nothing in the state moves.
+#[test]
+fn wrong_type_import_leaves_the_state_unchanged() {
+    let folders = Folders::new();
+    let service = started(&folders);
+    let before = json(&service);
+
+    let error = service
+        .import(&fixture("leap.onnx"), ModelKind::BabbleFace)
+        .expect_err("a LEAP file is refused as a face model");
+
+    assert!(
+        error.starts_with("this file isn't a Babble face model"),
+        "{error}"
+    );
+    assert_eq!(json(&service), before);
+
+    service.shutdown();
+}
+
+// Without a state folder the service never starts, so nothing is stored and imports say why.
+#[test]
+fn service_without_a_state_folder_is_unusable() {
+    use_runtime_dlls();
+
+    let folders = Folders::new();
+    let service = TrackingService::new(&default_views(), Path::new(""));
+    service.start(folders.models());
+
+    assert_eq!(json(&service)["usable"], false);
+    assert!(!folders.models().exists());
+
+    let error = service
+        .import(&fixture("face.onnx"), ModelKind::BabbleFace)
+        .expect_err("import is refused");
+
+    assert!(error.contains("settings folder"), "{error}");
+
+    service.shutdown();
+}
+
+// The selection comes back after a restart, and the model loads without an import.
+#[test]
+fn selection_survives_a_restart() {
+    let folders = Folders::new();
+
+    let first = started(&folders);
+    let imported = first
+        .import(&fixture("face.onnx"), ModelKind::BabbleFace)
+        .expect("import");
+    let id = first_model_id(&serde_json::to_value(imported).expect("JSON"));
+    wait_for(&first, |state| state["face"]["state"] == "running");
+    first.shutdown();
+
+    let second = started(&folders);
+    let state = wait_for(&second, |state| state["face"]["state"] == "running");
+    assert_eq!(state["face"]["modelId"], id.as_str());
+
+    second.shutdown();
+}
+
+// Removing the selected model empties its slot, and the model is gone from the list.
+#[test]
+fn removing_the_selected_model_turns_its_slot_off() {
+    let folders = Folders::new();
+    let service = started(&folders);
+
+    let imported = service
+        .import(&fixture("face.onnx"), ModelKind::BabbleFace)
+        .expect("import");
+    let id = first_model_id(&serde_json::to_value(imported).expect("JSON"));
+    wait_for(&service, |state| state["face"]["state"] == "running");
+
+    let state = serde_json::to_value(service.remove(&id).expect("remove")).expect("JSON");
+
+    assert_eq!(state["face"]["state"], "off");
+    assert!(state["face"]["modelId"].is_null());
+    assert!(state["models"].as_array().is_some_and(Vec::is_empty));
+
+    service.shutdown();
+}
+
+// A stored file deleted between runs leaves its slot failed, with a message, and no crash.
+#[test]
+fn deleted_stored_file_fails_its_slot() {
+    let folders = Folders::new();
+
+    let first = started(&folders);
+    let imported = first
+        .import(&fixture("face.onnx"), ModelKind::BabbleFace)
+        .expect("import");
+    let id = first_model_id(&serde_json::to_value(imported).expect("JSON"));
+    wait_for(&first, |state| state["face"]["state"] == "running");
+    first.shutdown();
+
+    fs::remove_file(folders.models().join(format!("{id}.onnx"))).expect("delete the file");
+
+    let second = started(&folders);
+    let state = wait_for(&second, |state| state["face"]["state"] == "failed");
+
+    assert_eq!(state["face"]["modelId"], id.as_str());
+    assert!(
+        state["face"]["error"]
+            .as_str()
+            .is_some_and(|message| !message.is_empty())
+    );
+
+    second.shutdown();
+}
+
+// The JSON has the names the frontend contract uses, and no others.
+#[test]
+fn state_json_has_the_contract_names() {
+    let folders = Folders::new();
+    let service = started(&folders);
+
+    service
+        .import(&fixture("face.onnx"), ModelKind::BabbleFace)
+        .expect("import");
+    let state = wait_for(&service, |state| state["face"]["state"] == "running");
+
+    assert_eq!(
+        keys(&state),
+        names(&["usable", "models", "eye", "face", "flips", "axes"])
+    );
+    assert_eq!(
+        keys(&state["eye"]),
+        names(&[
+            "modelId",
+            "processor",
+            "cpuThreads",
+            "state",
+            "error",
+            "provider",
+            "gpuError",
+        ])
+    );
+    assert_eq!(
+        keys(&state["models"][0]),
+        names(&["id", "kind", "name", "fileName", "sizeBytes", "importedAt"])
+    );
+    assert_eq!(
+        keys(&state["flips"]),
+        names(&["leftX", "leftY", "rightX", "rightY"])
+    );
+    assert_eq!(
+        keys(&state["axes"][0]),
+        names(&["item", "side", "axis", "availability"])
+    );
+
+    assert_eq!(state["models"][0]["kind"], "babbleFace");
+    assert_eq!(state["face"]["processor"], "auto");
+    assert_eq!(state["face"]["cpuThreads"], 1);
+
+    service.shutdown();
+}
+
+// Selecting a model for the wrong slot is refused, and the slot keeps what it had.
+#[test]
+fn selecting_the_wrong_slot_is_refused() {
+    let folders = Folders::new();
+    let service = started(&folders);
+
+    let imported = service
+        .import(&fixture("face.onnx"), ModelKind::BabbleFace)
+        .expect("import");
+    let id = first_model_id(&serde_json::to_value(imported).expect("JSON"));
+
+    let error = service
+        .select(TrackingSlot::Eye, Some(&id))
+        .expect_err("a face model can't run in the eye slot");
+
+    assert!(error.contains("can't run in that slot"), "{error}");
 
     service.shutdown();
 }

@@ -75,6 +75,45 @@ pub fn provided(kind: ModelKind) -> Vec<(AxisKey, CameraRole)> {
         .collect()
 }
 
+/// Whether an axis can get values, and if not, why.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Availability {
+    /// The slot's model gives this axis and runs.
+    Provided,
+    /// The slot's model doesn't give this axis, for example LEAP and brow.
+    NotProvided,
+    /// The slot has no model selected.
+    NoModel,
+    /// The slot's model gives this axis, but it is loading or failed.
+    NotRunning,
+}
+
+/// One row per registry axis. Each takes its values from the slot that its source
+/// names. `eye` and `face` are the selected model's type and whether that slot runs.
+pub fn axis_availability(
+    eye: Option<(ModelKind, bool)>,
+    face: Option<(ModelKind, bool)>,
+) -> Vec<(&'static AxisDef, Availability)> {
+    AXES.iter()
+        .map(|def| {
+            let slot = match def.source {
+                AxisSource::Face(_) => face,
+                AxisSource::Eye { .. } => eye,
+            };
+
+            let availability = match slot {
+                None => Availability::NoModel,
+                Some((kind, _)) if !kind.provides(def.source) => Availability::NotProvided,
+                Some((_, true)) => Availability::Provided,
+                Some((_, false)) => Availability::NotRunning,
+            };
+
+            (def, availability)
+        })
+        .collect()
+}
+
 /// The frames of one run, already turned and zoomed as the user chose.
 #[derive(Debug, Clone, Copy)]
 pub struct Input<'a> {

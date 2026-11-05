@@ -172,3 +172,18 @@ Weights stay out of the repo, its tests and CI. These tests skip unless
 ```bash
 LUNATRACK_MODEL_DIR="<babble folder>;<etvr folder>" cargo test -p tracking --test real_models -- --nocapture
 ```
+
+## Imported models
+
+Users import ONNX files and say which type each one is. The app ships and downloads none.
+
+- **Checks at import:** the size comes first, up to 64 MB, from the file's metadata before
+  reading it. Then the file is opened on the CPU, and its type's adapter checks its shape and
+  metadata, so a wrong file fails at import with a reason rather than later.
+- **Where things live:** model files are in `models/` under the app's local data folder, not
+  the roaming config folder, because they're large. `tracking.json` in the state folder lists
+  them with each slot's choices. A corrupt one moves to `tracking.json.corrupt`.
+- **Selecting:** importing selects the model if its slot is empty. Models load on their slot's
+  thread, so the state shows `loading` and then `running` or `failed`.
+- **Automatic processor:** it uses the CPU until T7 adds measuring.
+- **A missing stored file** shows as a failed slot with a message.

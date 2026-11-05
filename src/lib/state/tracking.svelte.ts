@@ -1,0 +1,158 @@
+import {
+    getTrackingState,
+    getTrackingStats,
+    importModel,
+    removeModel,
+    selectModel,
+    setGazeFlips,
+    setSlotOptions,
+    toError
+} from '../api/commands'
+import type { GazeFlips, ModelKind, Processor, TrackingSlot, TrackingState, TrackingStats } from '../api/types'
+import { slotOfKind } from './tracking'
+
+/** How often the state and the statistics are read while someone watches. */
+export const POLL_MS = 1000
+
+/** Tracking settings, mirrored from the backend. Call {@link TrackingStore.watch} while a page showing it lives. */
+export class TrackingStore {
+    /** The tracking state, or null until the first read. */
+    state = $state.raw<TrackingState | null>(null)
+
+    /** Timing figures, or null until the first read. */
+    stats = $state.raw<TrackingStats | null>(null)
+
+    /** The message of the last failure, or null. */
+    error = $state<string | null>(null)
+
+    /** The slot the failure belongs to, so only its group shows it; null for a poll failure or a whole-page one. */
+    errorSlot = $state<TrackingSlot | null>(null)
+
+    // Plain fields: nothing renders from these.
+    #watchers = 0
+    #timer: ReturnType<typeof setInterval> | null = null
+    #pollFailed = false
+
+    /**
+     * Start the poll, or join the one running. The poll stops when the last watcher stops.
+     *
+     * @returns A function that ends this watcher; calling it again does nothing.
+     */
+    watch(): () => void {
+        this.#watchers += 1
+
+        if (this.#watchers === 1) {
+            void this.#poll()
+            this.#timer = setInterval(() => void this.#poll(), POLL_MS)
+        }
+
+        let active = true
+
+        return () => {
+            if (!active) return
+            active = false
+
+            this.#watchers -= 1
+
+            if (this.#watchers === 0 && this.#timer !== null) {
+                clearInterval(this.#timer)
+                this.#timer = null
+            }
+        }
+    }
+
+    /** Read the state and the statistics once. A failure shows as the store's error, until a read works again. */
+    async #poll(): Promise<void> {
+        try {
+            const [state, stats] = await Promise.all([getTrackingState(), getTrackingStats()])
+
+            this.state = state
+            this.stats = stats
+
+            // Only a failure of the poll itself is cleared here; an action's error stays until the next action
+            if (this.#pollFailed) {
+                this.error = null
+                this.#pollFailed = false
+            }
+        } catch (reason) {
+            this.error = toError(reason).message
+            this.errorSlot = null
+            this.#pollFailed = true
+        }
+    }
+
+    /**
+     * Run an action and keep its result. A failure becomes the error, shown by the slot it belongs to.
+     *
+     * @param slot The slot the action is about, or null when it is not about one.
+     * @param action The command; it resolves with the new state, or null when nothing changed.
+     */
+    async #run(slot: TrackingSlot | null, action: () => Promise<TrackingState | null>): Promise<void> {
+        try {
+            const next = await action()
+
+            // A cancelled dialog changes nothing, not even the error
+            if (next === null) return
+
+            this.state = next
+            this.error = null
+            this.errorSlot = null
+            this.#pollFailed = false
+        } catch (reason) {
+            this.error = toError(reason).message
+            this.errorSlot = slot
+        }
+    }
+
+    /**
+     * Import a model file of a kind. Does nothing when the user cancels the file dialog.
+     *
+     * @param kind The kind of model.
+     */
+    importModel(kind: ModelKind): Promise<void> {
+        return this.#run(slotOfKind(kind), () => importModel(kind))
+    }
+
+    /**
+     * Remove an imported model.
+     *
+     * @param id The model's id.
+     */
+    removeModel(id: string): Promise<void> {
+        const kind = this.state?.models.find(model => model.id === id)?.kind
+
+        return this.#run(kind ? slotOfKind(kind) : null, () => removeModel(id))
+    }
+
+    /**
+     * Choose the model of a slot.
+     *
+     * @param slot The tracker slot.
+     * @param id The model's id, or null for none.
+     */
+    selectModel(slot: TrackingSlot, id: string | null): Promise<void> {
+        return this.#run(slot, () => selectModel(slot, id))
+    }
+
+    /**
+     * Set how a slot's model is processed.
+     *
+     * @param slot The tracker slot.
+     * @param processor The processor the user asked for.
+     * @param cpuThreads Threads for the CPU, 1 to 8.
+     */
+    setSlotOptions(slot: TrackingSlot, processor: Processor, cpuThreads: number): Promise<void> {
+        return this.#run(slot, () => setSlotOptions(slot, processor, cpuThreads))
+    }
+
+    /**
+     * Set which gaze axes are flipped.
+     *
+     * @param flips The new flips.
+     */
+    setGazeFlips(flips: GazeFlips): Promise<void> {
+        return this.#run('eye', () => setGazeFlips(flips))
+    }
+}
+
+export const tracking = new TrackingStore()

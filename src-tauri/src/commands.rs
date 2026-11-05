@@ -34,6 +34,10 @@ use crate::config::{
 };
 use crate::settings::UiSettings;
 use crate::state::AppState;
+use crate::tracking::{TrackingService, TrackingStateView, TrackingStatsView};
+use tracking::adapter::{ModelKind, TrackingSlot};
+use tracking::store::Processor;
+use tracking::worker::Flips;
 
 /// A command failure. It serializes to its message so `invoke` rejects with a
 /// plain string.
@@ -655,4 +659,100 @@ pub async fn set_input_source(
 #[tauri::command]
 pub async fn get_calibration_stats(state: State<'_, AppState>) -> CommandResult<CalibrationStats> {
     Ok(state.calibration().stats())
+}
+
+/// Runs tracking work on a blocking thread, since the store reads files and locks.
+/// Its message is the command's error.
+async fn tracking_task<T, F>(app: AppHandle, work: F) -> CommandResult<T>
+where
+    T: Send + 'static,
+    F: FnOnce(&TrackingService) -> Result<T, String> + Send + 'static,
+{
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+
+        work(state.tracking())
+    })
+    .await
+    .map_err(|error| CommandError(error.to_string()))?
+    .map_err(CommandError)
+}
+
+/// The tracking models, their slots, and the gaze flips.
+#[tauri::command]
+pub async fn get_tracking_state(app: AppHandle) -> CommandResult<TrackingStateView> {
+    tracking_task(app, |tracking| Ok(tracking.state())).await
+}
+
+/// Timings of both tracking slots.
+#[tauri::command]
+pub async fn get_tracking_stats(state: State<'_, AppState>) -> CommandResult<TrackingStatsView> {
+    Ok(state.tracking().stats())
+}
+
+/// Lets the user pick an ONNX file and imports it as `kind`. `None` when the dialog
+/// was closed.
+#[tauri::command]
+pub async fn import_model(
+    app: AppHandle,
+    kind: ModelKind,
+) -> CommandResult<Option<TrackingStateView>> {
+    let (picked, chosen) = oneshot::channel();
+    let mut dialog = app.dialog().file().add_filter("ONNX model", &["onnx"]);
+
+    // Modal, so that the import can't be started again behind the dialog.
+    if let Some(window) = app.get_webview_window("main") {
+        dialog = dialog.set_parent(&window);
+    }
+
+    dialog.pick_file(move |path| {
+        let _ = picked.send(path);
+    });
+
+    let Some(path) = chosen.await.ok().flatten() else {
+        return Ok(None);
+    };
+    let path = path
+        .into_path()
+        .map_err(|error| CommandError(error.to_string()))?;
+
+    let state = tracking_task(app, move |tracking| tracking.import(&path, kind)).await?;
+
+    Ok(Some(state))
+}
+
+/// Forgets a stored model and clears the slot that ran it.
+#[tauri::command]
+pub async fn remove_model(app: AppHandle, id: String) -> CommandResult<TrackingStateView> {
+    tracking_task(app, move |tracking| tracking.remove(&id)).await
+}
+
+/// Chooses the model of a slot, or empties it with `null`.
+#[tauri::command]
+pub async fn select_model(
+    app: AppHandle,
+    slot: TrackingSlot,
+    id: Option<String>,
+) -> CommandResult<TrackingStateView> {
+    tracking_task(app, move |tracking| tracking.select(slot, id.as_deref())).await
+}
+
+/// Sets where a slot's model runs and how many CPU threads it uses.
+#[tauri::command]
+pub async fn set_slot_options(
+    app: AppHandle,
+    slot: TrackingSlot,
+    processor: Processor,
+    cpu_threads: u32,
+) -> CommandResult<TrackingStateView> {
+    tracking_task(app, move |tracking| {
+        tracking.set_options(slot, processor, cpu_threads)
+    })
+    .await
+}
+
+/// Sets which gaze directions to turn around.
+#[tauri::command]
+pub async fn set_gaze_flips(app: AppHandle, flips: Flips) -> CommandResult<TrackingStateView> {
+    tracking_task(app, move |tracking| tracking.set_flips(flips)).await
 }

@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crate::adapter::TrackingSlot;
+use crate::adapter::{ModelKind, TrackingSlot};
 use crate::frames::{CameraRole, FrameSlots, Pixels};
 use crate::preprocess::View;
 use crate::source::TrackingSource;
@@ -75,6 +75,11 @@ impl Tracker {
     /// Sets which gaze directions to turn around.
     pub fn set_flips(&self, flips: Flips) {
         self.eye.set_flips(flips);
+    }
+
+    /// Shows a slot as failed with `message`, and closes its model.
+    pub fn report_failure(&self, slot: TrackingSlot, kind: ModelKind, message: String) {
+        self.worker(slot).fail(kind, message);
     }
 
     /// A slot's state.

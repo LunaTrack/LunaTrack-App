@@ -149,7 +149,7 @@ Work on `feature/real-tracking` in the PC repo only; no firmware change. Stop af
 - **Tests:** preprocessing golden vectors from the formula, channel order and output mapping through fixtures, NaN dropped, generation counter, staleness marks one eye inactive, NEXT black-frame path.
 - Optional real-model tests run when `LUNATRACK_MODEL_DIR` is set, and otherwise skip.
 
-### T4: Model store, commands, Settings > Tracking (first end-to-end run)
+### T4: Model store, commands, Settings > Tracking (done; first-run notice and About links wait for the final terms)
 - `store.rs` copies imports to the models folder. `tracking.json` holds models (id, type, display name, source file name, size, date), slot choices, per-slot processor and threads, flips, benchmarks and output settings. Same temp-then-rename pattern and `.corrupt` handling as `calibration.json`; `#[serde(default)]` throughout.
 - **Commands,** in **both** handler lists in `lib.rs`: `get_tracking_state`, `import_model`, `remove_model`, `select_model`, `set_slot_options`, `get_tracking_stats`. Use the Rust-side dialog as in `choose_firmware` (`commands.rs:434`), so no capability change. Mirror types in `src/lib/api/types.ts` and `commands.ts`, and add mock handlers.
 - **UI:** new `tracking` section: entry in `SECTIONS`, and an explicit branch in `settings/[section]/+page.svelte`, because its `{:else}` renders Developer. Update `sections.test.ts:25`.

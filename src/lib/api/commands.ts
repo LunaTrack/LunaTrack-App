@@ -16,14 +16,17 @@ import type {
     FilterParamSpecs,
     FilterTuning,
     FirmwareFile,
+    GazeFlips,
     InputSource,
     JobKind,
     LayoutInfo,
     LiveSnapshot,
+    ModelKind,
     NetworkInfo,
     Point,
     PolicyOutcome,
     Preset,
+    Processor,
     RoiScaleResult,
     SessionEntryView,
     SessionView,
@@ -31,6 +34,9 @@ import type {
     SimStarted,
     StatsView,
     StatusView,
+    TrackingSlot,
+    TrackingState,
+    TrackingStats,
     UiSettings,
     UpdatePhase
 } from './types'
@@ -290,3 +296,30 @@ export async function watchCalibration(item: string, onSnapshot: (snapshot: Live
         await unwatchCalibration()
     }
 }
+
+/** The tracking state: models, slots, flips and axis availability. */
+export const getTrackingState = () => call<TrackingState>('get_tracking_state')
+
+/** Timing and rates of both tracking slots. */
+export const getTrackingStats = () => call<TrackingStats>('get_tracking_stats')
+
+/**
+ * Import a model file, chosen in the file dialog on the backend.
+ *
+ * @param kind The kind of model the file is.
+ * @returns The new state, or null when the user cancelled the dialog.
+ */
+export const importModel = (kind: ModelKind) => call<TrackingState | null>('import_model', { kind })
+
+/** Remove an imported model; a slot that had it is left without a model. */
+export const removeModel = (id: string) => call<TrackingState>('remove_model', { id })
+
+/** Choose the model of a slot; null leaves it without one. Loading is asynchronous. */
+export const selectModel = (slot: TrackingSlot, id: string | null) => call<TrackingState>('select_model', { slot, id })
+
+/** Set how a slot's model is processed. */
+export const setSlotOptions = (slot: TrackingSlot, processor: Processor, cpuThreads: number) =>
+    call<TrackingState>('set_slot_options', { slot, processor, cpuThreads })
+
+/** Set which gaze axes are flipped. */
+export const setGazeFlips = (flips: GazeFlips) => call<TrackingState>('set_gaze_flips', { flips })

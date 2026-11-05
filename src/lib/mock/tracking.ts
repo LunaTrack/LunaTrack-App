@@ -1,0 +1,223 @@
+import layoutJson from '../../../crates/calib/schema/default_layout.json'
+import type {
+    AxisAvailability,
+    AxisAvailabilityView,
+    GazeFlips,
+    Layout,
+    ModelInfo,
+    ModelKind,
+    Processor,
+    SlotView,
+    TrackingSlot,
+    TrackingState,
+    TrackingStats
+} from '../api/types'
+import { kindsOfSlot, slotOfKind } from '../state/tracking'
+
+type Args = Record<string, unknown>
+
+// The default layout of the backend, so the mock's rows match the calibration items
+const LAYOUT = layoutJson as Layout
+
+/** How long a fake model takes to load, so the page shows the loading state for a moment. */
+const LOAD_MS = 400
+
+/**
+ * Which model kinds give each calibration item, the mock's own small table. An item not listed here is given by no
+ * model, so its axes read as not provided. LEAP has no brow, which matches the contract's example.
+ */
+const PROVIDERS: Record<string, ModelKind[]> = {
+    gaze: ['etvrLeap', 'etvrNext'],
+    eyelid: ['etvrLeap', 'etvrNext'],
+    brow: ['etvrNext', 'babbleFace'],
+    squeeze: ['babbleFace'],
+    jaw_x: ['babbleFace'],
+    jaw_z: ['babbleFace'],
+    jaw_open: ['babbleFace'],
+    mouth_funnel: ['babbleFace'],
+    mouth_pucker: ['babbleFace'],
+    mouth_x: ['babbleFace']
+}
+
+/** Name of a model kind as the mock shows it in file names. */
+const STEMS: Record<ModelKind, string> = {
+    babbleFace: 'babble-face',
+    etvrLeap: 'leap',
+    etvrNext: 'next'
+}
+
+const freshSlot = (): SlotView => ({
+    modelId: null,
+    processor: 'auto',
+    cpuThreads: 4,
+    state: 'off',
+    error: null,
+    provider: null,
+    gpuError: null
+})
+
+/**
+ * The fake tracking backend: models that can be imported, selected and removed, with slots that take a moment to load.
+ * Stats are fixed numbers, since nothing runs.
+ */
+export function createTrackingHandlers(): Record<string, (args: Args) => unknown> {
+    let models: ModelInfo[] = []
+    let slots: Record<TrackingSlot, SlotView> = { eye: freshSlot(), face: freshSlot() }
+    let flips: GazeFlips = { leftX: false, leftY: false, rightX: false, rightY: false }
+    let counter = 0
+
+    // Bumped on every change of a slot, so a load that was overtaken does not mark the slot running
+    const loads: Record<TrackingSlot, number> = { eye: 0, face: 0 }
+
+    /** The model the slot has selected, if it still exists. */
+    const modelOf = (slot: TrackingSlot): ModelInfo | undefined => models.find(model => model.id === slots[slot].modelId)
+
+    /**
+     * How an item's axes stand, by the mock's table: the slot that feeds the item decides. Without a model in a
+     * feeding slot it is noModel; with one that does not give the item, notProvided.
+     */
+    const availability = (item: string): AxisAvailability => {
+        const kinds = PROVIDERS[item] ?? []
+        const providing = (['eye', 'face'] as TrackingSlot[]).filter(slot => kindsOfSlot(slot).some(kind => kinds.includes(kind)))
+
+        if (providing.length === 0) return 'notProvided'
+
+        const chosen = providing.find(slot => {
+            const kind = modelOf(slot)?.kind
+
+            return kind !== undefined && kinds.includes(kind)
+        })
+
+        if (chosen) return slots[chosen].state === 'running' ? 'provided' : 'notRunning'
+        if (providing.some(slot => slots[slot].modelId === null)) return 'noModel'
+
+        return 'notProvided'
+    }
+
+    /** One row per axis of the layout. */
+    const axesRows = (): AxisAvailabilityView[] =>
+        LAYOUT.groups.flatMap(group =>
+            group.items.flatMap(item =>
+                item.sides.flatMap(side =>
+                    item.axes.map(axis => ({ item: item.id, side: side.id, axis: axis.id, availability: availability(item.id) }))
+                )
+            )
+        )
+
+    const view = (): TrackingState => ({
+        usable: true,
+        models: [...models],
+        eye: { ...slots.eye },
+        face: { ...slots.face },
+        flips: { ...flips },
+        axes: axesRows()
+    })
+
+    /** Where a running slot's model really runs: the GPU when asked for it, otherwise the CPU. */
+    const providerOf = (processor: Processor) => (processor === 'gpu' ? 'directMl' : 'cpu')
+
+    /** Put a slot into its loaded state after a short delay, unless its selection changed in the meantime. */
+    const load = (slot: TrackingSlot) => {
+        loads[slot] += 1
+        const seq = loads[slot]
+
+        slots[slot] = { ...slots[slot], state: 'loading', error: null, provider: null, gpuError: null }
+
+        setTimeout(() => {
+            if (loads[slot] !== seq || !modelOf(slot)) return
+
+            slots[slot] = { ...slots[slot], state: 'running', provider: providerOf(slots[slot].processor) }
+        }, LOAD_MS)
+    }
+
+    /** Change which model a slot uses; a model of the other slot's kinds is refused. */
+    const select = (slot: TrackingSlot, id: string | null) => {
+        if (id === null) {
+            loads[slot] += 1
+            slots[slot] = { ...freshSlot(), processor: slots[slot].processor, cpuThreads: slots[slot].cpuThreads }
+
+            return
+        }
+
+        const model = models.find(candidate => candidate.id === id)
+        if (!model) throw 'unknown model'
+        if (!kindsOfSlot(slot).includes(model.kind)) throw `this model doesn't fit the ${slot} slot`
+
+        slots[slot] = { ...slots[slot], modelId: id }
+        load(slot)
+    }
+
+    return {
+        get_tracking_state: () => view(),
+        get_tracking_stats: (): TrackingStats => {
+            const stage = { meanMs: 4.2, p95Ms: 6.8 }
+            const slotStats = {
+                prepare: stage,
+                run: { meanMs: 1.6, p95Ms: 2.4 },
+                adapter: { meanMs: 0.3, p95Ms: 0.5 },
+                frameAge: { meanMs: 22, p95Ms: 41 },
+                inputHz: 30,
+                processedHz: 24.6,
+                dropped: 3
+            }
+
+            return { eye: slotStats, face: { ...slotStats, processedHz: 18.2, dropped: 0 } }
+        },
+        import_model: args => {
+            const kind = args.kind as ModelKind
+            counter += 1
+
+            const stem = `${STEMS[kind]}-mock-${counter}`
+            const model: ModelInfo = {
+                id: `model${counter}`,
+                kind,
+                name: stem,
+                fileName: `${stem}.onnx`,
+                sizeBytes: 1_250_000 + counter * 1000,
+                importedAt: Math.floor(Date.now() / 1000)
+            }
+            models = [...models, model]
+
+            // Importing selects the model only when its slot has none
+            const slot = slotOfKind(kind)
+            if (slots[slot].modelId === null) select(slot, model.id)
+
+            return view()
+        },
+        remove_model: args => {
+            const id = args.id as string
+            models = models.filter(model => model.id !== id)
+
+            for (const slot of ['eye', 'face'] as TrackingSlot[]) {
+                if (slots[slot].modelId === id) select(slot, null)
+            }
+
+            return view()
+        },
+        select_model: args => {
+            select(args.slot as TrackingSlot, (args.id as string | null) ?? null)
+
+            return view()
+        },
+        set_slot_options: args => {
+            const slot = args.slot as TrackingSlot
+            const processor = args.processor as Processor
+            const cpuThreads = args.cpuThreads as number
+
+            // Running slots report where the new processor runs at once
+            slots[slot] = {
+                ...slots[slot],
+                processor,
+                cpuThreads,
+                provider: slots[slot].state === 'running' ? providerOf(processor) : null
+            }
+
+            return view()
+        },
+        set_gaze_flips: args => {
+            flips = { ...(args.flips as GazeFlips) }
+
+            return view()
+        }
+    }
+}

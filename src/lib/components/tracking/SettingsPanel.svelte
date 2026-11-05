@@ -303,6 +303,9 @@
                         {/snippet}
                     </SettingRow>
 
+                    <!-- Intended: the tracking models read the camera as this view shows it -->
+                    <p class="hint">{m.config_view_tracking_hint()}</p>
+
                     <SettingRow label={m.config_view_pad()} hint={m.config_view_pad_hint()}>
                         {#snippet children({ labelId })}
                             <input

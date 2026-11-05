@@ -17,6 +17,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use calib::{AxisKey, RawFrame};
+use serde::{Deserialize, Serialize};
 
 use crate::adapter::{self, Adapter, Input, ModelKind, TrackingSlot, provided};
 use crate::frames::{CameraRole, FRAME_PIXELS, FrameSlots, Pixels};
@@ -45,7 +46,8 @@ pub struct LoadRequest {
 
 /// Gaze directions to turn around. Calibration can't do it: it swaps range ends
 /// that are the wrong way round, and mounting decides the direction.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
 pub struct Flips {
     pub left_x: bool,
     pub left_y: bool,
@@ -260,6 +262,22 @@ impl Worker {
     pub fn unload(&self) {
         self.shared.next_generation();
         self.shared.set_status(SlotStatus::default(), Arc::new([]));
+        self.send(Command::Unload);
+    }
+
+    /// Closes the model of this slot and shows why it isn't running. Used when a
+    /// stored file can't be read, so the slot says what went wrong.
+    pub fn fail(&self, kind: ModelKind, message: String) {
+        self.shared.next_generation();
+        self.shared.set_status(
+            SlotStatus {
+                state: SlotState::Failed(message),
+                kind: Some(kind),
+                ..SlotStatus::default()
+            },
+            Arc::new([]),
+        );
+        // The thread only drops its session here. The status above is already set.
         self.send(Command::Unload);
     }
 

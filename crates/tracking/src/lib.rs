@@ -15,4 +15,5 @@ pub mod runtime;
 pub mod service;
 pub mod source;
 pub mod stats;
+pub mod store;
 pub mod worker;

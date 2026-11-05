@@ -3,9 +3,14 @@
     import { m } from '$lib/paraglide/messages'
     import { calibration } from '$lib/state/calibration.svelte'
     import { settings } from '$lib/state/settings.svelte'
+    import { itemProvided } from '$lib/state/tracking'
+    import { tracking } from '$lib/state/tracking.svelte'
     import { Collapsible, SplitPane } from '$lib/ui'
     import ItemRow from './ItemRow.svelte'
     import PreviewPane, { PREVIEW_DEFAULT_PX, PREVIEW_HEADING_PX, PREVIEW_PANE_ID } from './PreviewPane.svelte'
+
+    // Simulated input feeds every axis, so nothing is marked then
+    const simulated = $derived(calibration.live?.inputSource === 'simulated')
 </script>
 
 <!-- The list column: groups and items on top, the preview under them. The list scrolls by itself. -->
@@ -36,7 +41,11 @@
 
                     <div class="items">
                         {#each group.items as item (item.id)}
-                            <ItemRow {item} calib={calibration.itemCalib(item.id)} />
+                            <ItemRow
+                                {item}
+                                calib={calibration.itemCalib(item.id)}
+                                notProvided={!simulated && !itemProvided(tracking.state, item.id)}
+                            />
                         {/each}
                     </div>
                 </Collapsible>

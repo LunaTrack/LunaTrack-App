@@ -188,7 +188,15 @@ pub fn run() {
         .setup(|app| {
             let state = build_state(app.handle());
 
-            state.tracking().spawn();
+            match app.path().app_local_data_dir() {
+                // Models live outside the roaming config folder, which holds only settings.
+                Ok(dir) => state.tracking().start(dir.join("models")),
+                Err(error) => {
+                    tracing::error!(
+                        "cannot find the app data folder, so tracking stays off: {error}"
+                    );
+                }
+            }
 
             // The engine runs for the whole process, also when the client failed.
             let source = state.tracking().source(state.calibration().epoch());
@@ -253,6 +261,13 @@ pub fn run() {
         commands::set_sim_tracker_rate,
         commands::set_input_source,
         commands::get_calibration_stats,
+        commands::get_tracking_state,
+        commands::get_tracking_stats,
+        commands::import_model,
+        commands::remove_model,
+        commands::select_model,
+        commands::set_slot_options,
+        commands::set_gaze_flips,
     ]);
 
     #[cfg(feature = "embedded-sim")]
@@ -306,6 +321,13 @@ pub fn run() {
         commands::set_sim_tracker_rate,
         commands::set_input_source,
         commands::get_calibration_stats,
+        commands::get_tracking_state,
+        commands::get_tracking_stats,
+        commands::import_model,
+        commands::remove_model,
+        commands::select_model,
+        commands::set_slot_options,
+        commands::set_gaze_flips,
         sim::start_embedded_sim,
         sim::stop_embedded_sim,
         sim::set_sim_faults,

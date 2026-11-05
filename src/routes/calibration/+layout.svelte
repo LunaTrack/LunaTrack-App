@@ -5,6 +5,7 @@
     import { simpleEdits } from '$lib/state/calibration'
     import { calibration } from '$lib/state/calibration.svelte'
     import { settings } from '$lib/state/settings.svelte'
+    import { tracking } from '$lib/state/tracking.svelte'
     import { Button, SplitPane } from '$lib/ui'
 
     let { children }: { children: Snippet } = $props()
@@ -28,6 +29,9 @@
     onMount(() => {
         void load()
     })
+
+    // The no-data notes and the item marks need the tracking state while a calibration page is open
+    onMount(() => tracking.watch())
 
     async function retry() {
         retrying = true
