@@ -10,6 +10,8 @@ pub mod calibration;
 pub mod commands;
 pub mod config;
 pub mod frames;
+#[cfg(feature = "runtime-selftest")]
+mod runtime_selftest;
 pub mod settings;
 #[cfg(feature = "embedded-sim")]
 pub mod sim;
@@ -171,6 +173,11 @@ fn shutdown(app: &AppHandle) {
 /// Runs the application.
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(feature = "runtime-selftest")]
+    if runtime_selftest::run_if_requested() {
+        return;
+    }
+
     init_logging();
 
     let builder = tauri::Builder::default()

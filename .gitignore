@@ -20,3 +20,10 @@ __tmp_*
 
 # hw-test-receiver output (saved camera frames)
 stage7_frames/
+
+# Tracking models have their own licences and stay out of the repo. Only our own test graphs are kept.
+*.onnx
+!/crates/tracking/tests/fixtures/*.onnx
+
+# ONNX Runtime and DirectML, copied here by src-tauri/build.rs for the bundle
+/src-tauri/runtime/

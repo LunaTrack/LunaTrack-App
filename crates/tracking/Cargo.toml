@@ -1,0 +1,32 @@
+[package]
+name = "tracking"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Runs user-imported ONNX tracking models on decoded camera frames, independent of the UI"
+# Lets the app's build script read where the DLLs are, as DEP_LUNATRACK_ONNXRUNTIME_DIR.
+links = "lunatrack_onnxruntime"
+
+[lib]
+name = "tracking"
+path = "src/lib.rs"
+
+[dependencies]
+libloading = "0.9"
+thiserror = "2"
+
+# Pinned exactly: 2.0 is still a release candidate, and each one can change the API.
+# Loaded at run time, because ort's prebuilt static library needs a newer MSVC than a
+# builder may have. api-24 matches the ONNX Runtime that build.rs fetches.
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "directml", "api-24"] }
+
+[build-dependencies]
+sha2 = "0.11"
+ureq = { version = "3.5", default-features = false, features = ["native-tls"] }
+zip = { version = "9.3", default-features = false, features = ["deflate"] }
+
+[dev-dependencies]
+clap = { version = "4.6", features = ["derive"] }
+
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading"] }

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["src-tauri", "crates/protocol", "crates/codec", "crates/sim", "crates/client", "crates/calib", "crates/hw-test-receiver"]
+members = ["src-tauri", "crates/protocol", "crates/codec", "crates/sim", "crates/client", "crates/calib", "crates/tracking", "crates/hw-test-receiver"]
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
 [profile.release]
@@ -9,3 +9,7 @@ lto = true
 opt-level = 3
 panic = "abort"
 strip = true
+
+# Frame preprocessing runs per pixel, so its timings mean nothing unoptimized.
+[profile.dev.package.tracking]
+opt-level = 3
