@@ -142,7 +142,7 @@ Work on `feature/real-tracking` in the PC repo only; no firmware change. Stop af
   - `mock/calibration.ts` snapshot
   - `docs/calibration.md`
 
-### T3: Inference core
+### T3: Inference core (done)
 - `frames`, `preprocess`, `adapter`, three adapters, `worker`, `stats`, `source`.
 - Replace `calib::IdleSource`, which stands in for tracking since T2, in the `spawn` call in `lib.rs`.
 - `FrameHub::set_tap`, a `TrackingService` in `src-tauri/src/tracking.rs`, created in `AppState::build` and spawned in `setup`, plus shutdown. Seed view transforms from `build()` and update from `AppState::set_ui_settings` (`state.rs:112`).

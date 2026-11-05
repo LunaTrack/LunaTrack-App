@@ -106,3 +106,69 @@ between them made no clear difference, in milliseconds:
 
 So the app has no gate. The time includes waiting for the lock. The soak in T8 checks this
 over a longer run.
+
+## From frame to axis value
+
+```
+frame-forwarder ──tap──► FrameSlots ──► tracking-eye thread  ──┐
+                                   └──► tracking-face thread ──┴─► TrackingSource ──► Engine
+```
+
+- **The tap** runs before the frame forwarder takes the webview's lock, so a slow webview
+  can't delay tracking. It copies a frame only while a loaded model needs that camera.
+- **`FrameSlots`** keeps only each camera's newest frame, so a slow model skips frames
+  instead of falling behind.
+- **Each slot has its own thread,** so a face run can't delay the eyes. The thread blocks
+  while no model is loaded, so an idle app costs nothing.
+- **Views:** models read each camera the way the Tracking page shows it, with the same
+  rotation and zoom as `src/lib/render.ts`. The pad color becomes gray with the Rec. 601
+  weights.
+- **Resizing** is bilinear over the four nearest pixels, like OpenCV's `INTER_LINEAR`,
+  because that's how the models' authors fed them.
+
+### What each adapter does
+
+| Type | Runs | Values |
+|---|---|---|
+| Babble face | Per new face frame | The registry's output or difference |
+| ETVR LEAP | Per new frame, one eye per run | Gaze is the pupil on -1..1, lid is a raw distance. No brow or squeeze |
+| ETVR NEXT | Per new frame of either eye, both in one run | Named by the file's metadata. Curves apply to brow, lid and squeeze |
+
+- **NEXT and the other eye:** the cameras aren't synchronized and a waiting pair would
+  rarely match, so a run uses the other eye's latest frame. A missing eye is all black.
+  Only eyes with a new frame report values, because repeating a value under a new time would
+  make a filter see a change that didn't happen.
+- **NaN:** non-finite outputs are dropped per axis, because one sticks in a filter for good.
+- **Gaze flips** apply after the adapter, because calibration swaps range ends that are the
+  wrong way round and can't turn an axis around.
+
+### Timing and missing cameras
+
+Frames carry no capture time, so arrival time stands in for it. Values reach the engine with
+their frame's arrival time rather than the poll's: at 120 Hz polling a poll time would add up
+to 8 ms of error to a 40 ms cadence, about 20% noise in a filter's time step.
+
+A camera that delivers nothing for 250 ms counts as missing, and its axes leave the active
+mask. No event marks a stream stopping, and age also covers faults, exclusion and recovery.
+
+### Failures
+
+| What fails | What happens |
+|---|---|
+| DirectML can't open a model | It opens on the CPU, and the status says why |
+| 3 DirectML runs in a row | The session moves to the CPU, and the status says why |
+| 3 CPU runs in a row, or a file the type refuses | The slot stops and shows the message |
+| A crash inside a GPU driver | The app ends. It can't be caught, and the CPU fallback only covers returned errors |
+
+Each load gets a new generation number, and results of an older one are dropped, because
+their values are on another scale. `panic = "abort"` means a panic would end the app, so the
+worker path has no `unwrap`.
+
+### Testing with real models
+
+Weights stay out of the repo, its tests and CI. These tests skip unless
+`LUNATRACK_MODEL_DIR` lists the folders that hold them:
+
+```bash
+LUNATRACK_MODEL_DIR="<babble folder>;<etvr folder>" cargo test -p tracking --test real_models -- --nocapture
+```

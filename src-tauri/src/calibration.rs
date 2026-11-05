@@ -404,6 +404,11 @@ impl CalibrationService {
         lock(&self.shared.inner).calibration.clone()
     }
 
+    /// When the engine's clock started.
+    pub fn epoch(&self) -> Instant {
+        self.shared.epoch
+    }
+
     /// Seconds since the service was created.
     pub fn now(&self) -> f64 {
         self.shared.epoch.elapsed().as_secs_f64()

@@ -83,6 +83,99 @@ def first_pixels(
     )
 
 
+def next_stereo() -> None:
+    """Writes a NEXT-shaped graph whose outputs read chosen planes, to show their order.
+
+    Each output is the first pixel of one plane. `squeeze_l` reads the right eye's first
+    plane on purpose, so a test can see a missing right eye arrive as black. The curves
+    work on raw pixel values, so a test can pick a value on them.
+    """
+    side = 64
+    planes = [0, 1, 3, 3, 4, 5, 0, 1, 0, 1, 3, 4]
+    outputs = len(planes)
+    nodes = [
+        helper.make_node("Flatten", ["input"], ["flat"], axis=1),
+        helper.make_node("Gather", ["flat", "indices"], ["output"], axis=1),
+    ]
+    indices = helper.make_tensor(
+        "indices", TensorProto.INT64, [outputs], [plane * side * side for plane in planes]
+    )
+
+    save(
+        "next_stereo",
+        helper.make_graph(
+            nodes,
+            "next_stereo",
+            [helper.make_tensor_value_info("input", TensorProto.FLOAT, [1, 6, side, side])],
+            [helper.make_tensor_value_info("output", TensorProto.FLOAT, [1, outputs])],
+            [indices],
+        ),
+        {
+            "preprocess": "rgb-raw-0-255",
+            "input_size": str(side),
+            "outputs": NEXT_OUTPUTS,
+            "expression_range": json.dumps(
+                {"curves": {"eyebrow": [[100.0, 0.0], [200.0, 1.0]], "squeeze": [[0.0, 0.0], [255.0, 1.0]]}}
+            ),
+        },
+    )
+
+
+def face_nan() -> None:
+    """Writes a face-shaped graph whose output `i` is pixel `i` over itself: 1, or NaN for 0."""
+    outputs = 45
+    nodes = [
+        helper.make_node("Flatten", ["input"], ["flat"], axis=1),
+        helper.make_node("Gather", ["flat", "indices"], ["picked"], axis=1),
+        helper.make_node("Div", ["picked", "picked"], ["output"]),
+    ]
+    indices = helper.make_tensor("indices", TensorProto.INT64, [outputs], list(range(outputs)))
+
+    save(
+        "face_nan",
+        helper.make_graph(
+            nodes,
+            "face_nan",
+            [helper.make_tensor_value_info("input", TensorProto.FLOAT, [1, 1, 224, 224])],
+            [helper.make_tensor_value_info("output", TensorProto.FLOAT, [1, outputs])],
+            [indices],
+        ),
+    )
+
+
+def leap_short_output() -> None:
+    """Writes a LEAP-shaped graph that returns too few values on every run.
+
+    It keeps the first N values, with N read from the first pixel, so no tool can work out
+    the output size from the file. It passes the shape check and fails when it runs, as a
+    model breaking at run time would. A pixel under 1.0 gives N = 0.
+    """
+    nodes = [
+        helper.make_node("Flatten", ["input"], ["flat"], axis=1),
+        helper.make_node("Gather", ["flat", "first_index"], ["first"], axis=1),
+        helper.make_node("Cast", ["first"], ["first_int"], to=TensorProto.INT64),
+        helper.make_node("Reshape", ["first_int", "one_value"], ["ends"]),
+        helper.make_node("Slice", ["flat", "starts", "ends", "axes"], ["output"]),
+    ]
+    initializers = [
+        helper.make_tensor("first_index", TensorProto.INT64, [1], [0]),
+        helper.make_tensor("one_value", TensorProto.INT64, [1], [1]),
+        helper.make_tensor("starts", TensorProto.INT64, [1], [0]),
+        helper.make_tensor("axes", TensorProto.INT64, [1], [1]),
+    ]
+
+    save(
+        "leap_short_output",
+        helper.make_graph(
+            nodes,
+            "leap_short_output",
+            [helper.make_tensor_value_info("input", TensorProto.FLOAT, [1, 1, 112, 112])],
+            [helper.make_tensor_value_info("output", TensorProto.FLOAT, [1, "free"])],
+            initializers,
+        ),
+    )
+
+
 def external_tensor() -> onnx.TensorProto:
     """Makes a tensor stored in another file."""
     weight = helper.make_tensor("weight", TensorProto.FLOAT, [1], [0.0])
@@ -158,6 +251,9 @@ def main() -> None:
             "expression_range": json.dumps(NEXT_RANGE),
         },
     )
+    next_stereo()
+    face_nan()
+    leap_short_output()
     external_weights()
     external_in_subgraph()
     custom_operator()

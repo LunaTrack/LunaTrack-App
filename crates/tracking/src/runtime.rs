@@ -3,6 +3,7 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 use ort::environment::Environment;
 use ort::ep;
@@ -163,6 +164,9 @@ fn configure(
 pub struct ModelSession {
     session: Session,
     provider: Provider,
+
+    /// Time inside ONNX Runtime since [`Self::take_run_time`].
+    run_time: Duration,
 }
 
 impl ModelSession {
@@ -180,6 +184,7 @@ impl ModelSession {
         Ok(Self {
             session,
             provider: options.provider,
+            run_time: Duration::ZERO,
         })
     }
 
@@ -209,6 +214,28 @@ impl ModelSession {
         })
     }
 
+    /// The first output's shape as the file declares it. `-1` marks a free dimension.
+    pub fn output_shape(&self) -> Result<Vec<i64>, RuntimeError> {
+        let Some(output) = self.session.outputs().first() else {
+            return Err(RuntimeError::Unsupported(
+                "the model has no outputs".to_owned(),
+            ));
+        };
+
+        let ValueType::Tensor { shape, .. } = output.dtype() else {
+            return Err(RuntimeError::Unsupported(
+                "the model's output is not a tensor".to_owned(),
+            ));
+        };
+
+        Ok(shape.iter().copied().collect())
+    }
+
+    /// Returns the time spent inside ONNX Runtime since the last call.
+    pub fn take_run_time(&mut self) -> Duration {
+        std::mem::take(&mut self.run_time)
+    }
+
     /// A metadata value from the file, if it has that key.
     pub fn metadata(&self, key: &str) -> Result<Option<String>, RuntimeError> {
         Ok(self.session.metadata()?.custom(key))
@@ -224,11 +251,25 @@ impl ModelSession {
             });
         }
 
+        // Indexing the outputs below would panic on a file without any, which aborts the app.
+        if self.session.outputs().is_empty() {
+            return Err(RuntimeError::Unsupported(
+                "the model has no outputs".to_owned(),
+            ));
+        }
+
         let tensor = TensorRef::from_array_view((shape.to_vec(), input))?;
+
+        let started = Instant::now();
         let outputs = self.session.run(ort::inputs![tensor])?;
+        let elapsed = started.elapsed();
 
         let (_, values) = outputs[0].try_extract_tensor::<f32>()?;
+        let values = values.to_vec();
 
-        Ok(values.to_vec())
+        drop(outputs);
+        self.run_time += elapsed;
+
+        Ok(values)
     }
 }

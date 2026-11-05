@@ -16,6 +16,7 @@ pub mod settings;
 #[cfg(feature = "embedded-sim")]
 pub mod sim;
 pub mod state;
+pub mod tracking;
 pub mod update;
 
 use std::path::PathBuf;
@@ -161,6 +162,8 @@ fn shutdown(app: &AppHandle) {
     #[cfg(feature = "embedded-sim")]
     drop(state::lock(&state.sim).take());
 
+    state.tracking().shutdown();
+
     // Shutdown needs ownership; if a command still holds the client, dropping
     // our reference lets the client's `Drop` stop its tasks instead.
     if let Some(client) = state.take_client()
@@ -185,11 +188,11 @@ pub fn run() {
         .setup(|app| {
             let state = build_state(app.handle());
 
+            state.tracking().spawn();
+
             // The engine runs for the whole process, also when the client failed.
-            // Nothing feeds tracking yet, so every axis shows as having no data.
-            state
-                .calibration()
-                .spawn(Box::new(calib::IdleSource::default()));
+            let source = state.tracking().source(state.calibration().epoch());
+            state.calibration().spawn(Box::new(source));
             app.manage(state);
 
             if let Some(window) = app.get_webview_window("main") {

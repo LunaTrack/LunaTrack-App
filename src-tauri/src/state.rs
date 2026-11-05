@@ -8,6 +8,7 @@ use client::Client;
 use crate::calibration::CalibrationService;
 use crate::frames::FrameHub;
 use crate::settings::UiSettings;
+use crate::tracking::TrackingService;
 use crate::update::UpdateHub;
 
 /// What the commands share: the networking client, the frame fan-out and, in
@@ -32,6 +33,9 @@ pub struct AppState {
 
     /// Calibration files, engine and jobs; memory-only without a state dir.
     calibration: CalibrationService,
+
+    /// The tracking models and their threads.
+    tracking: TrackingService,
 
     /// The chosen firmware image and the running update.
     pub update: Arc<UpdateHub>,
@@ -69,6 +73,9 @@ impl AppState {
         // An empty `state_dir` makes the service keep everything in memory.
         let calibration = CalibrationService::new(&state_dir);
 
+        let tracking = TrackingService::new(&settings.camera_views);
+        frames.set_tap(tracking.tap());
+
         Self {
             client: Mutex::new(client),
             startup_error,
@@ -76,6 +83,7 @@ impl AppState {
             state_dir,
             settings: Mutex::new(settings),
             calibration,
+            tracking,
             update: Arc::default(),
             #[cfg(feature = "embedded-sim")]
             sim: Mutex::new(None),
@@ -101,6 +109,11 @@ impl AppState {
         &self.calibration
     }
 
+    /// The tracking models and their threads.
+    pub fn tracking(&self) -> &TrackingService {
+        &self.tracking
+    }
+
     /// The current display preferences.
     pub fn ui_settings(&self) -> UiSettings {
         lock(&self.settings).clone()
@@ -112,6 +125,9 @@ impl AppState {
     pub fn set_ui_settings(&self, settings: UiSettings) -> Result<UiSettings, String> {
         let settings = settings.normalized();
         *lock(&self.settings) = settings.clone();
+
+        // Models see each camera the way the Tracking page shows it.
+        self.tracking.set_views(&settings.camera_views);
 
         if !self.state_dir.as_os_str().is_empty() {
             settings
