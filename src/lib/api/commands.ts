@@ -16,6 +16,7 @@ import type {
     FilterParamSpecs,
     FilterTuning,
     FirmwareFile,
+    InputSource,
     JobKind,
     LayoutInfo,
     LiveSnapshot,
@@ -263,6 +264,9 @@ export const undoCalibrationJob = (item: string) => call<Calibration>('undo_cali
 
 /** Set how fast the simulated tracker produces samples (5 to 120 Hz). */
 export const setSimTrackerRate = (hz: number) => call<void>('set_sim_tracker_rate', { hz })
+
+/** Choose where the calibration engine's samples come from. Lasts until the app restarts. */
+export const setInputSource = (source: InputSource) => call<void>('set_input_source', { source })
 
 /** Engine timing figures. */
 export const getCalibrationStats = () => call<CalibrationStats>('get_calibration_stats')

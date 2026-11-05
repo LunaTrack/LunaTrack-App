@@ -41,6 +41,28 @@
             { "kind": "autoCalibrate", "method": "eyelid" }
           ],
           "advanced": true
+        },
+        {
+          "id": "brow",
+          "label": "calib_item_brow",
+          "sides": [
+            { "id": "left", "label": "calib_side_plain_left" },
+            { "id": "right", "label": "calib_side_plain_right" }
+          ],
+          "axes": [{ "id": "amount", "label": "calib_axis_amount", "domain": "unit" }],
+          "lrSync": true,
+          "advanced": true
+        },
+        {
+          "id": "squeeze",
+          "label": "calib_item_squeeze",
+          "sides": [
+            { "id": "left", "label": "calib_side_left" },
+            { "id": "right", "label": "calib_side_right" }
+          ],
+          "axes": [{ "id": "amount", "label": "calib_axis_amount", "domain": "unit" }],
+          "lrSync": true,
+          "advanced": true
         }
       ]
     },
@@ -70,6 +92,268 @@
           "label": "calib_item_jaw_open",
           "sides": [{ "id": "center", "label": "calib_side_center" }],
           "axes": [{ "id": "openness", "label": "calib_axis_openness", "domain": "unit" }],
+          "advanced": true
+        }
+      ]
+    },
+    {
+      "id": "mouth",
+      "label": "calib_group_mouth",
+      "items": [
+        {
+          "id": "mouth_funnel",
+          "label": "calib_item_mouth_funnel",
+          "sides": [{ "id": "center", "label": "calib_side_center" }],
+          "axes": [{ "id": "amount", "label": "calib_axis_amount", "domain": "unit" }],
+          "advanced": true
+        },
+        {
+          "id": "mouth_pucker",
+          "label": "calib_item_mouth_pucker",
+          "sides": [{ "id": "center", "label": "calib_side_center" }],
+          "axes": [{ "id": "amount", "label": "calib_axis_amount", "domain": "unit" }],
+          "advanced": true
+        },
+        {
+          "id": "mouth_x",
+          "label": "calib_item_mouth_x",
+          "sides": [{ "id": "center", "label": "calib_side_center" }],
+          "axes": [{ "id": "x", "label": "calib_axis_x", "domain": "signed" }],
+          "advanced": true
+        },
+        {
+          "id": "mouth_roll",
+          "label": "calib_item_mouth_roll",
+          "sides": [{ "id": "center", "label": "calib_side_center" }],
+          "axes": [
+            { "id": "upper", "label": "calib_axis_upper", "domain": "unit" },
+            { "id": "lower", "label": "calib_axis_lower", "domain": "unit" }
+          ],
+          "advanced": true
+        },
+        {
+          "id": "mouth_shrug",
+          "label": "calib_item_mouth_shrug",
+          "sides": [{ "id": "center", "label": "calib_side_center" }],
+          "axes": [
+            { "id": "upper", "label": "calib_axis_upper", "domain": "unit" },
+            { "id": "lower", "label": "calib_axis_lower", "domain": "unit" }
+          ],
+          "advanced": true
+        },
+        {
+          "id": "mouth_close",
+          "label": "calib_item_mouth_close",
+          "sides": [{ "id": "center", "label": "calib_side_center" }],
+          "axes": [{ "id": "amount", "label": "calib_axis_amount", "domain": "unit" }],
+          "advanced": true
+        },
+        {
+          "id": "mouth_smile",
+          "label": "calib_item_mouth_smile",
+          "sides": [
+            { "id": "left", "label": "calib_side_plain_left" },
+            { "id": "right", "label": "calib_side_plain_right" }
+          ],
+          "axes": [{ "id": "amount", "label": "calib_axis_amount", "domain": "unit" }],
+          "lrSync": true,
+          "advanced": true
+        },
+        {
+          "id": "mouth_frown",
+          "label": "calib_item_mouth_frown",
+          "sides": [
+            { "id": "left", "label": "calib_side_plain_left" },
+            { "id": "right", "label": "calib_side_plain_right" }
+          ],
+          "axes": [{ "id": "amount", "label": "calib_axis_amount", "domain": "unit" }],
+          "lrSync": true,
+          "advanced": true
+        },
+        {
+          "id": "mouth_dimple",
+          "label": "calib_item_mouth_dimple",
+          "sides": [
+            { "id": "left", "label": "calib_side_plain_left" },
+            { "id": "right", "label": "calib_side_plain_right" }
+          ],
+          "axes": [{ "id": "amount", "label": "calib_axis_amount", "domain": "unit" }],
+          "lrSync": true,
+          "advanced": true
+        },
+        {
+          "id": "mouth_upper_up",
+          "label": "calib_item_mouth_upper_up",
+          "sides": [
+            { "id": "left", "label": "calib_side_plain_left" },
+            { "id": "right", "label": "calib_side_plain_right" }
+          ],
+          "axes": [{ "id": "amount", "label": "calib_axis_amount", "domain": "unit" }],
+          "lrSync": true,
+          "advanced": true
+        },
+        {
+          "id": "mouth_lower_down",
+          "label": "calib_item_mouth_lower_down",
+          "sides": [
+            { "id": "left", "label": "calib_side_plain_left" },
+            { "id": "right", "label": "calib_side_plain_right" }
+          ],
+          "axes": [{ "id": "amount", "label": "calib_axis_amount", "domain": "unit" }],
+          "lrSync": true,
+          "advanced": true
+        },
+        {
+          "id": "mouth_press",
+          "label": "calib_item_mouth_press",
+          "sides": [
+            { "id": "left", "label": "calib_side_plain_left" },
+            { "id": "right", "label": "calib_side_plain_right" }
+          ],
+          "axes": [{ "id": "amount", "label": "calib_axis_amount", "domain": "unit" }],
+          "lrSync": true,
+          "advanced": true
+        },
+        {
+          "id": "mouth_stretch",
+          "label": "calib_item_mouth_stretch",
+          "sides": [
+            { "id": "left", "label": "calib_side_plain_left" },
+            { "id": "right", "label": "calib_side_plain_right" }
+          ],
+          "axes": [{ "id": "amount", "label": "calib_axis_amount", "domain": "unit" }],
+          "lrSync": true,
+          "advanced": true
+        }
+      ]
+    },
+    {
+      "id": "cheek",
+      "label": "calib_group_cheek",
+      "items": [
+        {
+          "id": "cheek_puff",
+          "label": "calib_item_cheek_puff",
+          "sides": [
+            { "id": "left", "label": "calib_side_plain_left" },
+            { "id": "right", "label": "calib_side_plain_right" }
+          ],
+          "axes": [{ "id": "amount", "label": "calib_axis_amount", "domain": "unit" }],
+          "lrSync": true,
+          "advanced": true
+        },
+        {
+          "id": "cheek_suck",
+          "label": "calib_item_cheek_suck",
+          "sides": [
+            { "id": "left", "label": "calib_side_plain_left" },
+            { "id": "right", "label": "calib_side_plain_right" }
+          ],
+          "axes": [{ "id": "amount", "label": "calib_axis_amount", "domain": "unit" }],
+          "lrSync": true,
+          "advanced": true
+        }
+      ]
+    },
+    {
+      "id": "nose",
+      "label": "calib_group_nose",
+      "items": [
+        {
+          "id": "nose_sneer",
+          "label": "calib_item_nose_sneer",
+          "sides": [
+            { "id": "left", "label": "calib_side_plain_left" },
+            { "id": "right", "label": "calib_side_plain_right" }
+          ],
+          "axes": [{ "id": "amount", "label": "calib_axis_amount", "domain": "unit" }],
+          "lrSync": true,
+          "advanced": true
+        }
+      ]
+    },
+    {
+      "id": "tongue",
+      "label": "calib_group_tongue",
+      "items": [
+        {
+          "id": "tongue_out",
+          "label": "calib_item_tongue_out",
+          "sides": [{ "id": "center", "label": "calib_side_center" }],
+          "axes": [{ "id": "amount", "label": "calib_axis_amount", "domain": "unit" }],
+          "advanced": true
+        },
+        {
+          "id": "tongue_up",
+          "label": "calib_item_tongue_up",
+          "sides": [{ "id": "center", "label": "calib_side_center" }],
+          "axes": [{ "id": "amount", "label": "calib_axis_amount", "domain": "unit" }],
+          "advanced": true
+        },
+        {
+          "id": "tongue_down",
+          "label": "calib_item_tongue_down",
+          "sides": [{ "id": "center", "label": "calib_side_center" }],
+          "axes": [{ "id": "amount", "label": "calib_axis_amount", "domain": "unit" }],
+          "advanced": true
+        },
+        {
+          "id": "tongue_left",
+          "label": "calib_item_tongue_left",
+          "sides": [{ "id": "center", "label": "calib_side_center" }],
+          "axes": [{ "id": "amount", "label": "calib_axis_amount", "domain": "unit" }],
+          "advanced": true
+        },
+        {
+          "id": "tongue_right",
+          "label": "calib_item_tongue_right",
+          "sides": [{ "id": "center", "label": "calib_side_center" }],
+          "axes": [{ "id": "amount", "label": "calib_axis_amount", "domain": "unit" }],
+          "advanced": true
+        },
+        {
+          "id": "tongue_roll",
+          "label": "calib_item_tongue_roll",
+          "sides": [{ "id": "center", "label": "calib_side_center" }],
+          "axes": [{ "id": "amount", "label": "calib_axis_amount", "domain": "unit" }],
+          "advanced": true
+        },
+        {
+          "id": "tongue_bend_down",
+          "label": "calib_item_tongue_bend_down",
+          "sides": [{ "id": "center", "label": "calib_side_center" }],
+          "axes": [{ "id": "amount", "label": "calib_axis_amount", "domain": "unit" }],
+          "advanced": true
+        },
+        {
+          "id": "tongue_curl_up",
+          "label": "calib_item_tongue_curl_up",
+          "sides": [{ "id": "center", "label": "calib_side_center" }],
+          "axes": [{ "id": "amount", "label": "calib_axis_amount", "domain": "unit" }],
+          "advanced": true
+        },
+        {
+          "id": "tongue_squish",
+          "label": "calib_item_tongue_squish",
+          "sides": [{ "id": "center", "label": "calib_side_center" }],
+          "axes": [{ "id": "amount", "label": "calib_axis_amount", "domain": "unit" }],
+          "advanced": true
+        },
+        {
+          "id": "tongue_flat",
+          "label": "calib_item_tongue_flat",
+          "sides": [{ "id": "center", "label": "calib_side_center" }],
+          "axes": [{ "id": "amount", "label": "calib_axis_amount", "domain": "unit" }],
+          "advanced": true
+        },
+        {
+          "id": "tongue_twist",
+          "label": "calib_item_tongue_twist",
+          "sides": [
+            { "id": "left", "label": "calib_side_plain_left" },
+            { "id": "right", "label": "calib_side_plain_right" }
+          ],
+          "axes": [{ "id": "amount", "label": "calib_axis_amount", "domain": "unit" }],
           "advanced": true
         }
       ]

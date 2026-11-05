@@ -97,6 +97,9 @@ pub struct UiSettings {
     /// What Advanced held for each item now on Simple, by item id, for when it
     /// comes back. Its shape is the UI's own, so it is only stored here.
     pub advanced_snapshots: BTreeMap<String, serde_json::Value>,
+
+    /// Groups of the calibration list that were left collapsed, by group id.
+    pub collapsed_groups: Vec<String>,
 }
 
 impl Default for UiSettings {
@@ -110,6 +113,7 @@ impl Default for UiSettings {
             pane_sizes: BTreeMap::new(),
             advanced_items: Vec::new(),
             advanced_snapshots: BTreeMap::new(),
+            collapsed_groups: Vec::new(),
         }
     }
 }
@@ -138,6 +142,10 @@ impl UiSettings {
         // The list is a set, and the UI toggles an item by id.
         let mut seen = BTreeSet::new();
         self.advanced_items.retain(|item| seen.insert(item.clone()));
+
+        let mut seen = BTreeSet::new();
+        self.collapsed_groups
+            .retain(|group| seen.insert(group.clone()));
 
         self
     }

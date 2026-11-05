@@ -1,8 +1,10 @@
 //! Recenter and look-around jobs.
 
+use std::collections::BTreeSet;
+
 use calib::{
-    Calibration, Engine, FilterMode, FilterSettings, FilterTuning, ItemCalib, Job, JobKind,
-    JobPhase, JobStep, Layout, RawFrame,
+    AxisKey, Calibration, Engine, FilterMode, FilterSettings, FilterTuning, ItemCalib, Job,
+    JobKind, JobPhase, JobStep, Layout, RawFrame,
 };
 
 const RATE: f64 = 60.0;
@@ -224,4 +226,42 @@ fn job_step_json_shape() {
         .expect("json"),
         serde_json::json!({"state":"failed","message":"x"})
     );
+}
+
+/// The gaze axes of the left eye only, as with the right camera missing.
+fn left_eye_only() -> BTreeSet<AxisKey> {
+    ["x", "y"]
+        .map(|axis| AxisKey::new("gaze", "left", axis))
+        .into_iter()
+        .collect()
+}
+
+#[test]
+fn a_job_leaves_an_inactive_side_alone() {
+    // Property: with one camera missing the job still calibrates the other eye,
+    // and the missing eye keeps its calibration instead of learning a frozen value.
+    let mut rig = Rig::new();
+
+    rig.engine.set_active(Some(&left_eye_only()));
+
+    let (step, _) = rig.run(JobKind::Recenter, |_| 0.13);
+    let calib = done(step);
+
+    assert!((calib.sides["left"].axes["x"].center - 0.13).abs() < 1e-6);
+    assert_eq!(calib.sides["right"].axes["x"].center, 0.0);
+}
+
+#[test]
+fn a_job_with_nothing_active_fails() {
+    // Property: no data at all is reported, and doesn't count as a success that
+    // changed nothing.
+    let mut rig = Rig::new();
+
+    rig.engine.set_active(Some(&BTreeSet::new()));
+
+    for kind in [JobKind::Recenter, JobKind::LookAround] {
+        let (step, _) = rig.run(kind, |_| 0.13);
+
+        assert!(matches!(step, JobStep::Failed { .. }), "{step:?}");
+    }
 }

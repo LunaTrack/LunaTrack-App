@@ -4,7 +4,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use calib::{AxisParams, Global, JobKind, MapMode};
-use lunatrack_lib::calibration::{CalibrationEdit, CalibrationService, LiveSnapshot, Runtime};
+use lunatrack_lib::calibration::{
+    CalibrationEdit, CalibrationService, InputSource, LiveSnapshot, Runtime,
+};
 use tauri::ipc::{Channel, InvokeResponseBody};
 
 /// Removes the temp directory when the test ends, also on a panic.
@@ -150,7 +152,10 @@ fn valid_layout_override_is_used() {
 
     let info = CalibrationService::new(&dir.0).layout_info();
 
-    assert!(info.warning.is_none());
+    // The override is used, and it says that tracking can't drive what it left out.
+    let warning = info.warning.expect("warns about the missing axes");
+    assert!(warning.contains("calibration_layout.json"), "{warning}");
+    assert!(warning.contains("gaze/left/x"), "{warning}");
     assert!(info.layout.item("only").is_some());
     assert!(info.layout.item("gaze").is_none());
 }
@@ -476,4 +481,116 @@ fn reset_center_zeroes_every_center_of_the_item() {
         assert_eq!(item.sides[side].axes["y"].center, 0.0);
         assert_eq!(item.sides[side].axes["y"].range, [-0.5, 0.5]);
     }
+}
+
+/// Collects the snapshots of `item`.
+fn watch_gaze(service: &CalibrationService) -> Arc<Mutex<Vec<LiveSnapshot>>> {
+    let received = Arc::new(Mutex::new(Vec::<LiveSnapshot>::new()));
+    let sink = Arc::clone(&received);
+
+    service
+        .watch(
+            "gaze",
+            Channel::new(move |body| {
+                if let InvokeResponseBody::Json(text) = body {
+                    sink.lock()
+                        .expect("lock")
+                        .push(serde_json::from_str(&text).expect("snapshot json"));
+                }
+
+                Ok(())
+            }),
+        )
+        .expect("watches");
+
+    received
+}
+
+#[test]
+fn tracking_is_the_default_source_and_shows_no_data_when_idle() {
+    // Property: with nothing feeding tracking, every axis says so, and generated
+    // motion never appears unless asked for.
+    let service = in_memory();
+    let mut runtime = service.runtime_with_tracking(7, Box::new(calib::IdleSource::default()));
+    let received = watch_gaze(&service);
+
+    assert_eq!(service.stats().input_source, InputSource::Tracking);
+
+    drive(&mut runtime, 0.0, 0.1);
+
+    let snapshots = received.lock().expect("lock");
+    let last = snapshots.last().expect("a snapshot");
+
+    assert_eq!(last.input_source, InputSource::Tracking);
+    assert!(
+        last.sides
+            .iter()
+            .flat_map(|s| &s.axes)
+            .all(|a| !a.output.active)
+    );
+}
+
+#[test]
+fn the_developer_switch_changes_the_source_both_ways() {
+    // Property: the switch reaches the snapshots, all axes come alive on generated
+    // motion, and going back drops its values instead of showing them as tracked.
+    let service = in_memory();
+    let mut runtime = service.runtime_with_tracking(7, Box::new(calib::IdleSource::default()));
+    let received = watch_gaze(&service);
+
+    service.set_input_source(InputSource::Simulated);
+    let t = drive(&mut runtime, 0.0, 0.5);
+
+    {
+        let snapshots = received.lock().expect("lock");
+        let last = snapshots.last().expect("a snapshot");
+
+        assert_eq!(last.input_source, InputSource::Simulated);
+        assert!(
+            last.sides
+                .iter()
+                .flat_map(|s| &s.axes)
+                .all(|a| a.output.active)
+        );
+        assert!(last.sides[0].axes[0].output.filtered != 0.0);
+    }
+
+    service.set_input_source(InputSource::Tracking);
+    drive(&mut runtime, t, 0.1);
+
+    let snapshots = received.lock().expect("lock");
+    let last = snapshots.last().expect("a snapshot");
+
+    assert_eq!(last.input_source, InputSource::Tracking);
+    assert!(
+        last.sides
+            .iter()
+            .flat_map(|s| &s.axes)
+            .all(|a| !a.output.active)
+    );
+    assert_eq!(last.sides[0].axes[0].output.filtered, 0.0);
+}
+
+#[test]
+fn a_job_with_idle_tracking_fails_with_a_reason() {
+    // Property: calibrating on no data is reported and changes nothing, and it
+    // doesn't leave the job running.
+    let service = in_memory();
+    let mut runtime = service.runtime_with_tracking(7, Box::new(calib::IdleSource::default()));
+    let received = watch_gaze(&service);
+
+    service.edit(short_recenter(), true).expect("edits");
+    service
+        .start_job_at("gaze", JobKind::Recenter, 0.0)
+        .expect("starts");
+    drive(&mut runtime, 0.0, 1.5);
+
+    assert_eq!(center_of(&service), 0.0);
+
+    let snapshots = received.lock().expect("lock");
+    assert!(snapshots.iter().any(|s| {
+        s.job_result
+            .as_ref()
+            .is_some_and(|r| !r.ok && r.message.is_some())
+    }));
 }

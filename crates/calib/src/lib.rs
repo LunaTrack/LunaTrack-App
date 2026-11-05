@@ -20,4 +20,4 @@ pub use filter::{
 pub use jobs::{Job, JobError, JobKind, JobPhase, JobResult, JobStatus, JobStep};
 pub use layout::{Action, AutoMethod, Axis, Domain, Group, Item, Layout, LayoutError, Side};
 pub use params::{AxisParams, Calibration, Global, ItemCalib, MapMode, SideCalib};
-pub use source::{RawSource, SynthSource};
+pub use source::{IdleSource, RawSource, SynthSource};

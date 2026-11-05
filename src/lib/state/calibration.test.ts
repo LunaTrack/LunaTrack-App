@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import layoutJson from '../../../crates/calib/schema/default_layout.json'
+import messages from '../../../messages/en.json'
 import type { Layout } from '../api/types'
 import {
     actionKey,
@@ -24,7 +25,10 @@ describe('defaultCalibration', () => {
         // The backend answers with a complete calibration, so the mock and the tests must too.
         const calibration = defaultCalibration(layout)
 
-        expect(Object.keys(calibration.items)).toEqual(['gaze', 'eyelid', 'jaw_x', 'jaw_z', 'jaw_open'])
+        const ids = layout.groups.flatMap(group => group.items.map(item => item.id))
+
+        expect(Object.keys(calibration.items)).toEqual(ids)
+        expect(ids).toEqual(expect.arrayContaining(['gaze', 'eyelid', 'jaw_x', 'jaw_z', 'jaw_open', 'mouth_smile', 'tongue_out']))
         expect(Object.keys(calibration.items.gaze.sides)).toEqual(['left', 'right'])
         expect(Object.keys(calibration.items.gaze.sides.left.axes)).toEqual(['x', 'y'])
     })
@@ -37,6 +41,22 @@ describe('defaultCalibration', () => {
             { x: -1, y: -1 },
             { x: 1, y: 1 }
         ])
+    })
+})
+
+describe('layout labels', () => {
+    // A key without a message silently shows as raw text, so every one the layout names has to exist.
+    it('all have a message', () => {
+        const keys = layout.groups.flatMap(group => [
+            group.label,
+            ...group.items.flatMap(item => [
+                item.label,
+                ...item.sides.map(side => side.label),
+                ...item.axes.map(axis => axis.label)
+            ])
+        ])
+
+        expect(keys.filter(key => !Object.hasOwn(messages, key))).toEqual([])
     })
 })
 

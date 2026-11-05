@@ -1,6 +1,6 @@
 //! The deterministic synthetic source.
 
-use calib::{AxisKey, Domain, Layout, RawSource, SynthSource};
+use calib::{AxisKey, Domain, IdleSource, Layout, RawSource, SynthSource};
 
 fn run(seed: u64, steps: usize) -> Vec<Vec<f32>> {
     let layout = Layout::embedded();
@@ -34,7 +34,11 @@ fn frames_cover_the_layout_within_the_domain() {
     for k in 0..3000 {
         let frame = source.sample(f64::from(k) / 60.0);
 
-        assert_eq!(frame.len(), 9);
+        let axes: usize = layout
+            .items()
+            .map(|item| item.sides.len() * item.axes.len())
+            .sum();
+        assert_eq!(frame.len(), axes);
         for item in layout.items() {
             for side in &item.sides {
                 for axis in &item.axes {
@@ -107,4 +111,29 @@ fn eyelids_blink_together() {
     assert!(open > 60 * 50, "eyes rarely open: {open}");
     assert!(closed_left > 10, "no blinks");
     assert_eq!(closed_left, closed_both);
+}
+
+#[test]
+fn drain_defaults_to_one_sample_at_the_given_time() {
+    // Property: a source that only implements `sample` works through `drain`,
+    // and counts all its axes as provided.
+    let layout = Layout::embedded();
+    let mut source = SynthSource::new(&layout, 5);
+
+    let drained = source.drain(1.5);
+
+    assert_eq!(drained.len(), 1);
+    assert_eq!(drained[0].0, 1.5);
+    assert!(!drained[0].1.is_empty());
+    assert!(source.active().is_none());
+}
+
+#[test]
+fn idle_source_gives_nothing_and_marks_everything_inactive() {
+    // Property: with no tracking running the engine gets no samples and an empty
+    // mask, so no axis looks provided.
+    let mut source = IdleSource::default();
+
+    assert!(source.drain(1.0).is_empty());
+    assert!(source.active().is_some_and(|mask| mask.is_empty()));
 }

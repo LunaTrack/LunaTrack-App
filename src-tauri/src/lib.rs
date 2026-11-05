@@ -186,7 +186,10 @@ pub fn run() {
             let state = build_state(app.handle());
 
             // The engine runs for the whole process, also when the client failed.
-            state.calibration().spawn();
+            // Nothing feeds tracking yet, so every axis shows as having no data.
+            state
+                .calibration()
+                .spawn(Box::new(calib::IdleSource::default()));
             app.manage(state);
 
             if let Some(window) = app.get_webview_window("main") {
@@ -245,6 +248,7 @@ pub fn run() {
         commands::cancel_calibration_job,
         commands::undo_calibration_job,
         commands::set_sim_tracker_rate,
+        commands::set_input_source,
         commands::get_calibration_stats,
     ]);
 
@@ -297,6 +301,7 @@ pub fn run() {
         commands::cancel_calibration_job,
         commands::undo_calibration_job,
         commands::set_sim_tracker_rate,
+        commands::set_input_source,
         commands::get_calibration_stats,
         sim::start_embedded_sim,
         sim::stop_embedded_sim,

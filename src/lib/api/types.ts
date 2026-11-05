@@ -27,6 +27,8 @@ export interface UiSettings {
     advancedItems: string[]
     /** What Advanced held for each item now on Simple, by item id. */
     advancedSnapshots: Record<string, AdvancedSnapshot>
+    /** Groups of the calibration list that were left collapsed, by group id. */
+    collapsedGroups: string[]
 }
 
 /** One device as seen by the client (`DeviceView`). */
@@ -566,7 +568,12 @@ export interface AxisOutput {
     clamped: number
     /** After the L/R blend and then the clamp, which comes last. Serialized as `final` (a reserved word in Rust). */
     final: number
+    /** Whether the source provides this axis right now; otherwise the values above are old or never fed. */
+    active: boolean
 }
+
+/** Where the calibration engine's samples come from. */
+export type InputSource = 'tracking' | 'simulated'
 
 /** The axes of one side. */
 export interface SideSnapshot {
@@ -582,6 +589,8 @@ export interface LiveSnapshot {
     job: JobStatus | null
     /** The job that just ended, only in snapshots of its own item. */
     jobResult: JobResultView | null
+    /** Where the values come from. */
+    inputSource: InputSource
 }
 
 /** Engine timing figures for the Developer view. */
@@ -590,4 +599,6 @@ export interface CalibrationStats {
     tickMaxUs: number
     engineRateHz: number
     simRateHz: number
+    /** The source chosen for the engine. */
+    inputSource: InputSource
 }

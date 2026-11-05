@@ -26,7 +26,9 @@ use tauri::{AppHandle, Manager};
 use tauri_plugin_dialog::DialogExt;
 use tokio::sync::oneshot;
 
-use crate::calibration::{CalibrationEdit, CalibrationStats, LayoutInfo, LiveSnapshot};
+use crate::calibration::{
+    CalibrationEdit, CalibrationStats, InputSource, LayoutInfo, LiveSnapshot,
+};
 use crate::config::{
     ConfigDomain, ConfigError, ConfigItem, ConfigKey, ConfigParamSpecs, RoiScaleResult,
 };
@@ -636,6 +638,17 @@ pub async fn undo_calibration_job(
 #[tauri::command]
 pub async fn set_sim_tracker_rate(state: State<'_, AppState>, hz: f32) -> CommandResult<()> {
     Ok(state.calibration().set_sim_rate(hz)?)
+}
+
+/// Chooses where the calibration engine's samples come from.
+#[tauri::command]
+pub async fn set_input_source(
+    state: State<'_, AppState>,
+    source: InputSource,
+) -> CommandResult<()> {
+    state.calibration().set_input_source(source);
+
+    Ok(())
 }
 
 /// Engine timing figures for the Developer view.

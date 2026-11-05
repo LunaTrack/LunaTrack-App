@@ -4,6 +4,7 @@
     import AdvancedPane from '$lib/components/calibration/AdvancedPane.svelte'
     import ItemActions from '$lib/components/calibration/ItemActions.svelte'
     import SideSection from '$lib/components/calibration/SideSection.svelte'
+    import { sidesWithoutData } from '$lib/components/calibration/live'
     import { watchItem } from '$lib/components/calibration/watch.svelte'
     import { m } from '$lib/paraglide/messages'
     import type { AdvancedSnapshot, CalibrationEdit } from '$lib/api/types'
@@ -23,6 +24,8 @@
 
     // One watch for both modes, so the live values keep moving whichever pane is showing
     const watch = watchItem(() => item?.id)
+
+    const noData = $derived(item?.sides.filter(side => sidesWithoutData(calibration.live, item.id).includes(side.id)) ?? [])
 
     // The layout is loaded before this page renders, so a missing item is an unknown id
     $effect(() => {
@@ -95,7 +98,9 @@
         <div class="head">
             <h1>{layoutLabel(item.label)}</h1>
 
-            <Badge tone="info">{m.calib_badge_simulated()}</Badge>
+            {#if calibration.live?.inputSource === 'simulated'}
+                <Badge tone="info">{m.calib_badge_simulated()}</Badge>
+            {/if}
 
             {#if item.advanced}
                 <div class="switch">
@@ -113,6 +118,14 @@
 
         {#if watch.error}
             <p class="problem" role="alert">{watch.error}</p>
+        {/if}
+
+        {#if noData.length > 0 && noData.length === item.sides.length}
+            <p class="note" role="status">{m.calib_no_data()}</p>
+        {:else}
+            {#each noData as side (side.id)}
+                <p class="note" role="status">{m.calib_no_data_side({ side: layoutLabel(side.label) })}</p>
+            {/each}
         {/if}
 
         <!-- Keyed by item: the panes are reused across items by the route, but their side and job state is not -->
@@ -164,6 +177,10 @@
 
     .switch {
         margin-left: auto;
+    }
+
+    .note {
+        color: var(--ink-dim);
     }
 
     .problem {

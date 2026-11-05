@@ -1,9 +1,10 @@
 //! Raw data sources. The synthetic one stands in for the device while the
 //! hardware is absent and in tests.
 
+use std::collections::BTreeSet;
 use std::f32::consts::TAU;
 
-use crate::engine::RawFrame;
+use crate::engine::{AxisKey, RawFrame};
 use crate::layout::{Domain, Layout};
 
 /// Constant offset of the synthetic gaze, so calibration has work to do.
@@ -25,6 +26,38 @@ const BLINK_FLOOR: f32 = 0.05;
 pub trait RawSource: Send {
     /// The raw frame at time `t` (seconds). Calls must not go back in time.
     fn sample(&mut self, t: f64) -> RawFrame;
+
+    /// Everything that became available up to time `t`, each frame with the time
+    /// it belongs to. A source fed from outside overrides this, because when it's
+    /// polled says nothing about when its data was captured.
+    fn drain(&mut self, t: f64) -> Vec<(f64, RawFrame)> {
+        vec![(t, self.sample(t))]
+    }
+
+    /// The axes this source provides right now; `None` means all of them.
+    fn active(&self) -> Option<&BTreeSet<AxisKey>> {
+        None
+    }
+}
+
+/// A source with nothing to give, so every axis is inactive.
+#[derive(Debug, Clone, Default)]
+pub struct IdleSource {
+    active: BTreeSet<AxisKey>,
+}
+
+impl RawSource for IdleSource {
+    fn sample(&mut self, _t: f64) -> RawFrame {
+        RawFrame::new()
+    }
+
+    fn drain(&mut self, _t: f64) -> Vec<(f64, RawFrame)> {
+        Vec::new()
+    }
+
+    fn active(&self) -> Option<&BTreeSet<AxisKey>> {
+        Some(&self.active)
+    }
 }
 
 /// Small deterministic generator (splitmix64), so no dependency is needed.

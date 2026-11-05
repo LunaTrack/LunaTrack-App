@@ -7,6 +7,7 @@
     import { toasts } from '$lib/state/toast.svelte'
     import { Button, ValueSlider } from '$lib/ui'
     import GazeView from './GazeView.svelte'
+    import { sidesWithoutData } from './live'
     import RecenterButton from './RecenterButton.svelte'
 
     type AutoAction = Extract<Action, { kind: 'autoCalibrate' }>
@@ -23,6 +24,9 @@
     const itemCalib = $derived(calibration.itemCalib(item.id))
     const sync = $derived(Math.round((itemCalib?.lrSync ?? 0) * 100))
     const busy = $derived(calibration.job !== null)
+
+    // A job would only measure old values. With one side still alive it can calibrate that side.
+    const noData = $derived(sidesWithoutData(calibration.live, item.id).length === item.sides.length)
 
     const recenters = $derived(item.actions.filter(action => action.kind === 'recenter'))
     const autos = $derived(item.actions.filter((action): action is AutoAction => action.kind === 'autoCalibrate'))
@@ -100,7 +104,7 @@
                     {#each autos as action (actionKey(action))}
                         <Button
                             variant="primary"
-                            disabled={!simple || !available(action) || busy || action.method !== 'lookAround'}
+                            disabled={!simple || !available(action) || busy || noData || action.method !== 'lookAround'}
                             title={simple ? undefined : m.calib_auto_simple_only()}
                             onclick={() => start('lookAround')}
                         >
@@ -109,7 +113,7 @@
                     {/each}
 
                     {#each recenters as action (actionKey(action))}
-                        <RecenterButton item={item.id} disabled={!available(action)} />
+                        <RecenterButton item={item.id} disabled={!available(action) || noData} />
 
                         <Button variant="secondary" disabled={!available(action) || busy} onclick={resetCenter}>
                             {m.calib_reset_center()}

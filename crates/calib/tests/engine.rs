@@ -1,5 +1,7 @@
 //! The engine pipeline: filter, center, map, clamp and left/right sync.
 
+use std::collections::BTreeSet;
+
 use calib::{
     AxisKey, Calibration, Engine, FilterMode, FilterSettings, FilterTuning, Layout, MapMode, Point,
     RawFrame,
@@ -240,7 +242,13 @@ fn outputs_are_addressable_by_item() {
     assert_eq!(out.item("eyelid").count(), 2);
     assert_eq!(out.item("missing").count(), 0);
     assert!(out.item("gaze").all(|(k, _)| k.item == "gaze"));
-    assert_eq!(out.len(), 4 + 2 + 3);
+    assert_eq!(
+        out.len(),
+        Layout::embedded()
+            .items()
+            .map(|item| item.sides.len() * item.axes.len())
+            .sum::<usize>()
+    );
     assert!(out.get(&key("gaze", "left", "q")).is_none());
 
     let json = serde_json::to_value(out.get(&key("gaze", "left", "x")).expect("o")).expect("json");
@@ -256,7 +264,9 @@ fn unknown_raw_keys_are_ignored() {
     frame.set("ghost", "a", "b", 1.0);
     engine.ingest(&frame, 0.0);
 
-    assert_eq!(engine.tick(0.0, &unfiltered()).len(), 9);
+    let out = engine.tick(0.0, &unfiltered());
+
+    assert!(out.get(&key("ghost", "a", "b")).is_none());
 }
 
 #[test]
@@ -312,4 +322,151 @@ fn clamped_is_the_side_alone() {
     assert_eq!(left.value, 0.6);
     assert_eq!(left.clamped, 0.3);
     assert!((left.final_value - 0.2).abs() < 1e-6);
+}
+
+/// Every axis of the embedded layout except `without`.
+fn all_except(without: &[AxisKey]) -> BTreeSet<AxisKey> {
+    let mut engine = Engine::new(&Layout::embedded());
+    let out = engine.tick(0.0, &unfiltered());
+
+    out.iter()
+        .map(|(key, _)| key.clone())
+        .filter(|key| !without.contains(key))
+        .collect()
+}
+
+#[test]
+fn axes_are_active_unless_a_mask_says_otherwise() {
+    // Property: without a mask everything counts as provided, and a mask marks
+    // exactly the axes it leaves out, in the JSON the UI reads too.
+    let mut engine = Engine::new(&Layout::embedded());
+    let off = key("gaze", "right", "x");
+
+    assert!(
+        engine
+            .tick(0.0, &unfiltered())
+            .iter()
+            .all(|(_, o)| o.active)
+    );
+
+    engine.set_active(Some(&all_except(std::slice::from_ref(&off))));
+    let out = engine.tick(0.0, &unfiltered());
+
+    assert!(!out.get(&off).expect("off").active);
+    assert!(out.get(&key("gaze", "left", "x")).expect("on").active);
+
+    let json = serde_json::to_value(out.get(&off).expect("off")).expect("json");
+    assert_eq!(json["active"], false);
+
+    engine.set_active(None);
+    assert!(
+        engine
+            .tick(0.0, &unfiltered())
+            .iter()
+            .all(|(_, o)| o.active)
+    );
+}
+
+#[test]
+fn an_inactive_side_stays_out_of_the_blend() {
+    // Property: at full L/R sync the live side keeps its own value instead of
+    // moving toward the frozen one, and the blend returns with both sides.
+    let mut engine = Engine::new(&Layout::embedded());
+    let mut calibration = unfiltered();
+    let (left, right) = (key("gaze", "left", "x"), key("gaze", "right", "x"));
+
+    calibration.items.get_mut("gaze").expect("gaze").lr_sync = 1.0;
+    engine.ingest(&gaze_frame(0.2, 0.6), 0.0);
+
+    let out = engine.tick(0.0, &calibration);
+    assert!((out.get(&left).expect("l").final_value - 0.4).abs() < 1e-6);
+
+    engine.set_active(Some(&all_except(std::slice::from_ref(&right))));
+    let out = engine.tick(0.1, &calibration);
+    assert!((out.get(&left).expect("l").final_value - 0.2).abs() < 1e-6);
+
+    engine.set_active(None);
+    engine.ingest(&gaze_frame(0.2, 0.6), 0.2);
+    let out = engine.tick(0.2, &calibration);
+    assert!((out.get(&left).expect("l").final_value - 0.4).abs() < 1e-6);
+}
+
+#[test]
+fn an_inactive_axis_ignores_samples() {
+    // Property: nothing changes an axis while its source doesn't provide it, so
+    // the values it holds are the ones it had when it went away.
+    let mut engine = Engine::new(&Layout::embedded());
+    let off = key("gaze", "left", "x");
+
+    engine.ingest(&gaze_frame(0.3, 0.0), 0.0);
+    engine.set_active(Some(&all_except(std::slice::from_ref(&off))));
+    engine.ingest(&gaze_frame(0.9, 0.0), 0.1);
+
+    let out = engine.tick(0.1, &unfiltered());
+    assert!((out.get(&off).expect("off").filtered - 0.3).abs() < 1e-6);
+}
+
+#[test]
+fn a_returning_axis_starts_from_a_clean_filter() {
+    // Property: an axis that comes back doesn't show its old value before its
+    // first new sample, and its first sample isn't blended with the old one.
+    let mut engine = Engine::new(&Layout::embedded());
+    let calibration = Calibration::default().resolve(&Layout::embedded());
+    let axis = key("gaze", "left", "x");
+
+    for k in 0..30 {
+        let t = f64::from(k) / 30.0;
+
+        engine.ingest(&gaze_frame(0.8, 0.0), t);
+        engine.tick(t, &calibration);
+    }
+
+    engine.set_active(Some(&all_except(std::slice::from_ref(&axis))));
+    engine.tick(1.0, &calibration);
+    engine.set_active(None);
+
+    assert_eq!(
+        engine
+            .tick(2.0, &calibration)
+            .get(&axis)
+            .expect("a")
+            .filtered,
+        0.0
+    );
+
+    engine.ingest(&gaze_frame(-0.5, 0.0), 2.1);
+    let out = engine.tick(2.1, &calibration);
+    assert!((out.get(&axis).expect("a").filtered + 0.5).abs() < 1e-6);
+}
+
+#[test]
+fn reset_item_forgets_only_that_item() {
+    // Property: after a reset a rebuilt filter has no old value to replay, and
+    // other items keep theirs.
+    let mut engine = Engine::new(&Layout::embedded());
+    let mut frame = gaze_frame(0.7, 0.7);
+
+    frame.set("eyelid", "left", "openness", 0.6);
+    engine.ingest(&frame, 0.0);
+    engine.reset_item("gaze");
+
+    let out = engine.tick(0.0, &unfiltered());
+    assert_eq!(out.get(&key("gaze", "left", "x")).expect("g").filtered, 0.0);
+    assert!(
+        (out.get(&key("eyelid", "left", "openness"))
+            .expect("e")
+            .filtered
+            - 0.6)
+            .abs()
+            < 1e-6
+    );
+
+    engine.reset_all();
+    let out = engine.tick(0.0, &unfiltered());
+    assert_eq!(
+        out.get(&key("eyelid", "left", "openness"))
+            .expect("e")
+            .filtered,
+        0.0
+    );
 }

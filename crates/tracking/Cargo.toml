@@ -12,6 +12,7 @@ name = "tracking"
 path = "src/lib.rs"
 
 [dependencies]
+calib = { path = "../calib" }
 libloading = "0.9"
 thiserror = "2"
 

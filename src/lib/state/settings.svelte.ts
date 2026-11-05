@@ -1,7 +1,7 @@
 import { getUiSettings, setUiSettings, toError } from '../api/commands'
 import type { AdvancedSnapshot, CameraViewSettings, UiSettings } from '../api/types'
 import { applyLocale } from '../i18n'
-import { clampFontScale, DEFAULT_SETTINGS, normalizeLocale, withAdvancedItem } from './settings'
+import { clampFontScale, DEFAULT_SETTINGS, normalizeLocale, withMember } from './settings'
 
 /** Display preferences, mirrored from the backend. */
 class SettingsStore {
@@ -96,9 +96,25 @@ class SettingsStore {
         const { [item]: _old, ...advancedSnapshots } = this.value.advancedSnapshots
 
         return this.update({
-            advancedItems: withAdvancedItem(this.value.advancedItems, item, advanced),
+            advancedItems: withMember(this.value.advancedItems, item, advanced),
             advancedSnapshots: snapshot ? { ...advancedSnapshots, [item]: snapshot } : advancedSnapshots
         })
+    }
+
+    /** Whether a group of the calibration list was left collapsed. */
+    isGroupCollapsed(group: string): boolean {
+        return this.value.collapsedGroups.includes(group)
+    }
+
+    /**
+     * Remember whether a group of the calibration list is collapsed.
+     *
+     * @param group The group's id.
+     * @param collapsed Whether it is now collapsed.
+     * @returns An error message if saving failed; the change stays applied for this session.
+     */
+    setGroupCollapsed(group: string, collapsed: boolean): Promise<string | null> {
+        return this.update({ collapsedGroups: withMember(this.value.collapsedGroups, group, collapsed) })
     }
 
     /** Push the current settings into the document: font scale, motion, language. */

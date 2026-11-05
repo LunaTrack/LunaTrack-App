@@ -23,7 +23,8 @@ export const DEFAULT_SETTINGS: UiSettings = {
     cameraViews: [DEFAULT_VIEW, DEFAULT_VIEW, DEFAULT_VIEW],
     paneSizes: {},
     advancedItems: [],
-    advancedSnapshots: {}
+    advancedSnapshots: {},
+    collapsedGroups: []
 }
 
 /**
@@ -56,7 +57,7 @@ export function normalizeLocale(locale: string): string {
  * @param advanced Whether the item is now on Advanced.
  * @returns The list with the item present or absent exactly once.
  */
-export function withAdvancedItem(items: readonly string[], item: string, advanced: boolean): string[] {
+export function withMember(items: readonly string[], item: string, advanced: boolean): string[] {
     const others = items.filter(other => other !== item)
 
     return advanced ? [...others, item] : others

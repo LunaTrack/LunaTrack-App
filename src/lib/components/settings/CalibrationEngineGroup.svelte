@@ -1,9 +1,9 @@
 <script lang="ts">
     import { onMount } from 'svelte'
-    import { getCalibrationStats, setSimTrackerRate, toError } from '$lib/api/commands'
-    import type { CalibrationStats } from '$lib/api/types'
+    import { getCalibrationStats, setInputSource, setSimTrackerRate, toError } from '$lib/api/commands'
+    import type { CalibrationStats, InputSource } from '$lib/api/types'
     import { m } from '$lib/paraglide/messages'
-    import { NumberStepper } from '$lib/ui'
+    import { NumberStepper, Switch } from '$lib/ui'
     import SettingGroup from './SettingGroup.svelte'
     import SettingRow from './SettingRow.svelte'
 
@@ -14,12 +14,14 @@
 
     // What the stepper shows; the engine keeps the rate in memory only, so it is read once and then owned here.
     let simRate = $state<number | null>(null)
+    let inputSource = $state<InputSource | null>(null)
     let error = $state<string | null>(null)
 
     async function poll() {
         try {
             stats = await getCalibrationStats()
             simRate ??= stats.simRateHz
+            inputSource ??= stats.inputSource
         } catch (reason) {
             error = toError(reason).message
         }
@@ -32,6 +34,18 @@
 
         return () => clearInterval(timer)
     })
+
+    async function commitSource(simulated: boolean) {
+        const source = simulated ? 'simulated' : 'tracking'
+        inputSource = source
+
+        try {
+            await setInputSource(source)
+            error = null
+        } catch (reason) {
+            error = toError(reason).message
+        }
+    }
 
     async function commitRate(hz: number) {
         simRate = hz
@@ -46,6 +60,17 @@
 </script>
 
 <SettingGroup title={m.dev_calibration_heading()}>
+    <SettingRow label={m.dev_simulated_input()} hint={m.dev_simulated_input_hint()}>
+        {#snippet children()}
+            <Switch
+                checked={inputSource === 'simulated'}
+                disabled={inputSource === null}
+                aria-label={m.dev_simulated_input()}
+                onCheckedChange={commitSource}
+            />
+        {/snippet}
+    </SettingRow>
+
     <SettingRow label={m.dev_sim_rate()} hint={m.dev_sim_rate_hint()}>
         {#snippet children()}
             <NumberStepper

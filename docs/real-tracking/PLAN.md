@@ -56,8 +56,7 @@ calibration-engine: TrackingSource drains ──► Engine ──► Outputs
 
 Omitting an axis isn't enough, because One Euro holds its last value forever and a never-fed slot reads 0.0. Frozen values would feed jobs, L/R blends and snapshots.
 
-- `RawFrame` gains an optional input time.
-- `RawSource` gains a default `drain(t) -> Vec<(f64, RawFrame)>` that wraps `sample`, so `SynthSource` stays unchanged.
+- `RawSource` gains a default `drain(t) -> Vec<(f64, RawFrame)>` that wraps `sample`, so `SynthSource` stays unchanged. Each frame comes with its own time. `RawSource::active` gives the mask.
 - `Engine::set_active(mask)`, plus `AxisOutput.active`.
 - Jobs skip inactive axes. The L/R blend (`engine.rs:359`) uses only the live side when the other is inactive.
 - `Engine::reset_item` clears filter state, so a rebuilt filter doesn't replay an old raw value (`engine.rs:218`).
@@ -123,7 +122,7 @@ Work on `feature/real-tracking` in the PC repo only; no firmware change. Stop af
 - **Record numbers** for all models, CPU and DirectML, gate on and off, on the RX 6700 XT in `docs/tracking.md`.
 - **Exit:** linking choice recorded, installer size growth reported.
 
-### T2: Axes and calibration foundation
+### T2: Axes and calibration foundation (done)
 - `axes.rs` registry first, then `default_layout.json`, version still 1:
   - Eye group adds `brow` and `squeeze`, left and right, unit.
   - Keep `jaw_x`, `jaw_z`, `jaw_open`.
@@ -145,6 +144,7 @@ Work on `feature/real-tracking` in the PC repo only; no firmware change. Stop af
 
 ### T3: Inference core
 - `frames`, `preprocess`, `adapter`, three adapters, `worker`, `stats`, `source`.
+- Replace `calib::IdleSource`, which stands in for tracking since T2, in the `spawn` call in `lib.rs`.
 - `FrameHub::set_tap`, a `TrackingService` in `src-tauri/src/tracking.rs`, created in `AppState::build` and spawned in `setup`, plus shutdown. Seed view transforms from `build()` and update from `AppState::set_ui_settings` (`state.rs:112`).
 - **Tests:** preprocessing golden vectors from the formula, channel order and output mapping through fixtures, NaN dropped, generation counter, staleness marks one eye inactive, NEXT black-frame path.
 - Optional real-model tests run when `LUNATRACK_MODEL_DIR` is set, and otherwise skip.
@@ -155,6 +155,7 @@ Work on `feature/real-tracking` in the PC repo only; no firmware change. Stop af
 - **UI:** new `tracking` section: entry in `SECTIONS`, and an explicit branch in `settings/[section]/+page.svelte`, because its `{:else}` renders Developer. Update `sections.test.ts:25`.
   - **Eye tracking** and **Face tracking** panels: model select, **Import model…** (type picker, then file dialog), Remove, Processor (Auto, CPU, GPU), CPU threads, Flip gaze per eye, status line with processor, rate and time per frame.
   - Empty state: "No model imported" with a pointer to the guide. Tracking stays off until then.
+  - Split the item page's one no-data message into "Not provided by this model" and "Camera not available", and mark items the model does not provide in the list. T2 has one message, because nothing knows the model yet.
   - Developer mode adds per-stage timings and the provider name. Plain wording elsewhere.
 - Tile zoom and rotation now change model input, and the UI says so near those controls.
 

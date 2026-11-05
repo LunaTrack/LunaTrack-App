@@ -4,7 +4,7 @@
 //! sides of an item may be blended. Raw samples arrive through [`Engine::ingest`]
 //! at the input rate; [`Engine::tick`] evaluates everything at the engine rate.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -78,7 +78,7 @@ impl RawFrame {
 }
 
 /// Every stage of the pipeline for one axis.
-#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AxisOutput {
     /// After the filter.
@@ -99,6 +99,29 @@ pub struct AxisOutput {
     /// the output out of its bounds.
     #[serde(rename = "final")]
     pub final_value: f32,
+
+    /// Whether the source provides this axis right now. An inactive axis holds
+    /// old or never-fed values, so nothing may act on them.
+    #[serde(default = "active_default")]
+    pub active: bool,
+}
+
+/// An axis counts as provided unless a source says otherwise.
+fn active_default() -> bool {
+    true
+}
+
+impl Default for AxisOutput {
+    fn default() -> Self {
+        Self {
+            filtered: 0.0,
+            centered: 0.0,
+            value: 0.0,
+            clamped: 0.0,
+            final_value: 0.0,
+            active: active_default(),
+        }
+    }
 }
 
 /// The result of one [`Engine::tick`], addressable by key or by item.
@@ -185,9 +208,19 @@ struct Slot {
 
     /// Output bounds of the latest tick, applied after the blend.
     clamp: [f32; 2],
+
+    /// Whether the source provides this axis right now.
+    active: bool,
 }
 
 impl Slot {
+    /// Forgets all filter state. The next tick builds a new filter, with
+    /// nothing to replay, so an old value can't come back.
+    fn reset_filter(&mut self) {
+        self.applied = None;
+        self.last_raw = None;
+    }
+
     /// Runs the pipeline up to (not including) the left/right blend and the
     /// clamp; `final_value` is the clamped value, which the blend may redo.
     fn compute(
@@ -249,6 +282,7 @@ impl Slot {
             value: mapped,
             clamped: params.clamp_output(mapped),
             final_value: params.clamp_output(mapped),
+            active: self.active,
         }
     }
 }
@@ -292,6 +326,7 @@ impl Engine {
                         fallback: AxisParams::default_for(axis.domain),
                         curve: None,
                         clamp: axis.domain.range().into(),
+                        active: true,
                     });
                 }
             }
@@ -319,12 +354,44 @@ impl Engine {
         }
     }
 
+    /// Says which axes the source provides right now; `None` means all of them.
+    ///
+    /// An axis that comes back starts from a clean filter, so it doesn't glide in
+    /// from whatever it held when it went away.
+    pub fn set_active(&mut self, mask: Option<&BTreeSet<AxisKey>>) {
+        for (key, slot) in self.keys.iter().zip(self.slots.iter_mut()) {
+            let active = mask.is_none_or(|mask| mask.contains(key));
+
+            if active && !slot.active {
+                slot.reset_filter();
+            }
+            slot.active = active;
+        }
+    }
+
+    /// Clears the filter state of one item's axes, after a change that makes
+    /// its old raw values meaningless, such as another model.
+    pub fn reset_item(&mut self, id: &str) {
+        if let Some(range) = self.item_ranges.get(id).cloned() {
+            self.slots[range].iter_mut().for_each(Slot::reset_filter);
+        }
+    }
+
+    /// Clears the filter state of every axis, after switching to another source.
+    pub fn reset_all(&mut self) {
+        self.slots.iter_mut().for_each(Slot::reset_filter);
+    }
+
     /// Feeds raw samples that arrived at time `t` (seconds). Keys the layout
-    /// does not have are ignored.
+    /// does not have, and axes that are inactive, are ignored.
     pub fn ingest(&mut self, frame: &RawFrame, t: f64) {
         for (key, x) in frame.iter() {
             if let Some(&i) = self.index.get(key) {
                 let slot = &mut self.slots[i];
+
+                if !slot.active {
+                    continue;
+                }
 
                 slot.filter.ingest(x, t);
                 slot.last_raw = Some((x, t));
@@ -356,6 +423,13 @@ impl Engine {
 
             for a in 0..info.axes {
                 let (left, right) = (info.range.start + a, info.range.start + info.axes + a);
+
+                // A side with no data has nothing to give. The live side keeps its
+                // own value, so a missing eye can't drag the other one with it.
+                if !values[left].active || !values[right].active {
+                    continue;
+                }
+
                 let mean = (values[left].value + values[right].value) / 2.0;
 
                 // The blend starts from the unclamped values and is clamped last,

@@ -23,7 +23,7 @@ fn embedded_layout_parses_and_validates() {
     let layout = Layout::embedded();
 
     layout.validate().expect("valid");
-    assert_eq!(layout.groups.len(), 2);
+    assert_eq!(layout.groups.len(), 6);
 
     let gaze = layout.item("gaze").expect("gaze item");
     assert!(gaze.lr_sync && gaze.gaze_view);
@@ -43,6 +43,18 @@ fn embedded_layout_parses_and_validates() {
         Domain::Unit
     );
     assert!(layout.item("jaw_open").is_some());
+
+    // The eye group offers what NEXT provides beyond gaze and lids.
+    assert!(layout.item("brow").is_some_and(|item| item.lr_sync));
+    assert!(layout.item("squeeze").is_some_and(|item| item.lr_sync));
+
+    // The sides of a twist move opposite ways, so blending them would cancel both.
+    assert!(
+        layout
+            .item("tongue_twist")
+            .is_some_and(|item| !item.lr_sync)
+    );
+
     assert!(layout.item("nope").is_none());
 }
 
@@ -184,4 +196,18 @@ fn center_actions_need_a_centerable_axis() {
             .contains("centerable")
     );
     Layout::parse(&build(r#"{"kind":"autoCalibrate","method":"eyelid"}"#)).expect("valid");
+}
+
+#[test]
+fn embedded_item_ids_are_safe_in_a_route() {
+    // Property: routes address an item by id, so an id never needs escaping.
+    for item in Layout::embedded().items() {
+        assert!(
+            item.id
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_'),
+            "{}",
+            item.id
+        );
+    }
 }

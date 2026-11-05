@@ -174,6 +174,11 @@ impl Job {
     pub fn advance(&mut self, t: f64, outputs: &Outputs) -> JobStep {
         // Collect first, so the final tick's sample counts.
         for (key, out) in outputs.item(&self.item) {
+            // An inactive axis repeats an old value, which isn't a measurement.
+            if !out.active {
+                continue;
+            }
+
             let target = self
                 .targets
                 .iter_mut()
@@ -181,13 +186,16 @@ impl Job {
 
             if let Some(target) = target {
                 target.samples.push((t, out.filtered));
+            }
+        }
 
-                // Recenter only needs the newest window, so older samples go.
-                if self.kind == JobKind::Recenter {
-                    target
-                        .samples
-                        .retain(|&(ts, _)| ts >= t - RECENTER_SAMPLE_WINDOW_SEC);
-                }
+        // Recenter only needs the newest window, so older samples go. This covers
+        // every target, because one that went inactive must not keep old samples.
+        if self.kind == JobKind::Recenter {
+            for target in &mut self.targets {
+                target
+                    .samples
+                    .retain(|&(ts, _)| ts >= t - RECENTER_SAMPLE_WINDOW_SEC);
             }
         }
 
@@ -222,7 +230,17 @@ impl Job {
     fn finish(&self) -> Result<ItemCalib, String> {
         let mut calib = self.base.clone();
 
-        for target in &self.targets {
+        // With one eye's camera missing, the other eye can still be calibrated.
+        // The missing one keeps what it has.
+        if self.targets.iter().all(|target| target.samples.is_empty()) {
+            return Err("no samples received".to_owned());
+        }
+
+        for target in self
+            .targets
+            .iter()
+            .filter(|target| !target.samples.is_empty())
+        {
             let mut values: Vec<f32> = target
                 .samples
                 .iter()

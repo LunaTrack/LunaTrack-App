@@ -4377,6 +4377,7 @@ dependencies = [
 name = "tracking"
 version = "0.1.0"
 dependencies = [
+ "calib",
  "clap",
  "libloading 0.9.0",
  "ort",

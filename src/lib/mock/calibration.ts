@@ -9,6 +9,7 @@ import type {
     FilterMode,
     FilterParamSpecs,
     FilterTuning,
+    InputSource,
     Item,
     JobKind,
     JobPhase,
@@ -151,7 +152,8 @@ function runAxis(raw: number, domain: Domain, params: AxisParams, centerable: bo
         centered,
         value: clamp(value, domainRange(domain)),
         clamped: clamp(value, params.clamp),
-        final: clamp(value, params.clamp)
+        final: clamp(value, params.clamp),
+        active: true
     }
 }
 
@@ -162,6 +164,7 @@ function runAxis(raw: number, domain: Domain, params: AxisParams, centerable: bo
 export function createCalibrationHandlers(): Record<string, (args: Args) => unknown> {
     let calibration: Calibration = defaultCalibration(LAYOUT)
     let simRateHz = 30
+    let inputSource: InputSource = 'simulated'
     let channel: SnapshotChannel | null = null
     let watched: string | null = null
     let timer: ReturnType<typeof setInterval> | null = null
@@ -212,7 +215,8 @@ export function createCalibrationHandlers(): Record<string, (args: Args) => unkn
                 })
             })),
             job: view.status,
-            jobResult: view.result
+            jobResult: view.result,
+            inputSource
         }
     }
 
@@ -309,11 +313,15 @@ export function createCalibrationHandlers(): Record<string, (args: Args) => unkn
         set_sim_tracker_rate: args => {
             simRateHz = args.hz as number
         },
+        set_input_source: args => {
+            inputSource = args.source as InputSource
+        },
         get_calibration_stats: (): CalibrationStats => ({
             tickMeanUs: 38 + Math.random() * 6,
             tickMaxUs: 120,
             engineRateHz: calibration.global.engineRateHz,
-            simRateHz
+            simRateHz,
+            inputSource
         })
     }
 }
