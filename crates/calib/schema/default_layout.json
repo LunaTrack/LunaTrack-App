@@ -51,6 +51,7 @@
           ],
           "axes": [{ "id": "amount", "label": "calib_axis_amount", "domain": "unit" }],
           "lrSync": true,
+          "actions": [{ "kind": "autoCalibrate", "method": "expression" }],
           "advanced": true
         },
         {
@@ -62,6 +63,7 @@
           ],
           "axes": [{ "id": "amount", "label": "calib_axis_amount", "domain": "unit" }],
           "lrSync": true,
+          "actions": [{ "kind": "autoCalibrate", "method": "expression" }],
           "advanced": true
         }
       ]
@@ -76,6 +78,7 @@
           "label": "calib_item_jaw_x",
           "sides": [{ "id": "center", "label": "calib_side_center" }],
           "axes": [{ "id": "x", "label": "calib_axis_x", "domain": "signed" }],
+          "actions": [{ "kind": "autoCalibrate", "method": "expression" }],
           "advanced": true
         },
         {
@@ -84,6 +87,7 @@
           "label": "calib_item_jaw_z",
           "sides": [{ "id": "center", "label": "calib_side_center" }],
           "axes": [{ "id": "z", "label": "calib_axis_z", "domain": "signed" }],
+          "actions": [{ "kind": "autoCalibrate", "method": "expression" }],
           "advanced": true
         },
         {
@@ -92,6 +96,7 @@
           "label": "calib_item_jaw_open",
           "sides": [{ "id": "center", "label": "calib_side_center" }],
           "axes": [{ "id": "openness", "label": "calib_axis_openness", "domain": "unit" }],
+          "actions": [{ "kind": "autoCalibrate", "method": "expression" }],
           "advanced": true
         }
       ]
@@ -105,6 +110,7 @@
           "label": "calib_item_mouth_funnel",
           "sides": [{ "id": "center", "label": "calib_side_center" }],
           "axes": [{ "id": "amount", "label": "calib_axis_amount", "domain": "unit" }],
+          "actions": [{ "kind": "autoCalibrate", "method": "expression" }],
           "advanced": true
         },
         {
@@ -112,6 +118,7 @@
           "label": "calib_item_mouth_pucker",
           "sides": [{ "id": "center", "label": "calib_side_center" }],
           "axes": [{ "id": "amount", "label": "calib_axis_amount", "domain": "unit" }],
+          "actions": [{ "kind": "autoCalibrate", "method": "expression" }],
           "advanced": true
         },
         {
@@ -119,6 +126,7 @@
           "label": "calib_item_mouth_x",
           "sides": [{ "id": "center", "label": "calib_side_center" }],
           "axes": [{ "id": "x", "label": "calib_axis_x", "domain": "signed" }],
+          "actions": [{ "kind": "autoCalibrate", "method": "expression" }],
           "advanced": true
         },
         {
@@ -129,6 +137,7 @@
             { "id": "upper", "label": "calib_axis_upper", "domain": "unit" },
             { "id": "lower", "label": "calib_axis_lower", "domain": "unit" }
           ],
+          "actions": [{ "kind": "autoCalibrate", "method": "expression" }],
           "advanced": true
         },
         {
@@ -139,6 +148,7 @@
             { "id": "upper", "label": "calib_axis_upper", "domain": "unit" },
             { "id": "lower", "label": "calib_axis_lower", "domain": "unit" }
           ],
+          "actions": [{ "kind": "autoCalibrate", "method": "expression" }],
           "advanced": true
         },
         {
@@ -146,6 +156,7 @@
           "label": "calib_item_mouth_close",
           "sides": [{ "id": "center", "label": "calib_side_center" }],
           "axes": [{ "id": "amount", "label": "calib_axis_amount", "domain": "unit" }],
+          "actions": [{ "kind": "autoCalibrate", "method": "expression" }],
           "advanced": true
         },
         {
@@ -157,6 +168,7 @@
           ],
           "axes": [{ "id": "amount", "label": "calib_axis_amount", "domain": "unit" }],
           "lrSync": true,
+          "actions": [{ "kind": "autoCalibrate", "method": "expression" }],
           "advanced": true
         },
         {
@@ -168,6 +180,7 @@
           ],
           "axes": [{ "id": "amount", "label": "calib_axis_amount", "domain": "unit" }],
           "lrSync": true,
+          "actions": [{ "kind": "autoCalibrate", "method": "expression" }],
           "advanced": true
         },
         {
@@ -179,6 +192,7 @@
           ],
           "axes": [{ "id": "amount", "label": "calib_axis_amount", "domain": "unit" }],
           "lrSync": true,
+          "actions": [{ "kind": "autoCalibrate", "method": "expression" }],
           "advanced": true
         },
         {
@@ -190,6 +204,7 @@
           ],
           "axes": [{ "id": "amount", "label": "calib_axis_amount", "domain": "unit" }],
           "lrSync": true,
+          "actions": [{ "kind": "autoCalibrate", "method": "expression" }],
           "advanced": true
         },
         {
@@ -201,6 +216,7 @@
           ],
           "axes": [{ "id": "amount", "label": "calib_axis_amount", "domain": "unit" }],
           "lrSync": true,
+          "actions": [{ "kind": "autoCalibrate", "method": "expression" }],
           "advanced": true
         },
         {
@@ -212,6 +228,7 @@
           ],
           "axes": [{ "id": "amount", "label": "calib_axis_amount", "domain": "unit" }],
           "lrSync": true,
+          "actions": [{ "kind": "autoCalibrate", "method": "expression" }],
           "advanced": true
         },
         {
@@ -223,6 +240,7 @@
           ],
           "axes": [{ "id": "amount", "label": "calib_axis_amount", "domain": "unit" }],
           "lrSync": true,
+          "actions": [{ "kind": "autoCalibrate", "method": "expression" }],
           "advanced": true
         }
       ]
@@ -240,6 +258,7 @@
           ],
           "axes": [{ "id": "amount", "label": "calib_axis_amount", "domain": "unit" }],
           "lrSync": true,
+          "actions": [{ "kind": "autoCalibrate", "method": "expression" }],
           "advanced": true
         },
         {
@@ -251,6 +270,7 @@
           ],
           "axes": [{ "id": "amount", "label": "calib_axis_amount", "domain": "unit" }],
           "lrSync": true,
+          "actions": [{ "kind": "autoCalibrate", "method": "expression" }],
           "advanced": true
         }
       ]
@@ -268,6 +288,7 @@
           ],
           "axes": [{ "id": "amount", "label": "calib_axis_amount", "domain": "unit" }],
           "lrSync": true,
+          "actions": [{ "kind": "autoCalibrate", "method": "expression" }],
           "advanced": true
         }
       ]
@@ -281,6 +302,7 @@
           "label": "calib_item_tongue_out",
           "sides": [{ "id": "center", "label": "calib_side_center" }],
           "axes": [{ "id": "amount", "label": "calib_axis_amount", "domain": "unit" }],
+          "actions": [{ "kind": "autoCalibrate", "method": "expression" }],
           "advanced": true
         },
         {
@@ -288,6 +310,7 @@
           "label": "calib_item_tongue_up",
           "sides": [{ "id": "center", "label": "calib_side_center" }],
           "axes": [{ "id": "amount", "label": "calib_axis_amount", "domain": "unit" }],
+          "actions": [{ "kind": "autoCalibrate", "method": "expression" }],
           "advanced": true
         },
         {
@@ -295,6 +318,7 @@
           "label": "calib_item_tongue_down",
           "sides": [{ "id": "center", "label": "calib_side_center" }],
           "axes": [{ "id": "amount", "label": "calib_axis_amount", "domain": "unit" }],
+          "actions": [{ "kind": "autoCalibrate", "method": "expression" }],
           "advanced": true
         },
         {
@@ -302,6 +326,7 @@
           "label": "calib_item_tongue_left",
           "sides": [{ "id": "center", "label": "calib_side_center" }],
           "axes": [{ "id": "amount", "label": "calib_axis_amount", "domain": "unit" }],
+          "actions": [{ "kind": "autoCalibrate", "method": "expression" }],
           "advanced": true
         },
         {
@@ -309,6 +334,7 @@
           "label": "calib_item_tongue_right",
           "sides": [{ "id": "center", "label": "calib_side_center" }],
           "axes": [{ "id": "amount", "label": "calib_axis_amount", "domain": "unit" }],
+          "actions": [{ "kind": "autoCalibrate", "method": "expression" }],
           "advanced": true
         },
         {
@@ -316,6 +342,7 @@
           "label": "calib_item_tongue_roll",
           "sides": [{ "id": "center", "label": "calib_side_center" }],
           "axes": [{ "id": "amount", "label": "calib_axis_amount", "domain": "unit" }],
+          "actions": [{ "kind": "autoCalibrate", "method": "expression" }],
           "advanced": true
         },
         {
@@ -323,6 +350,7 @@
           "label": "calib_item_tongue_bend_down",
           "sides": [{ "id": "center", "label": "calib_side_center" }],
           "axes": [{ "id": "amount", "label": "calib_axis_amount", "domain": "unit" }],
+          "actions": [{ "kind": "autoCalibrate", "method": "expression" }],
           "advanced": true
         },
         {
@@ -330,6 +358,7 @@
           "label": "calib_item_tongue_curl_up",
           "sides": [{ "id": "center", "label": "calib_side_center" }],
           "axes": [{ "id": "amount", "label": "calib_axis_amount", "domain": "unit" }],
+          "actions": [{ "kind": "autoCalibrate", "method": "expression" }],
           "advanced": true
         },
         {
@@ -337,6 +366,7 @@
           "label": "calib_item_tongue_squish",
           "sides": [{ "id": "center", "label": "calib_side_center" }],
           "axes": [{ "id": "amount", "label": "calib_axis_amount", "domain": "unit" }],
+          "actions": [{ "kind": "autoCalibrate", "method": "expression" }],
           "advanced": true
         },
         {
@@ -344,6 +374,7 @@
           "label": "calib_item_tongue_flat",
           "sides": [{ "id": "center", "label": "calib_side_center" }],
           "axes": [{ "id": "amount", "label": "calib_axis_amount", "domain": "unit" }],
+          "actions": [{ "kind": "autoCalibrate", "method": "expression" }],
           "advanced": true
         },
         {
@@ -354,6 +385,7 @@
             { "id": "right", "label": "calib_side_plain_right" }
           ],
           "axes": [{ "id": "amount", "label": "calib_axis_amount", "domain": "unit" }],
+          "actions": [{ "kind": "autoCalibrate", "method": "expression" }],
           "advanced": true
         }
       ]

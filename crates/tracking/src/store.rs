@@ -5,12 +5,14 @@
 //! Nothing here starts a thread or touches Tauri. The app holds the store behind
 //! its own lock.
 
+use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use calib::ItemCalib;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -122,6 +124,33 @@ impl Default for SlotSettings {
     }
 }
 
+/// The model type whose calibration each slot's items hold. Each is `None` until
+/// its slot first has a model.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct CalibratedKinds {
+    pub eye: Option<ModelKind>,
+    pub face: Option<ModelKind>,
+}
+
+impl CalibratedKinds {
+    /// The type a slot's calibration belongs to.
+    fn get(self, slot: TrackingSlot) -> Option<ModelKind> {
+        match slot {
+            TrackingSlot::Eye => self.eye,
+            TrackingSlot::Face => self.face,
+        }
+    }
+
+    /// Sets the type a slot's calibration belongs to.
+    fn set(&mut self, slot: TrackingSlot, kind: ModelKind) {
+        match slot {
+            TrackingSlot::Eye => self.eye = Some(kind),
+            TrackingSlot::Face => self.face = Some(kind),
+        }
+    }
+}
+
 /// Everything the store keeps. Missing fields take their defaults and unknown ones
 /// are ignored, so an older or newer file still loads.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -131,6 +160,14 @@ pub struct TrackingSettings {
     pub eye: SlotSettings,
     pub face: SlotSettings,
     pub flips: Flips,
+
+    /// The model type `calibration.json`'s items of each slot belong to.
+    pub calibrated: CalibratedKinds,
+
+    /// Calibrations of model types not in use, per type and item. Switching back to
+    /// a type brings its calibration back, because the raw values of each type
+    /// have their own scale.
+    pub calibration_stash: BTreeMap<ModelKind, BTreeMap<String, ItemCalib>>,
 }
 
 /// Reads a model file and checks that its slot can run it. Refuses a file over
@@ -312,6 +349,56 @@ impl ModelStore {
         let id = self.slot_settings(slot).model_id.as_deref()?;
 
         find(&self.settings.models, id).filter(|entry| entry.kind.slot() == slot)
+    }
+
+    /// The model type a slot's calibration belongs to, if the slot has had a model.
+    pub fn calibrated(&self, slot: TrackingSlot) -> Option<ModelKind> {
+        self.settings.calibrated.get(slot)
+    }
+
+    /// Records that a slot's calibration belongs to `kind`, without moving any
+    /// values. Used for the first model of a slot, which keeps the calibration it
+    /// finds.
+    pub fn adopt_calibration(
+        &mut self,
+        slot: TrackingSlot,
+        kind: ModelKind,
+    ) -> Result<(), StoreError> {
+        if kind.slot() != slot {
+            return Err(StoreError::WrongSlot);
+        }
+
+        let mut next = self.settings.clone();
+        next.calibrated.set(slot, kind);
+
+        self.commit(next)
+    }
+
+    /// The saved calibration of a model type that is not in use, if there is one.
+    pub fn stashed(&self, kind: ModelKind) -> Option<&BTreeMap<String, ItemCalib>> {
+        self.settings.calibration_stash.get(&kind)
+    }
+
+    /// Completes a switch of a slot from `from` to `to`: stores `current`, the
+    /// calibration the switch took out, under `from`, drops the saved one of `to`
+    /// (its values are live now), and records `to` as the slot's calibration.
+    pub fn finish_switch(
+        &mut self,
+        slot: TrackingSlot,
+        from: ModelKind,
+        current: BTreeMap<String, ItemCalib>,
+        to: ModelKind,
+    ) -> Result<(), StoreError> {
+        if to.slot() != slot {
+            return Err(StoreError::WrongSlot);
+        }
+
+        let mut next = self.settings.clone();
+        next.calibration_stash.insert(from, current);
+        next.calibration_stash.remove(&to);
+        next.calibrated.set(slot, to);
+
+        self.commit(next)
     }
 
     /// The options of a slot.

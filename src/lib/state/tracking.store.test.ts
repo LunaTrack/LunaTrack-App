@@ -1,7 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { getTrackingState, getTrackingStats, importModel } from '../api/commands'
-import type { SlotStats, TrackingState, TrackingStats } from '../api/types'
+import type { SlotStats, TrackingSlot, TrackingState, TrackingStats } from '../api/types'
+import { m } from '$lib/paraglide/messages'
+import { calibration } from './calibration.svelte'
 import { POLL_MS, TrackingStore } from './tracking.svelte'
+import { toasts } from './toast.svelte'
 
 vi.mock('../api/commands', async importActual => ({
     ...(await importActual<typeof import('../api/commands')>()),
@@ -26,7 +29,8 @@ const state: TrackingState = {
     eye: slot,
     face: slot,
     flips: { leftX: false, leftY: false, rightX: false, rightY: false },
-    axes: []
+    axes: [],
+    calibrationSwap: { count: 0, slot: null, restored: false }
 }
 
 const stage = { meanMs: 1, p95Ms: 2 }
@@ -155,5 +159,87 @@ describe('TrackingStore actions', () => {
         expect(store.state).toBe(state)
         expect(store.error).toBeNull()
         expect(store.errorSlot).toBeNull()
+    })
+})
+
+describe('TrackingStore calibration swaps', () => {
+    /** The state with its calibration swap set. */
+    const swapped = (count: number, swapSlot: TrackingSlot | null = 'eye', restored = false): TrackingState => ({
+        ...state,
+        calibrationSwap: { count, slot: swapSlot, restored }
+    })
+
+    beforeEach(() => {
+        vi.useFakeTimers()
+        vi.mocked(getTrackingStats).mockReset().mockResolvedValue(stats)
+        vi.mocked(getTrackingState).mockReset()
+        vi.mocked(importModel).mockReset()
+    })
+
+    afterEach(() => {
+        vi.useRealTimers()
+        vi.restoreAllMocks()
+    })
+
+    // Property: the first state only sets the count, so a swap that happened before the page opened is not announced.
+    it('announces nothing for the first read', async () => {
+        const reload = vi.spyOn(calibration, 'reload').mockResolvedValue()
+        const info = vi.spyOn(toasts, 'info').mockImplementation(() => {})
+        vi.mocked(getTrackingState).mockResolvedValue(swapped(3))
+
+        const store = new TrackingStore()
+        const stop = store.watch()
+        await settle()
+
+        expect(reload).not.toHaveBeenCalled()
+        expect(info).not.toHaveBeenCalled()
+
+        stop()
+    })
+
+    // Property: a new count reloads the calibration and tells the user once; a repeat of the same count does nothing.
+    it('reloads and announces a new swap once', async () => {
+        const reload = vi.spyOn(calibration, 'reload').mockResolvedValue()
+        const info = vi.spyOn(toasts, 'info').mockImplementation(() => {})
+        vi.mocked(getTrackingState).mockResolvedValue(swapped(0, null))
+
+        const store = new TrackingStore()
+        const stop = store.watch()
+        await settle()
+
+        vi.mocked(getTrackingState).mockResolvedValue(swapped(1, 'eye', true))
+        vi.advanceTimersByTime(POLL_MS)
+        await settle()
+
+        expect(reload).toHaveBeenCalledTimes(1)
+        expect(info).toHaveBeenCalledTimes(1)
+        expect(info).toHaveBeenLastCalledWith(m.track_eye_swap_saved())
+
+        vi.advanceTimersByTime(POLL_MS)
+        await settle()
+
+        expect(reload).toHaveBeenCalledTimes(1)
+        expect(info).toHaveBeenCalledTimes(1)
+
+        stop()
+    })
+
+    // Property: a swap that an action reports is announced as well, with the face wording when the face slot changed.
+    it('announces a swap from an action with the wording of its slot', async () => {
+        const reload = vi.spyOn(calibration, 'reload').mockResolvedValue()
+        const info = vi.spyOn(toasts, 'info').mockImplementation(() => {})
+
+        const store = new TrackingStore()
+        store.state = swapped(0, null)
+        vi.mocked(importModel).mockResolvedValueOnce(swapped(0, null))
+        await store.importModel('babbleFace')
+        expect(info).not.toHaveBeenCalled()
+
+        vi.mocked(importModel).mockResolvedValueOnce(swapped(1, 'face', false))
+        await store.importModel('babbleFace')
+
+        expect(reload).toHaveBeenCalledTimes(1)
+        expect(info).toHaveBeenCalledTimes(1)
+        expect(info).toHaveBeenLastCalledWith(m.track_face_swap_defaults())
     })
 })

@@ -39,13 +39,21 @@ const RESULT_HOLD_MS = 1000
 // The default layout of the backend, imported from the Rust crate so the two cannot drift apart.
 const LAYOUT = layoutJson as Layout
 
+/** A phase of a fake job and the time it ends. */
+interface MockPhase {
+    phase: JobPhase
+    endsAt: number
+}
+
 /** A running or just-finished fake job. */
 interface MockJob {
     item: string
     kind: JobKind
-    phase: JobPhase
+    /** In order; the last one ends the job. */
+    phases: MockPhase[]
+    /** When the whole job ends. */
     endsAt: number
-    /** Set once the countdown is over; the result is shown until `holdUntil`. */
+    /** Set once the job is over; the result is shown until `holdUntil`. */
     holdUntil: number | null
 }
 
@@ -172,9 +180,29 @@ export function createCalibrationHandlers(): Record<string, (args: Args) => unkn
 
     const info: LayoutInfo = { layout: LAYOUT, warning: null, unavailableActions: [] }
 
-    /** Seconds a job of this kind lasts, from the global settings. */
-    const jobSeconds = (kind: JobKind) =>
-        kind === 'recenter' ? calibration.global.recenterDelaySec : calibration.global.autoCalibrateSec
+    /** The phases a job of this kind runs through, each with the time it ends, counted from `start`. */
+    const phasesOf = (kind: JobKind, start: number): MockPhase[] => {
+        // Durations as the backend runs them; the auto ones of the other kinds last as long as the global setting
+        let plan: { phase: JobPhase; ms: number }[] = [{ phase: 'recording', ms: calibration.global.autoCalibrateSec * 1000 }]
+
+        if (kind === 'recenter') plan = [{ phase: 'countdown', ms: calibration.global.recenterDelaySec * 1000 }]
+        if (kind === 'eyelid') {
+            plan = [
+                { phase: 'countdown', ms: 2000 },
+                { phase: 'keepOpen', ms: 3000 },
+                { phase: 'closeEyes', ms: 3000 }
+            ]
+        }
+        if (kind === 'expression') plan = [{ phase: 'recording', ms: 8000 }]
+
+        let end = start
+
+        return plan.map(({ phase, ms }) => {
+            end += ms
+
+            return { phase, endsAt: end }
+        })
+    }
 
     /** The job and result the snapshot shows at time `now`; ends the job when its time is up. */
     const jobView = (now: number): { status: JobStatus | null; result: JobResultView | null } => {
@@ -191,8 +219,17 @@ export function createCalibrationHandlers(): Record<string, (args: Args) => unkn
             return { status: null, result: job.item === watched ? { kind: job.kind, ok: true, message: null } : null }
         }
 
+        // The phase running now; the last phase holds if nothing else matches
+        const current = job.phases.find(phase => now < phase.endsAt) ?? job.phases[job.phases.length - 1]
+
         return {
-            status: { kind: job.kind, item: job.item, phase: job.phase, remainingMs: Math.max(0, Math.round(job.endsAt - now)) },
+            status: {
+                kind: job.kind,
+                item: job.item,
+                phase: current.phase,
+                phaseRemainingMs: Math.max(0, Math.round(current.endsAt - now)),
+                remainingMs: Math.max(0, Math.round(job.endsAt - now))
+            },
             result: null
         }
     }
@@ -296,13 +333,9 @@ export function createCalibrationHandlers(): Record<string, (args: Args) => unkn
             const kind = args.kind as JobKind
             if (!item) throw `unknown item ${String(args.item)}`
 
-            job = {
-                item: item.id,
-                kind,
-                phase: kind === 'recenter' ? 'countdown' : 'recording',
-                endsAt: Date.now() + jobSeconds(kind) * 1000,
-                holdUntil: null
-            }
+            const phases = phasesOf(kind, Date.now())
+
+            job = { item: item.id, kind, phases, endsAt: phases[phases.length - 1].endsAt, holdUntil: null }
         },
         cancel_calibration_job: () => {
             job = null

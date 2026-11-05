@@ -182,8 +182,8 @@ fn lr_sync_needs_exactly_two_sides() {
 
 #[test]
 fn center_actions_need_a_centerable_axis() {
-    // Property: recenter and look-around need a centerable axis; the eyelid
-    // method does not.
+    // Property: recenter and look-around need a centerable axis; the eyelid and
+    // expression methods do not.
     let build = |action: &str| {
         layout_with_item(&format!(
             r#"{{"id":"i","label":"i","sides":[{SIDE}],"axes":[{{"id":"x","label":"x","domain":"signed"}}],"actions":[{action}]}}"#
@@ -196,6 +196,23 @@ fn center_actions_need_a_centerable_axis() {
             .contains("centerable")
     );
     Layout::parse(&build(r#"{"kind":"autoCalibrate","method":"eyelid"}"#)).expect("valid");
+    Layout::parse(&build(r#"{"kind":"autoCalibrate","method":"expression"}"#)).expect("valid");
+}
+
+#[test]
+fn expression_action_is_parsed_in_camel_case() {
+    // Property: the method names of the layout file are camelCase, expression included.
+    let text = layout_with_item(&format!(
+        r#"{{"id":"i","label":"i","sides":[{SIDE}],"axes":[{{"id":"a","label":"a","domain":"unit"}}],"actions":[{{"kind":"autoCalibrate","method":"expression"}}]}}"#
+    ));
+    let layout = Layout::parse(&text).expect("valid");
+
+    assert_eq!(
+        layout.item("i").expect("item").actions,
+        [Action::AutoCalibrate {
+            method: AutoMethod::Expression
+        }]
+    );
 }
 
 #[test]

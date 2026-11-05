@@ -2,7 +2,7 @@
     import '../app.css'
     import { onMount } from 'svelte'
     import { onNavigate } from '$app/navigation'
-    import LookAroundOverlay from '$lib/components/calibration/LookAroundOverlay.svelte'
+    import AutoCalibrateOverlay from '$lib/components/calibration/AutoCalibrateOverlay.svelte'
     import Rail from '$lib/components/shell/Rail.svelte'
     import Splash from '$lib/components/shell/Splash.svelte'
     import TitleBar from '$lib/components/shell/TitleBar.svelte'
@@ -47,8 +47,8 @@
 <!-- Messages are not reactive, so a language change rebuilds the whole body -->
 {#if startup.done}
     {#key settings.value.locale}
-        <!-- The look-around overlay takes over the whole window, so everything behind it is inert -->
-        <div class="shell" inert={calibration.job?.kind === 'lookAround'}>
+        <!-- The automatic calibration overlay takes over the whole window, so everything behind it is inert -->
+        <div class="shell" inert={calibration.job !== null && calibration.job.kind !== 'recenter'}>
             <TitleBar />
 
             <SplitPane
@@ -75,7 +75,7 @@
             </SplitPane>
         </div>
 
-        <LookAroundOverlay />
+        <AutoCalibrateOverlay />
 
         <UpdateResultDialog />
     {/key}

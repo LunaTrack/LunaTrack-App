@@ -28,7 +28,7 @@
 //!
 //! Time `t` is in seconds since the service was created.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -307,6 +307,9 @@ struct Inner {
     /// The item's calibration before the last job changed it.
     undo: BTreeMap<String, ItemCalib>,
 
+    /// Items whose filters the runtime must restart before its next tick.
+    reset_items: BTreeSet<String>,
+
     watcher: Option<Watcher>,
     next_watcher_id: u64,
     job: Option<ActiveJob>,
@@ -378,6 +381,7 @@ impl CalibrationService {
                 inner: Mutex::new(Inner {
                     calibration,
                     undo: BTreeMap::new(),
+                    reset_items: BTreeSet::new(),
                     watcher: None,
                     next_watcher_id: 0,
                     job: None,
@@ -664,6 +668,71 @@ impl CalibrationService {
         Ok(stored)
     }
 
+    /// Replaces the calibration of `items` and returns what they had. An item
+    /// missing from `replacement` goes back to its default. Items the layout
+    /// does not have are skipped.
+    ///
+    /// A running job on one of the items is canceled, its undo snapshot is
+    /// dropped, and its filters restart, so a replayed value from the old model
+    /// can't come back. Nothing changes when saving fails.
+    pub fn swap_items(
+        &self,
+        items: &[&str],
+        replacement: &BTreeMap<String, ItemCalib>,
+    ) -> Result<BTreeMap<String, ItemCalib>, String> {
+        let shared = &self.shared;
+        let known: Vec<&str> = items
+            .iter()
+            .copied()
+            .filter(|id| shared.layout.item(id).is_some())
+            .collect();
+
+        let mut guard = lock(&shared.inner);
+        let inner = &mut *guard;
+
+        // Built on a copy first, so a failed save leaves the live calibration alone.
+        let mut next = inner.calibration.clone();
+        let mut previous = BTreeMap::new();
+
+        for &id in &known {
+            if let Some(calib) = next.items.get(id) {
+                previous.insert(id.to_owned(), calib.clone());
+            }
+
+            next.items.insert(
+                id.to_owned(),
+                replacement.get(id).cloned().unwrap_or_default(),
+            );
+        }
+
+        let next = std::mem::take(&mut next).resolve(&shared.layout);
+        shared.persist(&next)?;
+
+        inner.calibration = next;
+
+        for &id in &known {
+            inner.undo.remove(id);
+            inner.reset_items.insert(id.to_owned());
+        }
+
+        if inner
+            .job
+            .as_ref()
+            .is_some_and(|active| known.contains(&active.item.as_str()))
+        {
+            inner.job = None;
+        }
+        if inner
+            .recent
+            .as_ref()
+            .is_some_and(|recent| known.contains(&recent.item.as_str()))
+        {
+            inner.recent = None;
+        }
+
+        Ok(previous)
+    }
+
     /// Builds a runtime with only the synthetic source; [`Runtime::tick`] and
     /// [`Runtime::sample`] can be driven by hand with injected time.
     pub fn runtime(&self, seed: u64) -> Runtime {
@@ -821,6 +890,11 @@ impl Runtime {
         let (snapshot, watcher) = {
             let mut guard = lock(&shared.inner);
             let inner = &mut *guard;
+
+            // Filters of swapped items restart before this tick samples them.
+            for id in std::mem::take(&mut inner.reset_items) {
+                self.engine.reset_item(&id);
+            }
 
             let outputs = self.engine.tick(t, &inner.calibration);
 
@@ -1021,12 +1095,11 @@ fn snapshot_of(
 fn job_kind_of(action: &Action) -> Option<JobKind> {
     match action {
         Action::Recenter => Some(JobKind::Recenter),
-        Action::AutoCalibrate {
-            method: AutoMethod::LookAround,
-        } => Some(JobKind::LookAround),
-        Action::AutoCalibrate {
-            method: AutoMethod::Eyelid,
-        } => None,
+        Action::AutoCalibrate { method } => Some(match method {
+            AutoMethod::LookAround => JobKind::LookAround,
+            AutoMethod::Eyelid => JobKind::Eyelid,
+            AutoMethod::Expression => JobKind::Expression,
+        }),
     }
 }
 

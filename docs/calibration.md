@@ -156,7 +156,8 @@ Field names are camelCase. Unknown fields are ignored when the file is read.
 | --- | --- |
 | `{ "kind": "recenter" }` | Sets the center to where the user looks after a countdown. |
 | `{ "kind": "autoCalibrate", "method": "lookAround" }` | Measures center and range while the user looks around. |
-| `{ "kind": "autoCalibrate", "method": "eyelid" }` | Reserved. The layout accepts it, but the engine cannot run it yet, so the UI shows the button disabled. |
+| `{ "kind": "autoCalibrate", "method": "eyelid" }` | Guided: keep the eyes open, then close them. The range is the closed median to the open median. Unit axes only. |
+| `{ "kind": "autoCalibrate", "method": "expression" }` | Make the expression a few times for 8 s. Unit axes get p2 to p98. Signed axes get a symmetric range, because a capture that moved one way would saturate the other. |
 
 A broken layout reports the culprit with a path such as `groups[0].items[2].axes: at least one axis is required`.
 
@@ -322,7 +323,7 @@ When a job succeeds:
 
 A failed job changes nothing. `cancel_calibration_job` drops the running job without changing anything. `undo_calibration_job` restores the item to its calibration before the last job. Any edit of the item (axis, mode, sync, reset) drops its undo snapshot.
 
-The look-around job is the one full-window moment of the UI: `LookAroundOverlay` covers the window while it runs, with a countdown and Cancel (Escape also cancels).
+The look-around job is the one full-window moment of the UI: `AutoCalibrateOverlay` covers the window while it runs, with a countdown and Cancel (Escape also cancels).
 
 ### 5.4 Stats
 
@@ -377,7 +378,7 @@ Edits that name an unknown item, side or axis are rejected before anything chang
 
 ## 7. Deferred
 
-- Eyelid auto-calibration: a guided close and open, plus passive blink capture, with sound cues. The layout already allows the `eyelid` method and the UI shows a disabled button.
+- Passive blink capture for the eyelid range, between guided runs.
 - More filters: Kalman, moving average (section 2.4 describes the steps).
 - Multithreading the engine, only after the figures in section 5.4 show a need.
 - An OpenVR guide app.

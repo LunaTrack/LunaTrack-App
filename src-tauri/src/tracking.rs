@@ -23,6 +23,7 @@ use tracking::store::{
 };
 use tracking::worker::{Flips, LoadRequest, SlotState};
 
+use crate::calibration::CalibrationService;
 use crate::frames::FrameTap;
 use crate::settings::CameraView;
 use crate::state::lock;
@@ -99,6 +100,21 @@ pub struct AxisAvailabilityView {
     pub availability: Availability,
 }
 
+/// The latest calibration swap between model types. The UI reloads the calibration
+/// when `count` changes. Not saved: it only says what happened since the app started.
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CalibrationSwapView {
+    /// How many switches since the app started.
+    pub count: u64,
+
+    /// The slot of the newest switch.
+    pub slot: Option<TrackingSlot>,
+
+    /// Whether the newest switch brought back a saved calibration, rather than defaults.
+    pub restored: bool,
+}
+
 /// Everything the Tracking page shows about models.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -112,6 +128,9 @@ pub struct TrackingStateView {
 
     /// One row per axis of the registry.
     pub axes: Vec<AxisAvailabilityView>,
+
+    /// The latest calibration swap.
+    pub calibration_swap: CalibrationSwapView,
 }
 
 /// Timings of both slots.
@@ -128,6 +147,9 @@ struct Shared {
 
     /// `None` until `start` opens it, and for good when the app has no state folder.
     store: Mutex<Option<ModelStore>>,
+
+    /// Not saved; see [`CalibrationSwapView`].
+    swap: Mutex<CalibrationSwapView>,
 }
 
 /// Owns the tracker and the model store for the app's lifetime.
@@ -145,6 +167,7 @@ impl TrackingService {
             shared: Arc::new(Shared {
                 tracker: Arc::default(),
                 store: Mutex::new(None),
+                swap: Mutex::default(),
             }),
             state_dir: state_dir.to_path_buf(),
         };
@@ -174,7 +197,8 @@ impl TrackingService {
             return;
         }
 
-        let store = ModelStore::load(&self.state_dir, &models_dir);
+        let mut store = ModelStore::load(&self.state_dir, &models_dir);
+        adopt_selected_kinds(&mut store);
         self.shared.tracker.set_flips(store.settings().flips);
         *lock(&self.shared.store) = Some(store);
 
@@ -206,7 +230,7 @@ impl TrackingService {
     pub fn state(&self) -> TrackingStateView {
         let store = lock(&self.shared.store);
 
-        view(store.as_ref(), &self.shared.tracker)
+        self.view_of(store.as_ref())
     }
 
     /// Timings of both slots.
@@ -217,8 +241,14 @@ impl TrackingService {
         }
     }
 
-    /// Stores a model file the user picked. It is selected when its slot is empty.
-    pub fn import(&self, path: &Path, kind: ModelKind) -> Result<TrackingStateView, String> {
+    /// Stores a model file the user picked. It is selected when its slot is empty,
+    /// and then the slot's calibration follows its type.
+    pub fn import(
+        &self,
+        path: &Path,
+        kind: ModelKind,
+        calibration: &CalibrationService,
+    ) -> Result<TrackingStateView, String> {
         if lock(&self.shared.store).is_none() {
             return Err(UNUSABLE.to_owned());
         }
@@ -241,9 +271,10 @@ impl TrackingService {
             .is_some_and(|selected| selected.id == entry.id)
         {
             apply_slot(&self.shared.tracker, store, kind.slot());
+            self.switch(store, kind.slot(), calibration)?;
         }
 
-        Ok(view(Some(&*store), &self.shared.tracker))
+        Ok(self.view_of(Some(&*store)))
     }
 
     /// Forgets a model. A slot that ran it is emptied.
@@ -261,14 +292,16 @@ impl TrackingService {
             apply_slot(&self.shared.tracker, store, slot);
         }
 
-        Ok(view(Some(&*store), &self.shared.tracker))
+        Ok(self.view_of(Some(&*store)))
     }
 
-    /// Chooses the model of a slot, or none with `None`.
+    /// Chooses the model of a slot, or none with `None`. The slot's calibration
+    /// follows the type of the new model.
     pub fn select(
         &self,
         slot: TrackingSlot,
         id: Option<&str>,
+        calibration: &CalibrationService,
     ) -> Result<TrackingStateView, String> {
         let mut guard = lock(&self.shared.store);
         let store = usable(&mut guard)?;
@@ -278,9 +311,10 @@ impl TrackingService {
 
         if store.slot_settings(slot).model_id != before {
             apply_slot(&self.shared.tracker, store, slot);
+            self.switch(store, slot, calibration)?;
         }
 
-        Ok(view(Some(&*store), &self.shared.tracker))
+        Ok(self.view_of(Some(&*store)))
     }
 
     /// Sets how a slot runs, and reloads its model when something changed.
@@ -303,7 +337,7 @@ impl TrackingService {
             apply_slot(&self.shared.tracker, store, slot);
         }
 
-        Ok(view(Some(&*store), &self.shared.tracker))
+        Ok(self.view_of(Some(&*store)))
     }
 
     /// Sets which gaze directions to turn around. This applies from the next run.
@@ -314,7 +348,34 @@ impl TrackingService {
         store.set_flips(flips).map_err(|error| error.to_string())?;
         self.shared.tracker.set_flips(flips);
 
-        Ok(view(Some(&*store), &self.shared.tracker))
+        Ok(self.view_of(Some(&*store)))
+    }
+
+    /// The state as the UI shows it, with the latest calibration swap.
+    fn view_of(&self, store: Option<&ModelStore>) -> TrackingStateView {
+        let swap = lock(&self.shared.swap).clone();
+
+        view(store, &self.shared.tracker, swap)
+    }
+
+    /// Switches a slot's calibration to its selected model's type, and counts a
+    /// switch for the UI. Called after the slot has been applied, so the old
+    /// model's results are already dropped.
+    fn switch(
+        &self,
+        store: &mut ModelStore,
+        slot: TrackingSlot,
+        calibration: &CalibrationService,
+    ) -> Result<(), String> {
+        if let Some(restored) = switch_calibration(store, slot, calibration)? {
+            let mut swap = lock(&self.shared.swap);
+
+            swap.count += 1;
+            swap.slot = Some(slot);
+            swap.restored = restored;
+        }
+
+        Ok(())
     }
 
     /// Ends the threads and frees the sessions.
@@ -338,6 +399,70 @@ fn load_selected(shared: &Shared) {
         apply_slot(&shared.tracker, store, TrackingSlot::Eye);
         apply_slot(&shared.tracker, store, TrackingSlot::Face);
     }
+}
+
+/// Gives every slot that has a model but no known calibration type the model's
+/// type. The calibration it has then belongs to that type, as it would for any
+/// first model.
+fn adopt_selected_kinds(store: &mut ModelStore) {
+    for slot in [TrackingSlot::Eye, TrackingSlot::Face] {
+        let Some(kind) = store.selected(slot).map(|entry| entry.kind) else {
+            continue;
+        };
+
+        if store.calibrated(slot).is_some() {
+            continue;
+        }
+
+        if let Err(error) = store.adopt_calibration(slot, kind) {
+            tracing::warn!("cannot record the calibration type of the {slot:?} slot: {error}");
+        }
+    }
+}
+
+/// Makes a slot's calibration match the type of its selected model. A slot's first
+/// model keeps the calibration as it is; a switch between types swaps the slot's
+/// items with the saved calibration of the new type, or with defaults when there is
+/// none. The old type's calibration is saved for its next return.
+///
+/// Returns `Some(restored)` when the calibration was swapped, where `restored` says a
+/// saved calibration came back. On failure the model stays selected.
+fn switch_calibration(
+    store: &mut ModelStore,
+    slot: TrackingSlot,
+    calibration: &CalibrationService,
+) -> Result<Option<bool>, String> {
+    // An empty slot keeps its calibration; the next model's type decides.
+    let Some(kind) = store.selected(slot).map(|entry| entry.kind) else {
+        return Ok(None);
+    };
+
+    let Some(from) = store.calibrated(slot) else {
+        // The first model takes over whatever the calibration is now.
+        store
+            .adopt_calibration(slot, kind)
+            .map_err(|error| error.to_string())?;
+
+        return Ok(None);
+    };
+
+    if from == kind {
+        return Ok(None);
+    }
+
+    let restored = store.stashed(kind).is_some();
+    let restore = store.stashed(kind).cloned().unwrap_or_default();
+    let items = adapter::items_of_slot(slot);
+
+    let current = calibration.swap_items(&items, &restore)?;
+    if let Err(error) = store.finish_switch(slot, from, current.clone(), kind) {
+        // The stash would be the only other copy of these values, so they go back.
+        let _ = calibration.swap_items(&items, &current);
+
+        return Err(error.to_string());
+    }
+
+    Ok(Some(restored))
 }
 
 /// Makes a slot run what the store selects for it. The caller holds the store's lock,
@@ -365,7 +490,11 @@ fn apply_slot(tracker: &Tracker, store: &ModelStore, slot: TrackingSlot) {
 }
 
 /// The state as the UI shows it. Without a store, nothing is usable and every slot is off.
-fn view(store: Option<&ModelStore>, tracker: &Tracker) -> TrackingStateView {
+fn view(
+    store: Option<&ModelStore>,
+    tracker: &Tracker,
+    calibration_swap: CalibrationSwapView,
+) -> TrackingStateView {
     let defaults = TrackingSettings::default();
     let settings = store.map_or(&defaults, ModelStore::settings);
 
@@ -392,6 +521,7 @@ fn view(store: Option<&ModelStore>, tracker: &Tracker) -> TrackingStateView {
         face,
         flips: settings.flips,
         axes,
+        calibration_swap,
     }
 }
 

@@ -1,6 +1,7 @@
 import type {
     Action,
     AdvancedSnapshot,
+    AutoMethod,
     AxisParams,
     Calibration,
     CalibrationEdit,
@@ -9,6 +10,7 @@ import type {
     Global,
     Item,
     ItemCalib,
+    JobKind,
     Layout,
     SideCalib,
     UnavailableAction
@@ -194,6 +196,15 @@ export function findItem(layout: Layout | null, id: string): Item | undefined {
  */
 export function actionKey(action: Action): string {
     return action.kind === 'autoCalibrate' ? `autoCalibrate:${action.method}` : action.kind
+}
+
+/**
+ * The job an automatic method starts. Each method has a job of the same name.
+ *
+ * @param method The method of an automatic action.
+ */
+export function jobKindOf(method: AutoMethod): JobKind {
+    return method
 }
 
 /**

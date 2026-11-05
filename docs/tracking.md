@@ -187,3 +187,15 @@ Users import ONNX files and say which type each one is. The app ships and downlo
   thread, so the state shows `loading` and then `running` or `failed`.
 - **Automatic processor:** it uses the CPU until T7 adds measuring.
 - **A missing stored file** shows as a failed slot with a message.
+
+## Calibration per model type
+
+Raw LEAP lids and NEXT's lids are on different scales, but `calibration.json` has one range per
+axis. So when a slot's model type changes, the slot's items move to `calibrationStash` in
+`tracking.json`, and the new type's stash or the defaults take their place. Switching LEAP and
+NEXT back and forth keeps both calibrations.
+
+- **The first model** takes over whatever the calibration is, since nothing tells which type it
+  was made for.
+- **An emptied slot** keeps its calibration, and the next model's type decides.
+- **Filters restart** on a swap, so they don't blend values on another scale.

@@ -27,7 +27,7 @@ use tauri_plugin_dialog::DialogExt;
 use tokio::sync::oneshot;
 
 use crate::calibration::{
-    CalibrationEdit, CalibrationStats, InputSource, LayoutInfo, LiveSnapshot,
+    CalibrationEdit, CalibrationService, CalibrationStats, InputSource, LayoutInfo, LiveSnapshot,
 };
 use crate::config::{
     ConfigDomain, ConfigError, ConfigItem, ConfigKey, ConfigParamSpecs, RoiScaleResult,
@@ -666,12 +666,12 @@ pub async fn get_calibration_stats(state: State<'_, AppState>) -> CommandResult<
 async fn tracking_task<T, F>(app: AppHandle, work: F) -> CommandResult<T>
 where
     T: Send + 'static,
-    F: FnOnce(&TrackingService) -> Result<T, String> + Send + 'static,
+    F: FnOnce(&TrackingService, &CalibrationService) -> Result<T, String> + Send + 'static,
 {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
 
-        work(state.tracking())
+        work(state.tracking(), state.calibration())
     })
     .await
     .map_err(|error| CommandError(error.to_string()))?
@@ -681,7 +681,7 @@ where
 /// The tracking models, their slots, and the gaze flips.
 #[tauri::command]
 pub async fn get_tracking_state(app: AppHandle) -> CommandResult<TrackingStateView> {
-    tracking_task(app, |tracking| Ok(tracking.state())).await
+    tracking_task(app, |tracking, _| Ok(tracking.state())).await
 }
 
 /// Timings of both tracking slots.
@@ -716,7 +716,10 @@ pub async fn import_model(
         .into_path()
         .map_err(|error| CommandError(error.to_string()))?;
 
-    let state = tracking_task(app, move |tracking| tracking.import(&path, kind)).await?;
+    let state = tracking_task(app, move |tracking, calibration| {
+        tracking.import(&path, kind, calibration)
+    })
+    .await?;
 
     Ok(Some(state))
 }
@@ -724,7 +727,7 @@ pub async fn import_model(
 /// Forgets a stored model and clears the slot that ran it.
 #[tauri::command]
 pub async fn remove_model(app: AppHandle, id: String) -> CommandResult<TrackingStateView> {
-    tracking_task(app, move |tracking| tracking.remove(&id)).await
+    tracking_task(app, move |tracking, _| tracking.remove(&id)).await
 }
 
 /// Chooses the model of a slot, or empties it with `null`.
@@ -734,7 +737,10 @@ pub async fn select_model(
     slot: TrackingSlot,
     id: Option<String>,
 ) -> CommandResult<TrackingStateView> {
-    tracking_task(app, move |tracking| tracking.select(slot, id.as_deref())).await
+    tracking_task(app, move |tracking, calibration| {
+        tracking.select(slot, id.as_deref(), calibration)
+    })
+    .await
 }
 
 /// Sets where a slot's model runs and how many CPU threads it uses.
@@ -745,7 +751,7 @@ pub async fn set_slot_options(
     processor: Processor,
     cpu_threads: u32,
 ) -> CommandResult<TrackingStateView> {
-    tracking_task(app, move |tracking| {
+    tracking_task(app, move |tracking, _| {
         tracking.set_options(slot, processor, cpu_threads)
     })
     .await
@@ -754,5 +760,5 @@ pub async fn set_slot_options(
 /// Sets which gaze directions to turn around.
 #[tauri::command]
 pub async fn set_gaze_flips(app: AppHandle, flips: Flips) -> CommandResult<TrackingStateView> {
-    tracking_task(app, move |tracking| tracking.set_flips(flips)).await
+    tracking_task(app, move |tracking, _| tracking.set_flips(flips)).await
 }

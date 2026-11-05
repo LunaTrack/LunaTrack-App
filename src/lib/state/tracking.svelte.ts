@@ -9,10 +9,25 @@ import {
     toError
 } from '../api/commands'
 import type { GazeFlips, ModelKind, Processor, TrackingSlot, TrackingState, TrackingStats } from '../api/types'
+import { m } from '$lib/paraglide/messages'
+import { calibration } from './calibration.svelte'
 import { slotOfKind } from './tracking'
+import { toasts } from './toast.svelte'
 
 /** How often the state and the statistics are read while someone watches. */
 export const POLL_MS = 1000
+
+/**
+ * The toast for a calibration swap of a slot.
+ *
+ * @param slot The slot that was swapped; eye when the backend names none.
+ * @param restored Whether the saved calibration came back.
+ */
+function swapMessage(slot: TrackingSlot | null, restored: boolean): string {
+    if (slot === 'face') return restored ? m.track_face_swap_saved() : m.track_face_swap_defaults()
+
+    return restored ? m.track_eye_swap_saved() : m.track_eye_swap_defaults()
+}
 
 /** Tracking settings, mirrored from the backend. Call {@link TrackingStore.watch} while a page showing it lives. */
 export class TrackingStore {
@@ -32,6 +47,9 @@ export class TrackingStore {
     #watchers = 0
     #timer: ReturnType<typeof setInterval> | null = null
     #pollFailed = false
+
+    // The swap count of the last state; null until the first one, so the first read announces nothing
+    #swapCount: number | null = null
 
     /**
      * Start the poll, or join the one running. The poll stops when the last watcher stops.
@@ -66,7 +84,7 @@ export class TrackingStore {
         try {
             const [state, stats] = await Promise.all([getTrackingState(), getTrackingStats()])
 
-            this.state = state
+            this.#setState(state)
             this.stats = stats
 
             // Only a failure of the poll itself is cleared here; an action's error stays until the next action
@@ -82,6 +100,25 @@ export class TrackingStore {
     }
 
     /**
+     * Keep a new state. A swap of the calibration that is new since the last state reloads the calibration and
+     * tells the user; the first state only sets the count, so an old swap is not announced again.
+     *
+     * @param next The state the backend just gave.
+     */
+    #setState(next: TrackingState): void {
+        const { count, slot, restored } = next.calibrationSwap
+        const previous = this.#swapCount
+
+        this.#swapCount = count
+        this.state = next
+
+        if (previous === null || count === previous) return
+
+        void calibration.reload()
+        toasts.info(swapMessage(slot, restored))
+    }
+
+    /**
      * Run an action and keep its result. A failure becomes the error, shown by the slot it belongs to.
      *
      * @param slot The slot the action is about, or null when it is not about one.
@@ -94,7 +131,7 @@ export class TrackingStore {
             // A cancelled dialog changes nothing, not even the error
             if (next === null) return
 
-            this.state = next
+            this.#setState(next)
             this.error = null
             this.errorSlot = null
             this.#pollFailed = false

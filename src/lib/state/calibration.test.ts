@@ -13,6 +13,7 @@ import {
     findItem,
     formatRange,
     formatSigned,
+    jobKindOf,
     restoreEdits,
     simpleEdits,
     unavailableSet
@@ -81,6 +82,15 @@ describe('unavailableSet', () => {
         expect(set.has('eyelid:autoCalibrate:eyelid')).toBe(true)
         expect(set.has('eyelid:autoCalibrate:lookAround')).toBe(false)
         expect(actionKey({ kind: 'autoCalibrate', method: 'lookAround' })).toBe('autoCalibrate:lookAround')
+    })
+})
+
+describe('jobKindOf', () => {
+    // Property: each automatic method starts the job of the same name, so the button needs no table.
+    it('gives the job of each automatic method', () => {
+        expect(jobKindOf('lookAround')).toBe('lookAround')
+        expect(jobKindOf('eyelid')).toBe('eyelid')
+        expect(jobKindOf('expression')).toBe('expression')
     })
 })
 

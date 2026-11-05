@@ -11,7 +11,7 @@ use crate::next::NextAdapter;
 use crate::runtime::{ModelSession, RuntimeError};
 
 /// The model types the app can run. The user says which one a file is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ModelKind {
     BabbleFace,
@@ -56,6 +56,24 @@ impl ModelKind {
             _ => false,
         }
     }
+}
+
+/// The distinct items whose axes come from `slot`, in registry order.
+pub fn items_of_slot(slot: TrackingSlot) -> Vec<&'static str> {
+    let mut items: Vec<&'static str> = Vec::new();
+
+    for def in AXES {
+        let from_slot = matches!(
+            (def.source, slot),
+            (AxisSource::Eye { .. }, TrackingSlot::Eye) | (AxisSource::Face(_), TrackingSlot::Face)
+        );
+
+        if from_slot && !items.contains(&def.item) {
+            items.push(def.item);
+        }
+    }
+
+    items
 }
 
 /// The camera a registry row depends on.

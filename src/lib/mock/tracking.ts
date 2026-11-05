@@ -2,6 +2,7 @@ import layoutJson from '../../../crates/calib/schema/default_layout.json'
 import type {
     AxisAvailability,
     AxisAvailabilityView,
+    CalibrationSwap,
     GazeFlips,
     Layout,
     ModelInfo,
@@ -65,9 +66,13 @@ export function createTrackingHandlers(): Record<string, (args: Args) => unknown
     let slots: Record<TrackingSlot, SlotView> = { eye: freshSlot(), face: freshSlot() }
     let flips: GazeFlips = { leftX: false, leftY: false, rightX: false, rightY: false }
     let counter = 0
+    let swap: CalibrationSwap = { count: 0, slot: null, restored: false }
 
     // Bumped on every change of a slot, so a load that was overtaken does not mark the slot running
     const loads: Record<TrackingSlot, number> = { eye: 0, face: 0 }
+
+    // The model kinds each slot has held, so a swap back to one of them counts as restored
+    const usedKinds: Record<TrackingSlot, Set<ModelKind>> = { eye: new Set(), face: new Set() }
 
     /** The model the slot has selected, if it still exists. */
     const modelOf = (slot: TrackingSlot): ModelInfo | undefined => models.find(model => model.id === slots[slot].modelId)
@@ -110,7 +115,8 @@ export function createTrackingHandlers(): Record<string, (args: Args) => unknown
         eye: { ...slots.eye },
         face: { ...slots.face },
         flips: { ...flips },
-        axes: axesRows()
+        axes: axesRows(),
+        calibrationSwap: { ...swap }
     })
 
     /** Where a running slot's model really runs: the GPU when asked for it, otherwise the CPU. */
@@ -142,6 +148,13 @@ export function createTrackingHandlers(): Record<string, (args: Args) => unknown
         const model = models.find(candidate => candidate.id === id)
         if (!model) throw 'unknown model'
         if (!kindsOfSlot(slot).includes(model.kind)) throw `this model doesn't fit the ${slot} slot`
+
+        // A change of type swaps the slot's calibration; the first model of a slot is no change
+        const previous = modelOf(slot)
+        if (previous && previous.kind !== model.kind) {
+            swap = { count: swap.count + 1, slot, restored: usedKinds[slot].has(model.kind) }
+        }
+        usedKinds[slot].add(model.kind)
 
         slots[slot] = { ...slots[slot], modelId: id }
         load(slot)

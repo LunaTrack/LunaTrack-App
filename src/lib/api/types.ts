@@ -349,7 +349,7 @@ export const NO_FAULTS: Required<SimFaults> = {
 export type Domain = 'unit' | 'signed'
 
 /** How an item can be calibrated automatically. */
-export type AutoMethod = 'lookAround' | 'eyelid'
+export type AutoMethod = 'lookAround' | 'eyelid' | 'expression'
 
 /** A button of an item, internally tagged by `kind`. */
 export type Action = { kind: 'recenter' } | { kind: 'autoCalibrate'; method: AutoMethod }
@@ -535,16 +535,19 @@ export interface LayoutInfo {
 }
 
 /** What a job does. */
-export type JobKind = 'recenter' | 'lookAround'
+export type JobKind = 'recenter' | 'lookAround' | 'eyelid' | 'expression'
 
 /** Which part of a job is running. */
-export type JobPhase = 'countdown' | 'recording'
+export type JobPhase = 'countdown' | 'recording' | 'keepOpen' | 'closeEyes'
 
 /** Progress of the running job. */
 export interface JobStatus {
     kind: JobKind
     item: string
     phase: JobPhase
+    /** Time until this phase ends. */
+    phaseRemainingMs: number
+    /** Time until the whole job ends. */
     remainingMs: number
 }
 
@@ -672,6 +675,16 @@ export interface AxisAvailabilityView {
     availability: AxisAvailability
 }
 
+/** A model type change that swapped the calibration of a slot. */
+export interface CalibrationSwap {
+    /** Goes up by one on every swap. */
+    count: number
+    /** The slot that was swapped, or null before any swap. */
+    slot: TrackingSlot | null
+    /** Whether a saved calibration came back, rather than the defaults. */
+    restored: boolean
+}
+
 /** Everything the tracking settings show. */
 export interface TrackingState {
     /** False when the app has no state folder; import is refused then. */
@@ -682,6 +695,7 @@ export interface TrackingState {
     flips: GazeFlips
     /** One row per axis of the registry. */
     axes: AxisAvailabilityView[]
+    calibrationSwap: CalibrationSwap
 }
 
 /** Timing of one stage, in milliseconds. */

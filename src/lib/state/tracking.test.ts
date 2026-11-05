@@ -22,6 +22,7 @@ function stateWith(rows: [string, string, string, AxisAvailability][]): Tracking
         eye: slot,
         face: slot,
         flips: { leftX: false, leftY: false, rightX: false, rightY: false },
+        calibrationSwap: { count: 0, slot: null, restored: false },
         axes
     }
 }

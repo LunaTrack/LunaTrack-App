@@ -2,7 +2,7 @@
     import type { Action, Item, JobKind } from '$lib/api/types'
     import { layoutLabel } from '$lib/calibration/labels'
     import { m } from '$lib/paraglide/messages'
-    import { actionKey } from '$lib/state/calibration'
+    import { actionKey, jobKindOf } from '$lib/state/calibration'
     import { calibration } from '$lib/state/calibration.svelte'
     import { toasts } from '$lib/state/toast.svelte'
     import { Button, ValueSlider } from '$lib/ui'
@@ -88,10 +88,8 @@
         else clearResult()
     }
 
-    /** Whether the engine can run the action; automatic eyelid calibration has no job kind yet. */
+    /** Whether the engine can run the action. */
     function available(action: Action): boolean {
-        if (action.kind === 'autoCalibrate' && action.method === 'eyelid') return false
-
         return calibration.isAvailable(item.id, actionKey(action))
     }
 </script>
@@ -104,9 +102,9 @@
                     {#each autos as action (actionKey(action))}
                         <Button
                             variant="primary"
-                            disabled={!simple || !available(action) || busy || noData || action.method !== 'lookAround'}
+                            disabled={!simple || !available(action) || busy || noData}
                             title={simple ? undefined : m.calib_auto_simple_only()}
-                            onclick={() => start('lookAround')}
+                            onclick={() => start(jobKindOf(action.method))}
                         >
                             {m.calib_action_auto()}
                         </Button>
@@ -132,7 +130,8 @@
             {/if}
 
             <!-- A failed job leaves its reason here, since it is still true after the toast is gone -->
-            {#if lastJob?.kind === 'lookAround'}
+            <!-- Every automatic job reports here; a recenter reports as a toast instead -->
+            {#if lastJob && lastJob.kind !== 'recenter'}
                 <p class="result" class:problem={!lastJob.ok} role={lastJob.ok ? undefined : 'alert'}>
                     {lastJob.ok ? m.calib_job_done() : (lastJob.message ?? m.calib_job_failed())}
                 </p>

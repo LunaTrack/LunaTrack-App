@@ -1,10 +1,12 @@
 //! The model store: imports, selections, settings on disk, and the axis availability table.
 
+use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use tracking::adapter::{Availability, ModelKind, TrackingSlot, axis_availability};
+use calib::ItemCalib;
+use tracking::adapter::{Availability, ModelKind, TrackingSlot, axis_availability, items_of_slot};
 use tracking::runtime;
 use tracking::store::{
     MAX_CPU_THREADS, ModelStore, Processor, SlotSettings, StoreError, read_model_file,
@@ -399,4 +401,127 @@ fn axis_availability_gives_all_four_results() {
     // A model that is still loading or has failed gives its axes as not running.
     let loading = rows(Some((ModelKind::EtvrLeap, false)), None);
     assert_eq!(find(&loading, "gaze", "left"), Availability::NotRunning);
+}
+
+/// A calibration with one recognisable value, to tell apart in the stash.
+fn calib_marked(lr_sync: f32) -> BTreeMap<String, ItemCalib> {
+    let item = ItemCalib {
+        lr_sync,
+        ..ItemCalib::default()
+    };
+
+    BTreeMap::from([("eyelid".to_owned(), item)])
+}
+
+// The calibration type of each slot and the stash of the other type survive a
+// reload, and the stash is keyed by the type's name in the file.
+#[test]
+fn calibration_stash_survives_a_reload() {
+    let dir = TempDir::new();
+    let mut store = store_in(&dir);
+    let leap_values = calib_marked(0.25);
+
+    store
+        .adopt_calibration(TrackingSlot::Eye, ModelKind::EtvrLeap)
+        .expect("the first model adopts the calibration");
+    store
+        .finish_switch(
+            TrackingSlot::Eye,
+            ModelKind::EtvrLeap,
+            leap_values.clone(),
+            ModelKind::EtvrNext,
+        )
+        .expect("switch to NEXT");
+
+    let (state, models) = dir.folders();
+    let reloaded = ModelStore::load(&state, &models);
+    let text = fs::read_to_string(state.join("tracking.json")).expect("settings file");
+
+    assert_eq!(
+        reloaded.calibrated(TrackingSlot::Eye),
+        Some(ModelKind::EtvrNext)
+    );
+    assert_eq!(reloaded.calibrated(TrackingSlot::Face), None);
+    assert_eq!(reloaded.stashed(ModelKind::EtvrLeap), Some(&leap_values));
+    assert_eq!(reloaded.stashed(ModelKind::EtvrNext), None);
+    assert!(text.contains("\"etvrLeap\": {"), "{text}");
+}
+
+// Switching back to a type takes its saved calibration out of the stash, because
+// its values are live again, and the type left behind is saved in its place.
+#[test]
+fn switching_back_moves_the_stash() {
+    // Property: after LEAP -> NEXT -> LEAP the NEXT calibration is stashed and
+    // the LEAP stash is gone.
+    let dir = TempDir::new();
+    let mut store = store_in(&dir);
+    let next_values = calib_marked(0.5);
+
+    store
+        .adopt_calibration(TrackingSlot::Eye, ModelKind::EtvrLeap)
+        .expect("adopts");
+    store
+        .finish_switch(
+            TrackingSlot::Eye,
+            ModelKind::EtvrLeap,
+            calib_marked(0.25),
+            ModelKind::EtvrNext,
+        )
+        .expect("to NEXT");
+    store
+        .finish_switch(
+            TrackingSlot::Eye,
+            ModelKind::EtvrNext,
+            next_values.clone(),
+            ModelKind::EtvrLeap,
+        )
+        .expect("back to LEAP");
+
+    assert_eq!(
+        store.calibrated(TrackingSlot::Eye),
+        Some(ModelKind::EtvrLeap)
+    );
+    assert_eq!(store.stashed(ModelKind::EtvrLeap), None);
+    assert_eq!(store.stashed(ModelKind::EtvrNext), Some(&next_values));
+}
+
+// A calibration can only belong to a type of its own slot.
+#[test]
+fn calibration_kinds_must_match_their_slot() {
+    // Property: the face model can't own the eye slot's calibration, and nothing changes.
+    let dir = TempDir::new();
+    let mut store = store_in(&dir);
+
+    assert!(matches!(
+        store.adopt_calibration(TrackingSlot::Eye, ModelKind::BabbleFace),
+        Err(StoreError::WrongSlot)
+    ));
+    assert!(matches!(
+        store.finish_switch(
+            TrackingSlot::Eye,
+            ModelKind::EtvrLeap,
+            BTreeMap::new(),
+            ModelKind::BabbleFace,
+        ),
+        Err(StoreError::WrongSlot)
+    ));
+    assert_eq!(store.calibrated(TrackingSlot::Eye), None);
+    assert_eq!(store.stashed(ModelKind::EtvrLeap), None);
+}
+
+// The eye and face slots own disjoint sets of items, each with the eye or face axes.
+#[test]
+fn items_of_each_slot_are_disjoint_and_nonempty() {
+    // Property: gaze and eyelid belong to the eye slot, jaw_open to the face slot,
+    // and no item is in both.
+    let eye = items_of_slot(TrackingSlot::Eye);
+    let face = items_of_slot(TrackingSlot::Face);
+
+    assert!(eye.contains(&"gaze") && eye.contains(&"eyelid"));
+    assert!(face.contains(&"jaw_open"));
+    assert!(eye.iter().all(|item| !face.contains(item)));
+    assert_eq!(
+        eye.len(),
+        eye.iter().collect::<std::collections::BTreeSet<_>>().len()
+    );
 }

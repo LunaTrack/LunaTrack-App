@@ -1,9 +1,10 @@
 //! Calibration service: files, edits, jobs with injected time, snapshots.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use calib::{AxisParams, Global, JobKind, MapMode};
+use calib::{AxisParams, Global, ItemCalib, JobKind, MapMode};
 use lunatrack_lib::calibration::{
     CalibrationEdit, CalibrationService, InputSource, LiveSnapshot, Runtime,
 };
@@ -161,15 +162,16 @@ fn valid_layout_override_is_used() {
 }
 
 #[test]
-fn unimplemented_eyelid_calibration_is_reported_unavailable() {
-    // Property: actions the engine cannot run are listed with their item, and
-    // starting a job on an item that does not offer it is rejected.
+fn every_layout_action_can_run() {
+    // Property: no action of the default layout is unavailable, the eyelid item
+    // offers its own job, and starting a job the item does not offer is rejected.
     let service = in_memory();
-    let info = service.layout_info();
 
-    assert_eq!(info.unavailable_actions.len(), 1);
-    assert_eq!(info.unavailable_actions[0].item, "eyelid");
+    assert!(service.layout_info().unavailable_actions.is_empty());
     assert!(service.start_job("eyelid", JobKind::LookAround).is_err());
+    service
+        .start_job("eyelid", JobKind::Eyelid)
+        .expect("the eyelid job starts");
 }
 
 #[test]
@@ -593,4 +595,162 @@ fn a_job_with_idle_tracking_fails_with_a_reason() {
             .as_ref()
             .is_some_and(|r| !r.ok && r.message.is_some())
     }));
+}
+
+/// A calibration of the eyelid item with a recognisable lid range.
+fn lid_calib(range: [f32; 2]) -> ItemCalib {
+    let mut eyelid = ItemCalib::default();
+    let params = AxisParams {
+        range,
+        ..AxisParams::default_for(calib::Domain::Unit)
+    };
+
+    eyelid
+        .sides
+        .entry("left".to_owned())
+        .or_default()
+        .axes
+        .insert("openness".to_owned(), params);
+
+    eyelid
+}
+
+#[test]
+fn swap_items_returns_the_old_values_and_applies_the_new() {
+    // Property: the swap returns what the items had, applies the replacement, and
+    // sends an item missing from the replacement back to its defaults.
+    let service = in_memory();
+    service.edit(center_edit(0.25), true).expect("edits");
+
+    let replacement = BTreeMap::from([("eyelid".to_owned(), lid_calib([0.1, 0.3]))]);
+    let old = service
+        .swap_items(&["gaze", "eyelid"], &replacement)
+        .expect("swaps");
+
+    assert_eq!(old["gaze"].sides["left"].axes["x"].center, 0.25);
+    assert_eq!(
+        service.calibration().items["eyelid"].sides["left"].axes["openness"].range,
+        [0.1, 0.3]
+    );
+    assert_eq!(center_of(&service), 0.0);
+}
+
+#[test]
+fn swap_items_skips_unknown_items() {
+    // Property: an id the layout does not have is skipped without an error.
+    let service = in_memory();
+    let before = service.calibration();
+
+    let old = service
+        .swap_items(&["nope"], &BTreeMap::new())
+        .expect("skips it");
+
+    assert!(old.is_empty());
+    assert_eq!(service.calibration(), before);
+}
+
+#[test]
+fn swapped_items_are_saved() {
+    // Property: a swap is written to the calibration file, so a restart sees it.
+    let dir = TempDir::new("swap_saved");
+    let service = CalibrationService::new(&dir.0);
+    service.edit(center_edit(0.25), true).expect("edits");
+
+    service
+        .swap_items(&["gaze"], &BTreeMap::new())
+        .expect("swaps");
+
+    assert_eq!(center_of(&CalibrationService::new(&dir.0)), 0.0);
+}
+
+#[test]
+fn swap_cancels_only_the_jobs_of_its_items() {
+    // Property: a job on a swapped item is canceled, while a job on another item
+    // keeps running.
+    let service = in_memory();
+
+    service
+        .start_job_at("gaze", JobKind::Recenter, 0.0)
+        .expect("starts");
+    service
+        .swap_items(&["eyelid"], &BTreeMap::new())
+        .expect("swaps the other item");
+    assert!(
+        service
+            .start_job_at("eyelid", JobKind::Eyelid, 0.0)
+            .is_err(),
+        "the gaze job still runs"
+    );
+
+    service
+        .swap_items(&["gaze"], &BTreeMap::new())
+        .expect("swaps the job's item");
+    service
+        .start_job_at("eyelid", JobKind::Eyelid, 0.0)
+        .expect("the gaze job was canceled");
+}
+
+#[test]
+fn swap_drops_the_undo_of_its_items() {
+    // Property: after a finished job, a swap of its item leaves nothing to undo.
+    let service = in_memory();
+    let mut runtime = service.runtime(7);
+
+    service.edit(short_recenter(), true).expect("edits");
+    service
+        .start_job_at("gaze", JobKind::Recenter, 0.0)
+        .expect("starts");
+    drive(&mut runtime, 0.0, 1.5);
+    assert_ne!(center_of(&service), 0.0);
+
+    service
+        .swap_items(&["gaze"], &BTreeMap::new())
+        .expect("swaps");
+
+    assert!(service.undo_job("gaze").is_err(), "the snapshot is gone");
+}
+
+/// Reports one value on the left gaze x, which a test can change.
+struct StepSource(Arc<Mutex<f32>>);
+
+impl calib::RawSource for StepSource {
+    fn sample(&mut self, _t: f64) -> calib::RawFrame {
+        let mut frame = calib::RawFrame::new();
+        frame.set("gaze", "left", "x", *self.0.lock().expect("lock"));
+
+        frame
+    }
+}
+
+#[test]
+fn swapping_an_item_restarts_its_filter() {
+    // Property: after a swap the filter takes the new value at once. Without the
+    // restart it would blend in the old model's values, which are on another scale.
+    let service = in_memory();
+    let value = Arc::new(Mutex::new(0.8));
+    let mut runtime = service.runtime_with_tracking(7, Box::new(StepSource(Arc::clone(&value))));
+    let received = watch_gaze(&service);
+
+    let left_x = |received: &Arc<Mutex<Vec<LiveSnapshot>>>| {
+        let snapshots = received.lock().expect("lock");
+        let last = snapshots.last().expect("a snapshot");
+
+        last.sides[0].axes[0].output.filtered
+    };
+
+    // A change without a swap is smoothed, so the old value still shows in the result.
+    let t = drive(&mut runtime, 0.0, 1.0);
+    *value.lock().expect("lock") = 0.0;
+    let t = drive(&mut runtime, t, 0.02);
+    assert!(left_x(&received) > 0.01, "{}", left_x(&received));
+
+    // The same change with a swap isn't.
+    *value.lock().expect("lock") = 0.8;
+    let t = drive(&mut runtime, t, 1.0);
+    *value.lock().expect("lock") = 0.0;
+    service
+        .swap_items(&["gaze"], &BTreeMap::new())
+        .expect("swaps");
+    drive(&mut runtime, t, 0.02);
+    assert_eq!(left_x(&received), 0.0);
 }

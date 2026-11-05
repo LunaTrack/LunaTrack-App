@@ -9,12 +9,14 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use calib::{AxisParams, Domain};
 use client::FrameUpdate;
 use codec::FRAME_PIXELS;
+use lunatrack_lib::calibration::{CalibrationEdit, CalibrationService};
 use lunatrack_lib::frames::{FrameHub, FrameTap};
 use lunatrack_lib::settings::CameraView;
 use lunatrack_lib::tracking::{TrackingService, view_of};
-use serde_json::Value;
+use serde_json::{Value, json};
 use tracking::adapter::{ModelKind, TrackingSlot};
 
 fn frame(stream: u8, frame_index: u64) -> FrameUpdate {
@@ -92,6 +94,11 @@ fn started(folders: &Folders) -> TrackingService {
     service.start(folders.models());
 
     service
+}
+
+/// The calibration service on the state folder of `folders`, as the app opens it.
+fn calibration_at(folders: &Folders) -> CalibrationService {
+    CalibrationService::new(&folders.state())
 }
 
 /// The service's state as JSON, which is what the frontend receives.
@@ -209,10 +216,11 @@ fn shutdown_without_threads_returns() {
 #[test]
 fn imported_face_model_runs_on_the_cpu() {
     let folders = Folders::new();
+    let calibration = calibration_at(&folders);
     let service = started(&folders);
 
     service
-        .import(&fixture("face.onnx"), ModelKind::BabbleFace)
+        .import(&fixture("face.onnx"), ModelKind::BabbleFace, &calibration)
         .expect("import");
 
     let state = wait_for(&service, |state| state["face"]["state"] == "running");
@@ -229,11 +237,12 @@ fn imported_face_model_runs_on_the_cpu() {
 #[test]
 fn wrong_type_import_leaves_the_state_unchanged() {
     let folders = Folders::new();
+    let calibration = calibration_at(&folders);
     let service = started(&folders);
     let before = json(&service);
 
     let error = service
-        .import(&fixture("leap.onnx"), ModelKind::BabbleFace)
+        .import(&fixture("leap.onnx"), ModelKind::BabbleFace, &calibration)
         .expect_err("a LEAP file is refused as a face model");
 
     assert!(
@@ -251,6 +260,7 @@ fn service_without_a_state_folder_is_unusable() {
     use_runtime_dlls();
 
     let folders = Folders::new();
+    let calibration = calibration_at(&folders);
     let service = TrackingService::new(&default_views(), Path::new(""));
     service.start(folders.models());
 
@@ -258,7 +268,7 @@ fn service_without_a_state_folder_is_unusable() {
     assert!(!folders.models().exists());
 
     let error = service
-        .import(&fixture("face.onnx"), ModelKind::BabbleFace)
+        .import(&fixture("face.onnx"), ModelKind::BabbleFace, &calibration)
         .expect_err("import is refused");
 
     assert!(error.contains("settings folder"), "{error}");
@@ -270,10 +280,11 @@ fn service_without_a_state_folder_is_unusable() {
 #[test]
 fn selection_survives_a_restart() {
     let folders = Folders::new();
+    let calibration = calibration_at(&folders);
 
     let first = started(&folders);
     let imported = first
-        .import(&fixture("face.onnx"), ModelKind::BabbleFace)
+        .import(&fixture("face.onnx"), ModelKind::BabbleFace, &calibration)
         .expect("import");
     let id = first_model_id(&serde_json::to_value(imported).expect("JSON"));
     wait_for(&first, |state| state["face"]["state"] == "running");
@@ -290,10 +301,11 @@ fn selection_survives_a_restart() {
 #[test]
 fn removing_the_selected_model_turns_its_slot_off() {
     let folders = Folders::new();
+    let calibration = calibration_at(&folders);
     let service = started(&folders);
 
     let imported = service
-        .import(&fixture("face.onnx"), ModelKind::BabbleFace)
+        .import(&fixture("face.onnx"), ModelKind::BabbleFace, &calibration)
         .expect("import");
     let id = first_model_id(&serde_json::to_value(imported).expect("JSON"));
     wait_for(&service, |state| state["face"]["state"] == "running");
@@ -311,10 +323,11 @@ fn removing_the_selected_model_turns_its_slot_off() {
 #[test]
 fn deleted_stored_file_fails_its_slot() {
     let folders = Folders::new();
+    let calibration = calibration_at(&folders);
 
     let first = started(&folders);
     let imported = first
-        .import(&fixture("face.onnx"), ModelKind::BabbleFace)
+        .import(&fixture("face.onnx"), ModelKind::BabbleFace, &calibration)
         .expect("import");
     let id = first_model_id(&serde_json::to_value(imported).expect("JSON"));
     wait_for(&first, |state| state["face"]["state"] == "running");
@@ -339,16 +352,29 @@ fn deleted_stored_file_fails_its_slot() {
 #[test]
 fn state_json_has_the_contract_names() {
     let folders = Folders::new();
+    let calibration = calibration_at(&folders);
     let service = started(&folders);
 
     service
-        .import(&fixture("face.onnx"), ModelKind::BabbleFace)
+        .import(&fixture("face.onnx"), ModelKind::BabbleFace, &calibration)
         .expect("import");
     let state = wait_for(&service, |state| state["face"]["state"] == "running");
 
     assert_eq!(
         keys(&state),
-        names(&["usable", "models", "eye", "face", "flips", "axes"])
+        names(&[
+            "usable",
+            "models",
+            "eye",
+            "face",
+            "flips",
+            "axes",
+            "calibrationSwap",
+        ])
+    );
+    assert_eq!(
+        keys(&state["calibrationSwap"]),
+        names(&["count", "slot", "restored"])
     );
     assert_eq!(
         keys(&state["eye"]),
@@ -386,18 +412,210 @@ fn state_json_has_the_contract_names() {
 #[test]
 fn selecting_the_wrong_slot_is_refused() {
     let folders = Folders::new();
+    let calibration = calibration_at(&folders);
     let service = started(&folders);
 
     let imported = service
-        .import(&fixture("face.onnx"), ModelKind::BabbleFace)
+        .import(&fixture("face.onnx"), ModelKind::BabbleFace, &calibration)
         .expect("import");
     let id = first_model_id(&serde_json::to_value(imported).expect("JSON"));
 
     let error = service
-        .select(TrackingSlot::Eye, Some(&id))
+        .select(TrackingSlot::Eye, Some(&id), &calibration)
         .expect_err("a face model can't run in the eye slot");
 
     assert!(error.contains("can't run in that slot"), "{error}");
+
+    service.shutdown();
+}
+
+/// The id of the model stored from a file of this name.
+fn id_of_file(state: &Value, file_name: &str) -> String {
+    state["models"]
+        .as_array()
+        .and_then(|models| models.iter().find(|model| model["fileName"] == file_name))
+        .and_then(|model| model["id"].as_str())
+        .expect("a model with that file name")
+        .to_owned()
+}
+
+/// The left eye's lid range, as the calibration service has it now.
+fn lid_range(calibration: &CalibrationService) -> [f32; 2] {
+    calibration.calibration().items["eyelid"].sides["left"].axes["openness"].range
+}
+
+/// Sets the left eye's lid range, saved.
+fn set_lid_range(calibration: &CalibrationService, range: [f32; 2]) {
+    let params = AxisParams {
+        range,
+        ..AxisParams::default_for(Domain::Unit)
+    };
+
+    calibration
+        .edit(
+            CalibrationEdit::Axis {
+                item: "eyelid".to_owned(),
+                side: "left".to_owned(),
+                axis: "openness".to_owned(),
+                params,
+            },
+            true,
+        )
+        .expect("the lid range is edited");
+}
+
+/// The lid range the default calibration gives.
+const DEFAULT_LID: [f32; 2] = [0.0, 1.0];
+
+// The eye slot's calibration follows its model's type: a switch to NEXT starts from
+// defaults, and LEAP's and NEXT's own edits come back when each is selected again.
+#[test]
+fn calibration_follows_the_model_type() {
+    let folders = Folders::new();
+    let calibration = calibration_at(&folders);
+    let service = started(&folders);
+
+    let leap = service
+        .import(&fixture("leap.onnx"), ModelKind::EtvrLeap, &calibration)
+        .expect("import LEAP");
+    let leap_id = id_of_file(&json!(leap), "leap.onnx");
+    set_lid_range(&calibration, [0.1, 0.3]);
+
+    // NEXT is imported but the eye slot holds LEAP, so it is selected by hand.
+    let imported = service
+        .import(&fixture("next.onnx"), ModelKind::EtvrNext, &calibration)
+        .expect("import NEXT");
+    let next_id = id_of_file(&json!(imported), "next.onnx");
+
+    let state = json!(
+        service
+            .select(TrackingSlot::Eye, Some(&next_id), &calibration)
+            .expect("select NEXT")
+    );
+    assert_eq!(lid_range(&calibration), DEFAULT_LID);
+    assert_eq!(
+        state["calibrationSwap"],
+        json!({"count": 1, "slot": "eye", "restored": false})
+    );
+
+    set_lid_range(&calibration, [0.2, 0.6]);
+
+    let state = json!(
+        service
+            .select(TrackingSlot::Eye, Some(&leap_id), &calibration)
+            .expect("select LEAP")
+    );
+    assert_eq!(lid_range(&calibration), [0.1, 0.3]);
+    assert_eq!(
+        state["calibrationSwap"],
+        json!({"count": 2, "slot": "eye", "restored": true})
+    );
+
+    let state = json!(
+        service
+            .select(TrackingSlot::Eye, Some(&next_id), &calibration)
+            .expect("select NEXT again")
+    );
+    assert_eq!(lid_range(&calibration), [0.2, 0.6]);
+    assert_eq!(
+        state["calibrationSwap"],
+        json!({"count": 3, "slot": "eye", "restored": true})
+    );
+
+    service.shutdown();
+}
+
+// A restart on the same folders keeps the saved calibration of the type not in use.
+#[test]
+fn switched_calibration_survives_a_restart() {
+    let folders = Folders::new();
+
+    let first = started(&folders);
+    let calibration = calibration_at(&folders);
+    let leap = first
+        .import(&fixture("leap.onnx"), ModelKind::EtvrLeap, &calibration)
+        .expect("import LEAP");
+    let leap_id = id_of_file(&json!(leap), "leap.onnx");
+    set_lid_range(&calibration, [0.1, 0.3]);
+
+    let imported = first
+        .import(&fixture("next.onnx"), ModelKind::EtvrNext, &calibration)
+        .expect("import NEXT");
+    let next_id = id_of_file(&json!(imported), "next.onnx");
+    first
+        .select(TrackingSlot::Eye, Some(&next_id), &calibration)
+        .expect("select NEXT");
+    first.shutdown();
+
+    let second = started(&folders);
+    let calibration = calibration_at(&folders);
+    let state = json!(
+        second
+            .select(TrackingSlot::Eye, Some(&leap_id), &calibration)
+            .expect("select LEAP after the restart")
+    );
+
+    assert_eq!(lid_range(&calibration), [0.1, 0.3]);
+    assert_eq!(
+        state["calibrationSwap"],
+        json!({"count": 1, "slot": "eye", "restored": true})
+    );
+
+    second.shutdown();
+}
+
+// Selecting another model of the type the calibration already belongs to changes nothing.
+#[test]
+fn another_model_of_the_same_type_does_not_switch() {
+    let folders = Folders::new();
+    let service = started(&folders);
+    let calibration = calibration_at(&folders);
+
+    service
+        .import(&fixture("leap.onnx"), ModelKind::EtvrLeap, &calibration)
+        .expect("import LEAP");
+    set_lid_range(&calibration, [0.1, 0.3]);
+
+    let second = service
+        .import(&fixture("leap.onnx"), ModelKind::EtvrLeap, &calibration)
+        .expect("import the same type again");
+    let second_id = id_of_file(&json!(second), "leap.onnx");
+    let state = json!(
+        service
+            .select(TrackingSlot::Eye, Some(&second_id), &calibration)
+            .expect("select the second LEAP")
+    );
+
+    assert_eq!(lid_range(&calibration), [0.1, 0.3]);
+    assert_eq!(state["calibrationSwap"]["count"], 0);
+
+    service.shutdown();
+}
+
+// Removing the selected model leaves the calibration alone, so importing a model of
+// the same type later doesn't switch either.
+#[test]
+fn removing_then_importing_the_same_type_does_not_switch() {
+    let folders = Folders::new();
+    let service = started(&folders);
+    let calibration = calibration_at(&folders);
+
+    let leap = service
+        .import(&fixture("leap.onnx"), ModelKind::EtvrLeap, &calibration)
+        .expect("import LEAP");
+    let leap_id = id_of_file(&json!(leap), "leap.onnx");
+    set_lid_range(&calibration, [0.1, 0.3]);
+
+    service.remove(&leap_id).expect("remove LEAP");
+    let again = service
+        .import(&fixture("leap.onnx"), ModelKind::EtvrLeap, &calibration)
+        .expect("import LEAP again");
+    let state = json!(again);
+    let new_id = id_of_file(&state, "leap.onnx");
+
+    assert_eq!(state["eye"]["modelId"], new_id.as_str());
+    assert_eq!(lid_range(&calibration), [0.1, 0.3]);
+    assert_eq!(state["calibrationSwap"]["count"], 0);
 
     service.shutdown();
 }

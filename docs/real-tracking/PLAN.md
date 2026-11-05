@@ -159,7 +159,7 @@ Work on `feature/real-tracking` in the PC repo only; no firmware change. Stop af
   - Developer mode adds per-stage timings and the provider name. Plain wording elsewhere.
 - Tile zoom and rotation now change model input, and the UI says so near those controls.
 
-### T5: Calibration jobs and model switching
+### T5: Calibration jobs and model switching (done)
 - `Job::start` requires a centerable axis today (`jobs.rs:135`, `:144-158`), so target selection gets rewritten per job kind.
 - **New unit-range job,** with `AutoMethod::Eyelid` and new `AutoMethod::Expression`:
   - **Eyelid:** guided two phases, "keep eyes open" then "close eyes", because blinks are too rare for a percentile to find closed. Range is closed median to open median.
