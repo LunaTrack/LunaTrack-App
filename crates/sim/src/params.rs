@@ -13,6 +13,15 @@
 //!   in whole rows.
 //! - The exposure row time is `2,000,000 / XCLK_KHZ` microseconds (1,000 pixel
 //!   clocks at PCLK = XCLK / 2). It does not follow `HBLANK_PIXELS`.
+//! - Turbo mode (`TURBO_ENABLE`) forces the camera clock to 27,826 kHz for the
+//!   frame timing, but `XCLK_KHZ` itself is still stored and reported with
+//!   its own rounding. `FRAME_RATE`, `FRAME_RATE_MAX` and `READOUT_MODE` are
+//!   computed on every `GET` by the frame-rate planner of the firmware
+//!   ([`crate::timing`]) from the values in effect; a Standard camera at the
+//!   default blanking runs at 24.6 frames per second.
+//! - `FPS_TARGET` is 0 or 30 to 200, and a value above 60 needs `FPS_UNLOCK`
+//!   in the same request or before it; the request is refused naming the
+//!   `FPS_TARGET` entry, or the `FPS_UNLOCK` entry when it has none.
 //! - Validation runs in classes: shape and range errors (`INVALID_PARAM`) win
 //!   over `DENIED`, which wins over `INVALID_STATE`; inside a class the first
 //!   offending entry is reported.
@@ -29,14 +38,19 @@ use protocol::{
     capture_param as cp, device_param as dp,
 };
 
+use crate::timing::{
+    FPS_TARGET_LOCKED_MAX, FPS_TARGET_MIN, TURBO_PCLK_HZ, TimingCamera, TimingInputs, TimingPlan,
+    fps_max_x100, plan_timing,
+};
+
 /// Cameras with their own parameters.
 const CAMERAS: u8 = 3;
 
 /// `detail` of a `NACK` that names no entry.
 pub(crate) const NO_DETAIL: u8 = 0xFF;
 
-/// PLL output that the camera clock divider divides (kHz).
-const PLL_KHZ: i32 = 320_000;
+/// PLL output that the camera clock divider divides (kHz): `PLLVCO 640`.
+const PLL_KHZ: i32 = 640_000;
 
 /// Highest camera clock the FPGA constraint allows (kHz).
 const XCLK_LIMIT_KHZ: i32 = 28_000;
@@ -141,6 +155,40 @@ impl Values {
         self.numeric.get(&(param, target)).copied().unwrap_or(0)
     }
 
+    /// The settings of `camera` that its frame timing depends on.
+    fn timing_camera(&self, camera: u8) -> TimingCamera {
+        TimingCamera {
+            roi_scale: self.get(cp::ROI_SCALE, camera),
+            fps_target: self.get(cp::FPS_TARGET, camera),
+            fps_unlock: self.get(cp::FPS_UNLOCK, camera),
+            hblank: self.get(cp::HBLANK_PIXELS, camera),
+            vblank: self.get(cp::VBLANK_ROWS, camera),
+        }
+    }
+
+    /// The frame-rate plan of `camera` with the values in effect. Under turbo
+    /// the PCLK is the turbo one; otherwise it is half the achieved `XCLK_KHZ`.
+    fn timing_plan(&self, camera: u8) -> TimingPlan {
+        let turbo = self.get(cp::TURBO_ENABLE, TARGET_GLOBAL) != 0;
+        // From the divider rather than the kHz figure, which is truncated: the
+        // firmware plans with the exact clock (12,307,692 Hz at the default).
+        let divider = xclk_divider(self.get(cp::XCLK_KHZ, TARGET_GLOBAL));
+        let pclk_standard_hz = (PLL_KHZ as u32 * 1000) / divider as u32 / 2;
+
+        let inputs = TimingInputs {
+            turbo,
+            pclk_hz: if turbo {
+                TURBO_PCLK_HZ
+            } else {
+                pclk_standard_hz
+            },
+            pclk_standard_hz,
+            hb_margin: 0,
+        };
+
+        plan_timing(&self.timing_camera(camera), &inputs)
+    }
+
     /// The factory defaults of `domain`, rounded the way the hardware does.
     fn factory(domain: Domain, name: &str) -> Self {
         let mut numeric = BTreeMap::new();
@@ -196,9 +244,9 @@ fn settle(domain: Domain, param: u8, value: i32) -> i32 {
     }
 }
 
-/// Camera clock the PLL divider achieves for a request: 320 MHz / N with N
-/// rounded to nearest, raised by one when PCLK would exceed its limit.
-fn achieved_xclk(requested: i32) -> i32 {
+/// The PLL divider N for a camera clock request: 640 MHz / N rounded to
+/// nearest, raised by one when PCLK would exceed its limit.
+fn xclk_divider(requested: i32) -> i32 {
     let requested = requested.max(1);
     let mut divider = (2 * PLL_KHZ + requested) / (2 * requested);
 
@@ -206,7 +254,12 @@ fn achieved_xclk(requested: i32) -> i32 {
         divider += 1;
     }
 
-    PLL_KHZ / divider
+    divider
+}
+
+/// Camera clock the PLL divider achieves for a request (kHz, truncated).
+fn achieved_xclk(requested: i32) -> i32 {
+    PLL_KHZ / xclk_divider(requested)
 }
 
 /// Exposure rounded to whole sensor rows at the achieved `xclk_khz`.
@@ -242,6 +295,11 @@ fn roi_y_max(scale: i32) -> i32 {
 fn in_range(def: &ParamDef, value: i32) -> bool {
     if def.id == cp::ANTI_BANDING {
         return matches!(value, 0 | 50 | 60);
+    }
+
+    // A turbo camera runs at 30 frames per second or more; 0 is Standard.
+    if def.id == cp::FPS_TARGET {
+        return value == 0 || (FPS_TARGET_MIN..=def.max).contains(&value);
     }
 
     (def.min..=def.max).contains(&value)
@@ -403,6 +461,11 @@ impl ParamStore {
         self.device.get(param, TARGET_GLOBAL)
     }
 
+    /// Frames per second of each camera's stream with the values in effect.
+    pub fn frame_rates(&self) -> [f32; CAMERAS as usize] {
+        std::array::from_fn(|camera| self.capture.timing_plan(camera as u8).fps_x100 as f32 / 100.0)
+    }
+
     /// Current `DEVICE_NAME`.
     pub fn name(&self) -> &str {
         &self.device.name
@@ -464,6 +527,13 @@ impl ParamStore {
             }
             cp::ACTUAL_GAIN if domain == Domain::Capture => values.get(cp::GAIN, target),
             cp::CHIP_ID if domain == Domain::Capture => SENSOR_CHIP_ID,
+            cp::FRAME_RATE if domain == Domain::Capture => {
+                values.timing_plan(target).fps_x100 as i32
+            }
+            cp::FRAME_RATE_MAX if domain == Domain::Capture => {
+                fps_max_x100(&values.timing_camera(target), TURBO_PCLK_HZ, 0) as i32
+            }
+            cp::READOUT_MODE if domain == Domain::Capture => values.timing_plan(target).mode as i32,
             cp::RAW_REG if domain == Domain::Capture => {
                 // Bits 16..8 name the register; the stored byte goes in 7..0.
                 let register = ((requested >> 8) & 0x1FF) as u16;
@@ -756,8 +826,8 @@ impl ParamStore {
     }
 
     /// Capture-only fix-ups of a staged `SET`: exposure rounding to rows at
-    /// the clock in effect after the request, and the `ROI_SCALE` coupling of
-    /// the crop window.
+    /// the clock in effect after the request, the `ROI_SCALE` coupling of the
+    /// crop window and the unlock a high `FPS_TARGET` needs.
     fn settle_capture(
         current: &Values,
         staged: &mut Values,
@@ -794,6 +864,26 @@ impl ParamStore {
                         .numeric
                         .insert((cp::ROI_Y, camera), roi_y_centre(scale));
                 }
+            }
+
+            // A target above the locked maximum needs the unlock in effect
+            // after the request; the entry named is the target's own, else the
+            // unlock's that took the permission away.
+            let target_entry = touched
+                .iter()
+                .rfind(|t| t.def.id == cp::FPS_TARGET && t.target == camera);
+            let unlock_entry = touched
+                .iter()
+                .rfind(|t| t.def.id == cp::FPS_UNLOCK && t.target == camera);
+            if staged.get(cp::FPS_TARGET, camera) > FPS_TARGET_LOCKED_MAX
+                && staged.get(cp::FPS_UNLOCK, camera) == 0
+                && let Some(entry) = target_entry.or(unlock_entry)
+            {
+                return Err(Failure::at(
+                    ReasonCode::InvalidParam,
+                    entry.index,
+                    "FPS_TARGET above 60 needs FPS_UNLOCK",
+                ));
             }
 
             // The range check uses the scale in effect after the request.
@@ -961,10 +1051,13 @@ mod tests {
     // Property: the clock divider rounds to nearest and respects the limit.
     #[test]
     fn xclk_rounds_like_the_pll_divider() {
-        assert_eq!(achieved_xclk(24_000), 24_615);
+        // 24,000 now rounds to 640/27; the default asks for 640/26 itself.
+        assert_eq!(achieved_xclk(24_000), 23_703);
+        assert_eq!(achieved_xclk(24_615), 24_615);
         assert_eq!(achieved_xclk(10_000), 10_000);
-        // 320/11 = 29.09 MHz exceeds the limit, so the next divider is used.
-        assert_eq!(achieved_xclk(28_000), 26_666);
+        assert_eq!(achieved_xclk(28_000), 27_826);
+        // 640/22 = 29.09 MHz exceeds the limit, so the next divider is used.
+        assert_eq!(achieved_xclk(29_000), 27_826);
     }
 
     // Property: exposure snaps to whole rows of 81.25 us at the default clock.

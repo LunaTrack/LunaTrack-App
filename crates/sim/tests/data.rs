@@ -5,7 +5,10 @@ mod common;
 use std::time::Duration;
 
 use common::*;
-use protocol::{CaptureState, RequestKind, S2C};
+use protocol::{
+    CaptureState, ConfigEntry, ConfigOp, ControlType, RequestKind, S2C, TARGET_GLOBAL,
+    capture_param as cp,
+};
 
 /// Frames per stream a test waits for.
 const FRAMES: usize = 4;
@@ -97,4 +100,31 @@ fn restart_and_stop_manage_epochs_and_data() {
 
     // The epoch survives STOP and the next START continues the numbering.
     assert_eq!(start(&mut pc, RequestKind::Start), 4);
+}
+
+#[test]
+fn each_stream_runs_at_the_frame_rate_of_its_camera() {
+    // Property: with no fps override, a camera set to 60 frames sends more
+    // than twice the frames of a Standard camera over the same time.
+    let (rig, mut pc) = connected(|config| config.fps = None);
+
+    let reply = pc.configure_capture(
+        ConfigOp::Set,
+        vec![
+            ConfigEntry::numeric(cp::TURBO_ENABLE, TARGET_GLOBAL, 1),
+            ConfigEntry::numeric(cp::FPS_TARGET, 0, 60),
+        ],
+    );
+    configure_result(reply, ControlType::ConfigureCapture);
+
+    let epoch = start(&mut pc, RequestKind::Start);
+    let mut rx = DataRx::new();
+    rx.start_epoch(epoch);
+    rx.pump(&pc.data, Duration::from_secs(2), |_| false);
+
+    let encoded = rig.sim.stats().frames_encoded;
+    assert!(
+        encoded[0] * 10 > encoded[1] * 20 && encoded[1] > 0,
+        "frames per stream: {encoded:?}"
+    );
 }

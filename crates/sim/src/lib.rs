@@ -37,6 +37,7 @@ mod params;
 mod shared;
 mod store;
 mod synth;
+pub mod timing;
 mod update;
 
 use std::net::{SocketAddr, UdpSocket};

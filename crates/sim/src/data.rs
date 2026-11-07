@@ -58,7 +58,7 @@ struct Run {
     next_frame_at: [Instant; STREAMS],
     queues: [VecDeque<Scheduled>; STREAMS],
     held: [Option<Held>; STREAMS],
-    interval: Duration,
+    intervals: [Duration; STREAMS],
 }
 
 impl Run {
@@ -67,7 +67,7 @@ impl Run {
         epoch: u16,
         dest: SocketAddr,
         key: Option<DataKey>,
-        interval: Duration,
+        intervals: [Duration; STREAMS],
         now: Instant,
     ) -> Option<Self> {
         let local: SocketAddr = match dest {
@@ -84,10 +84,10 @@ impl Run {
             encoders: std::array::from_fn(|_| StreamEncoder::new()),
             next_seq: [0; STREAMS],
             next_frame_index: [0; STREAMS],
-            next_frame_at: std::array::from_fn(|s| now + interval.mul_f64(s as f64 / 3.0)),
+            next_frame_at: std::array::from_fn(|s| now + intervals[s].mul_f64(s as f64 / 3.0)),
             queues: std::array::from_fn(|_| VecDeque::new()),
             held: std::array::from_fn(|_| None),
-            interval,
+            intervals,
         })
     }
 
@@ -131,9 +131,10 @@ impl Run {
         let chunks = self.encoders[stream].take_chunks();
         shared.stat(|s| s.frames_encoded[stream] += 1);
 
+        let interval = self.intervals[stream];
         let count = chunks.len().max(1) as f64;
         for (i, chunk) in chunks.into_iter().enumerate() {
-            let offset = self.interval.mul_f64(PACING_SPAN * i as f64 / count);
+            let offset = interval.mul_f64(PACING_SPAN * i as f64 / count);
             let seq = self.next_seq[stream];
             self.next_seq[stream] = seq.wrapping_add(1);
 
@@ -145,9 +146,9 @@ impl Run {
         }
 
         // Skip missed slots instead of bursting to catch up.
-        self.next_frame_at[stream] += self.interval;
-        if self.next_frame_at[stream] + self.interval < now {
-            self.next_frame_at[stream] = now + self.interval;
+        self.next_frame_at[stream] += interval;
+        if self.next_frame_at[stream] + interval < now {
+            self.next_frame_at[stream] = now + interval;
         }
     }
 
@@ -232,9 +233,16 @@ fn flip_bit(bytes: &mut [u8], rng: &mut StdRng) {
     bytes[bit / 8] ^= 1 << (bit % 8);
 }
 
+/// Frame interval of a stream at `fps` frames per second. A rate below 1 is
+/// raised to 1, so that a broken value cannot stall the stream.
+fn frame_interval(fps: f32) -> Duration {
+    Duration::from_secs_f64(1.0 / f64::from(fps.max(1.0)))
+}
+
 /// Data thread body. Follows the run requested through [`Shared::set_run`].
-pub(crate) fn run(shared: Arc<Shared>, fps: f32, seed: u64) {
-    let interval = Duration::from_secs_f64(1.0 / f64::from(fps));
+/// Each stream runs at its camera's `FRAME_RATE` from the start of the run, or
+/// at `fps_override` when one is given.
+pub(crate) fn run(shared: Arc<Shared>, fps_override: Option<f32>, seed: u64) {
     let mut rng = StdRng::seed_from_u64(seed);
 
     let mut generation = 0;
@@ -252,7 +260,10 @@ pub(crate) fn run(shared: Arc<Shared>, fps: f32, seed: u64) {
             }
 
             current = ctl.run.and_then(|(epoch, dest)| {
-                let run = Run::new(epoch, dest, ctl.key.clone(), interval, Instant::now());
+                let intervals = ctl
+                    .rates
+                    .map(|rate| frame_interval(fps_override.unwrap_or(rate)));
+                let run = Run::new(epoch, dest, ctl.key.clone(), intervals, Instant::now());
                 if run.is_none() {
                     shared.stat(|s| s.data_bind_errors += 1);
                     shared.log("data socket bind failed; capture runs without data");
