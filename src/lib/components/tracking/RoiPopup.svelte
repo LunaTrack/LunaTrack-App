@@ -59,9 +59,6 @@
     const capture = $derived(captureOf(client.session))
     const scale = $derived(store.numeric(CP.ROI_SCALE, camera))
     const x = $derived(store.numeric(CP.ROI_X, camera))
-    const y = $derived(store.numeric(CP.ROI_Y, camera))
-    const boxX = $derived(moving?.x ?? x)
-    const boxY = $derived(moving?.y ?? y)
     const area = $derived(roiArea(scale))
     const zoom = $derived(Math.min(stageWidth / STAGE_WIDTH, 1))
     const turboCamera = $derived(
@@ -70,6 +67,10 @@
 
     // With rows skipped the sensor takes the window top only up to 12, on an even row.
     const skipRows = $derived(store.numeric(CP.READOUT_MODE, camera) === 2)
+    // The device keeps the stored ROI_Y and uses the snapped row; show the row in use.
+    const y = $derived(skipRows ? skipRowsY(store.numeric(CP.ROI_Y, camera)) : store.numeric(CP.ROI_Y, camera))
+    const boxX = $derived(moving?.x ?? x)
+    const boxY = $derived(moving?.y ?? y)
     const warning = $derived(cameraWarning(client.stats?.streams[camera] ?? null, client.session))
 
     const problem = $derived(
