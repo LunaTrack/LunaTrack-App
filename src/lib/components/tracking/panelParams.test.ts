@@ -1,14 +1,17 @@
 import { describe, expect, it } from 'vitest'
 import type { ConfigParamSpec } from '$lib/api/types'
-import { paramsOf } from '$lib/components/settings/params'
+import { CP, paramsOf } from '$lib/components/settings/params'
 import {
     CAMERA_DEV_APPLIED,
     CAMERA_IMMEDIATE_PARAMS,
     captureParams,
     EXPOSURE_PARAMS,
+    frameRateKeys,
     IMAGE_PARAMS,
     resetItems,
-    SENSOR_PARAMS
+    roiItems,
+    SENSOR_PARAMS,
+    turboKeys
 } from './panelParams'
 
 describe('panelParams', () => {
@@ -65,5 +68,33 @@ describe('resetItems', () => {
         )
 
         expect(items).toEqual([{ param: 1, target: 2, value: 10 }])
+    })
+})
+
+describe('frame rate keys', () => {
+    it('reads the three figures of each camera named', () => {
+        expect(frameRateKeys([1])).toEqual([
+            { param: CP.FRAME_RATE, target: 1 },
+            { param: CP.FRAME_RATE_MAX, target: 1 },
+            { param: CP.READOUT_MODE, target: 1 }
+        ])
+        expect(frameRateKeys([0, 1, 2])).toHaveLength(9)
+    })
+
+    it('adds the camera clock for turbo mode, which takes it over', () => {
+        const keys = turboKeys([0, 1, 2])
+
+        expect(keys).toHaveLength(10)
+        expect(keys.at(-1)).toEqual({ param: CP.XCLK_KHZ, target: 0xff })
+    })
+})
+
+describe('roiItems', () => {
+    it('sends the scale and the window as one request, scale first', () => {
+        expect(roiItems(2, 1, 208, 128)).toEqual([
+            { param: CP.ROI_SCALE, target: 2, value: 1 },
+            { param: CP.ROI_X, target: 2, value: 208 },
+            { param: CP.ROI_Y, target: 2, value: 128 }
+        ])
     })
 })

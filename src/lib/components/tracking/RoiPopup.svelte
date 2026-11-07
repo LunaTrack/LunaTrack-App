@@ -4,12 +4,13 @@
     import { m } from '$lib/paraglide/messages'
     import { grayToRgba } from '$lib/render'
     import { client } from '$lib/state/client.svelte'
-    import { captureOf, clampRoi, roiArea, roiCentre, ROI_SIDE } from '$lib/state/config'
+    import { captureOf, clampRoi, roiArea, roiCentre, ROI_SIDE, skipRowsY, TARGET_GLOBAL } from '$lib/state/config'
     import { config } from '$lib/state/config.svelte'
     import { FrameReader, viewHold } from '$lib/state/frames.svelte'
     import { OwnCapture } from '$lib/state/ownCapture.svelte'
     import { cameraWarning, leftOutLabel } from '$lib/state/status'
     import { Button, Dialog, Segmented } from '$lib/ui'
+    import { frameRateKeys, roiItems } from './panelParams'
 
     let { camera, title, open = $bindable() }: { camera: number; title: string; open: boolean } = $props()
 
@@ -63,6 +64,12 @@
     const boxY = $derived(moving?.y ?? y)
     const area = $derived(roiArea(scale))
     const zoom = $derived(Math.min(stageWidth / STAGE_WIDTH, 1))
+    const turboCamera = $derived(
+        store.numeric(CP.TURBO_ENABLE, TARGET_GLOBAL) !== 0 && store.numeric(CP.FPS_TARGET, camera) !== 0
+    )
+
+    // With rows skipped the sensor takes the window top only up to 12, on an even row.
+    const skipRows = $derived(store.numeric(CP.READOUT_MODE, camera) === 2)
     const warning = $derived(cameraWarning(client.stats?.streams[camera] ?? null, client.session))
 
     const problem = $derived(
@@ -186,6 +193,15 @@
         stale = true
     }
 
+    /** Send a window with its scale, then read the figures the scale moves: the frame rate and how the sensor is read. */
+    async function setWindow(nextScale: number, nextX: number, nextY: number) {
+        const failure = await store.setRestarting(roiItems(camera, nextScale, nextX, nextY))
+
+        await store.refresh(frameRateKeys([camera]))
+
+        return failure
+    }
+
     /**
      * Apply a window. The sensor corrupts frames when its window moves during capture, which reads as loss, so capture
      * stops around the change: the same request as a scale change, and the new epoch starts the loss count afresh.
@@ -194,7 +210,7 @@
         busy = true
         beginMove()
 
-        const failure = await store.setScale(camera, nextScale, nextX, nextY)
+        const failure = await setWindow(nextScale, nextX, nextY)
 
         moving = null
         holdFrames = false
@@ -206,7 +222,8 @@
     }
 
     function moveBox(nextX: number, nextY: number) {
-        const next = clampRoi(scale, nextX, nextY)
+        const clamped = clampRoi(scale, nextX, nextY)
+        const next = skipRows ? { x: clamped.x, y: skipRowsY(clamped.y) } : clamped
 
         if (next.x === boxX && next.y === boxY) return
 
@@ -245,11 +262,14 @@
         if (busy || opening === null || drag !== null) return
 
         const step = event.shiftKey ? 8 : 1
+
+        // Rows move in twos while the sensor skips rows, or a step of one would round back to where it was.
+        const rowStep = skipRows ? Math.max(step, 2) : step
         const moves: Record<string, [number, number]> = {
             ArrowLeft: [-step, 0],
             ArrowRight: [step, 0],
-            ArrowUp: [0, -step],
-            ArrowDown: [0, step]
+            ArrowUp: [0, -rowStep],
+            ArrowDown: [0, rowStep]
         }
         const move = moves[event.key]
         if (!move) return
@@ -334,7 +354,7 @@
         // Without a connection there is nothing to restore, and the popup must still close.
         const to = capture === null ? null : opening
         const changed = to !== null && (scale !== to.scale || x !== to.x || y !== to.y)
-        const failure = changed ? await store.setScale(camera, to.scale, to.x, to.y) : null
+        const failure = changed ? await setWindow(to.scale, to.x, to.y) : null
 
         if (failure !== null && !giveUp) {
             giveUp = true
@@ -367,6 +387,14 @@
 
             <span class="num reading">{m.config_roi_position({ x: boxX, y: boxY })}</span>
         </div>
+
+        {#if turboCamera}
+            <p class="hint">{m.config_roi_turbo_note()}</p>
+        {/if}
+
+        {#if skipRows}
+            <p class="hint">{m.config_roi_skip_rows_note()}</p>
+        {/if}
 
         <div class="stage" bind:clientWidth={stageWidth}>
             <div class="area" style:width="{area.width * zoom}px" style:height="{area.height * zoom}px">
@@ -442,6 +470,11 @@
     }
 
     .reading {
+        color: var(--ink-dim);
+        font-size: var(--fs-sm);
+    }
+
+    .hint {
         color: var(--ink-dim);
         font-size: var(--fs-sm);
     }

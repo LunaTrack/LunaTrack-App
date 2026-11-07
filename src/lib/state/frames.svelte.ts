@@ -1,6 +1,5 @@
 import { untrack } from 'svelte'
 import type { FrameMessage } from '../api/frames'
-import { RateMeter } from './rate'
 
 /** Number of camera streams. */
 export const STREAM_COUNT = 3
@@ -8,15 +7,6 @@ export const STREAM_COUNT = 3
 // Pixel buffers live in plain variables, not reactive state: drawing is imperative and must not trigger Svelte updates per frame.
 const latest: (FrameMessage | null)[] = Array.from({ length: STREAM_COUNT }, () => null)
 const sequence: number[] = Array.from({ length: STREAM_COUNT }, () => 0)
-const meters: RateMeter[] = Array.from({ length: STREAM_COUNT }, () => new RateMeter(performance.now()))
-
-/** Per-stream UI frame rate, refreshed about once a second. */
-class FrameRates {
-    fps = $state.raw<number[]>(Array.from({ length: STREAM_COUNT }, () => 0))
-}
-
-/** UI frame rate per stream (frames received by the page, not the backend decode rate). */
-export const frameRates = new FrameRates()
 
 /**
  * Store the newest frame of a stream; an unread older frame is replaced.
@@ -28,7 +18,6 @@ export function pushFrame(frame: FrameMessage): void {
 
     latest[frame.stream] = frame
     sequence[frame.stream]++
-    meters[frame.stream].tick()
 }
 
 /** Whether a popup holds the camera views of the page behind it, which nobody can watch meanwhile. */
@@ -77,18 +66,4 @@ export class FrameReader {
 
         return latest[this.stream]
     }
-}
-
-/**
- * Start publishing the per-stream frame rate once a second.
- *
- * @returns A function that stops the timer.
- */
-export function startRateTimer(): () => void {
-    const timer = setInterval(() => {
-        const now = performance.now()
-        frameRates.fps = meters.map(m => m.sample(now))
-    }, 1000)
-
-    return () => clearInterval(timer)
 }

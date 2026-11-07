@@ -5,7 +5,7 @@
     import { paramSpecs, type ConfigStore } from '$lib/state/config.svelte'
     import { scaledParser } from '$lib/ui/numeric'
     import { NumberStepper, Segmented, Switch, TextInput, ValueSlider } from '$lib/ui'
-    import { isReading, paramBlock, paramBlockLabel, uiOf, type ParamBlock, type ParamUi } from './params'
+    import { isReading, paramBlock, paramBlockLabel, turboOptions, uiOf, type ParamBlock, type ParamUi } from './params'
     import SettingRow from './SettingRow.svelte'
 
     interface Props {
@@ -89,7 +89,9 @@
     {@const spec = paramSpecs.of(domain, param)}
     {@const camera = target(param)}
     {@const value = read(param, camera)}
-    {@const block = spec ? paramBlock(domain, spec, capture, aecOn) : null}
+    {@const block = spec
+        ? paramBlock(domain, spec, capture, { aecOn, ...turboOptions(store.numeric.bind(store), camera) })
+        : null}
     {@const off = disabled || block !== null || value === undefined}
     {@const error = store.errorOf(param, camera)}
 

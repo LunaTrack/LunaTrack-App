@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { getConfig, saveConfig, setConfig, setRoiScale } from '../api/commands'
+import { getConfig, saveConfig, setCaptureRestarting, setConfig } from '../api/commands'
 import type { ConfigError, ConfigItem } from '../api/types'
 import { PARAM_WILDCARD } from './config'
 import { ConfigDraft, ConfigStore } from './config.svelte'
@@ -9,11 +9,13 @@ vi.mock('../api/commands', async importActual => ({
     getConfig: vi.fn(),
     saveConfig: vi.fn(),
     setConfig: vi.fn(),
-    setRoiScale: vi.fn()
+    setCaptureRestarting: vi.fn()
 }))
 
 const GAIN = 0x19
 const BRIGHTNESS = 0x1a
+const SCALE = 0x13
+const ROI_X = 0x14
 
 const item = (param: number, value: number): ConfigItem => ({ param, target: 0, value })
 const refusal = (reason: string, detail: number | null): ConfigError => ({ reason, detail, text: reason })
@@ -33,7 +35,7 @@ beforeEach(() => {
     vi.mocked(getConfig).mockReset()
     vi.mocked(saveConfig).mockReset()
     vi.mocked(setConfig).mockReset()
-    vi.mocked(setRoiScale).mockReset()
+    vi.mocked(setCaptureRestarting).mockReset()
 })
 
 describe('Apply', () => {
@@ -225,7 +227,7 @@ describe('reads', () => {
     })
 })
 
-describe('crop scale', () => {
+describe('values that restart capture', () => {
     const result = (setError: ConfigError | null, restartError: ConfigError | null = null) => ({
         values: null,
         setError,
@@ -234,10 +236,10 @@ describe('crop scale', () => {
 
     it('reads the device again after FAILED, since the scale may have applied', async () => {
         const store = await loaded()
-        vi.mocked(setRoiScale).mockResolvedValueOnce(result(refusal('FAILED', null)))
+        vi.mocked(setCaptureRestarting).mockResolvedValueOnce(result(refusal('FAILED', null)))
         vi.mocked(getConfig).mockResolvedValueOnce([])
 
-        const failure = await store.setScale(0, 1, 208, 128)
+        const failure = await store.setRestarting([item(SCALE, 1)])
 
         expect(failure?.reason).toBe('FAILED')
         expect(getConfig).toHaveBeenCalledOnce()
@@ -246,14 +248,41 @@ describe('crop scale', () => {
     it('does not read again after a refusal or a failed restart, which left the values known', async () => {
         const store = await loaded()
 
-        vi.mocked(setRoiScale).mockResolvedValueOnce(result(refusal('INVALID_PARAM', 0)))
-        await store.setScale(0, 1, 999, 128)
+        vi.mocked(setCaptureRestarting).mockResolvedValueOnce(result(refusal('INVALID_PARAM', 0)))
+        await store.setRestarting([item(SCALE, 1), item(ROI_X, 999)])
 
-        vi.mocked(setRoiScale).mockResolvedValueOnce(result(null, refusal('TIMEOUT', null)))
-        const failure = await store.setScale(0, 1, 208, 128)
+        vi.mocked(setCaptureRestarting).mockResolvedValueOnce(result(null, refusal('TIMEOUT', null)))
+        const failure = await store.setRestarting([item(SCALE, 1)])
 
         expect(failure?.reason).toBe('TIMEOUT')
         expect(getConfig).not.toHaveBeenCalled()
+    })
+
+    // The request goes out whole, and the values the device answers with are the ones shown afterwards.
+    it('sends every item in one request and adopts the values the device answers with', async () => {
+        const store = await loaded()
+        vi.mocked(setCaptureRestarting).mockResolvedValueOnce({
+            values: [item(SCALE, 1), item(ROI_X, 200)],
+            setError: null,
+            restartError: null
+        })
+
+        const failure = await store.setRestarting([item(SCALE, 1), item(ROI_X, 208)])
+
+        expect(failure).toBeNull()
+        expect(setCaptureRestarting).toHaveBeenCalledWith([item(SCALE, 1), item(ROI_X, 208)])
+        expect(store.value(ROI_X, 0)).toBe(200)
+    })
+
+    // A refusal names the offending entry by its index in the request, so its row can show the text.
+    it('names the entry a refusal points at', async () => {
+        const store = await loaded()
+        vi.mocked(setCaptureRestarting).mockResolvedValueOnce(result(refusal('INVALID_PARAM', 1)))
+
+        await store.setRestarting([item(SCALE, 1), item(ROI_X, 999)])
+
+        expect(store.errorOf(ROI_X, 0)).toBe('INVALID_PARAM')
+        expect(store.errorOf(SCALE, 0)).toBeNull()
     })
 })
 

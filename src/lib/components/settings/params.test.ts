@@ -1,7 +1,20 @@
 import { describe, expect, it } from 'vitest'
 import type { CaptureView, ConfigParamSpec } from '$lib/api/types'
 import spec from '../../../../spec/v2/CONFIG_PARAMS.md?raw'
-import { CAPTURE_UI, CP, DEVICE_UI, DP, gainLabel, isReading, paramBlock, paramsOf, txPowerLimit, type ParamUi } from './params'
+import {
+    CAPTURE_UI,
+    CP,
+    DEVICE_UI,
+    DP,
+    frameRateLabel,
+    gainLabel,
+    isReading,
+    paramBlock,
+    paramsOf,
+    turboOptions,
+    txPowerLimit,
+    type ParamUi
+} from './params'
 
 /** The (number, name) rows of the part of the spec between two markers. */
 function rows(text: string): [number, string][] {
@@ -111,30 +124,86 @@ describe('paramBlock', () => {
     it('allows a stopped-only parameter only in exactly stopped', () => {
         const states: CaptureView[] = ['starting', 'running', 'stopping', 'fault']
 
-        for (const state of states) expect(paramBlock('capture', stoppedOnly, state, true)).toBe('stopCapture')
+        for (const state of states) expect(paramBlock('capture', stoppedOnly, state)).toBe('stopCapture')
 
-        expect(paramBlock('capture', stoppedOnly, null, true)).toBe('stopCapture')
-        expect(paramBlock('capture', stoppedOnly, 'stopped', true)).toBeNull()
+        expect(paramBlock('capture', stoppedOnly, null)).toBe('stopCapture')
+        expect(paramBlock('capture', stoppedOnly, 'stopped')).toBeNull()
     })
 
     it('blocks manual exposure while automatic exposure is on', () => {
         const exposure = specOf(CP.EXPOSURE_US, false)
 
-        expect(paramBlock('capture', exposure, 'running', true)).toBe('aecOn')
-        expect(paramBlock('capture', exposure, 'running', false)).toBeNull()
+        expect(paramBlock('capture', exposure, 'running', { aecOn: true })).toBe('aecOn')
+        expect(paramBlock('capture', exposure, 'running')).toBeNull()
     })
 
     it('blocks flicker steps while automatic exposure is off', () => {
         const banding = specOf(CP.ANTI_BANDING, false)
 
-        expect(paramBlock('capture', banding, 'running', false)).toBe('aecOff')
-        expect(paramBlock('capture', banding, 'running', true)).toBeNull()
+        expect(paramBlock('capture', banding, 'running')).toBe('aecOff')
+        expect(paramBlock('capture', banding, 'running', { aecOn: true })).toBeNull()
     })
 
     it('does not mistake a device parameter for a capture one with the same number', () => {
         // 0x18 is only a capture parameter, but numbers repeat between the domains.
         const device = specOf(CP.EXPOSURE_US, false)
 
-        expect(paramBlock('device', device, 'running', true)).toBeNull()
+        expect(paramBlock('device', device, 'running', { aecOn: true, turbo: true, turboCamera: true })).toBeNull()
+    })
+})
+
+describe('paramBlock in turbo mode', () => {
+    const clock = specOf(CP.XCLK_KHZ, true)
+    const hblank = specOf(CP.HBLANK_PIXELS, true)
+    const vblank = specOf(CP.VBLANK_ROWS, true)
+
+    it('holds the camera clock while turbo is on, whatever the capture state', () => {
+        expect(paramBlock('capture', clock, 'stopped', { turbo: true })).toBe('turbo')
+        expect(paramBlock('capture', clock, 'running', { turbo: true })).toBe('turbo')
+        expect(paramBlock('capture', clock, 'stopped')).toBeNull()
+        expect(paramBlock('capture', clock, 'running')).toBe('stopCapture')
+    })
+
+    it('holds the blanking of a turbo camera only, not of a Standard one', () => {
+        for (const spec of [hblank, vblank]) {
+            expect(paramBlock('capture', spec, 'stopped', { turbo: true, turboCamera: true })).toBe('turbo')
+            expect(paramBlock('capture', spec, 'stopped', { turbo: true })).toBeNull()
+        }
+    })
+
+    it('leaves the clock and blanking of the device domain alone', () => {
+        expect(paramBlock('device', specOf(CP.XCLK_KHZ, false), 'running', { turbo: true, turboCamera: true })).toBeNull()
+    })
+
+    it('calls a camera a turbo camera when turbo is on and it has a target', () => {
+        const values = new Map([
+            [`${CP.TURBO_ENABLE}:255`, 1],
+            [`${CP.FPS_TARGET}:0`, 60]
+        ])
+        const numeric = (param: number, target: number) => values.get(`${param}:${target}`) ?? 0
+
+        expect(turboOptions(numeric, 0)).toEqual({ turbo: true, turboCamera: true })
+        expect(turboOptions(numeric, 1)).toEqual({ turbo: true, turboCamera: false })
+        expect(turboOptions(() => 0, 0)).toEqual({ turbo: false, turboCamera: false })
+    })
+})
+
+describe('frame rate parameters', () => {
+    it('keeps turbo mode and the frame rate out of every generic form', () => {
+        const turbo: number[] = [CP.TURBO_ENABLE, CP.FPS_TARGET, CP.FPS_UNLOCK, CP.FRAME_RATE, CP.FRAME_RATE_MAX, CP.READOUT_MODE]
+        const generic = (['camera', 'framing', 'capture', 'device', 'raw', 'beside'] as const).flatMap(place =>
+            (['immediate', 'apply', 'readOnly'] as const).flatMap(when =>
+                [false, true].flatMap(developer => paramsOf('capture', place, when, developer))
+            )
+        )
+
+        expect(generic.filter(param => turbo.includes(param))).toEqual([])
+        expect(turbo.every(param => CAPTURE_UI[param].place === 'frameRate')).toBe(true)
+    })
+
+    it('shows a frame rate with one decimal, from the 1/100 fps the device counts in', () => {
+        expect(frameRateLabel(5990)).toBe('59.9')
+        expect(frameRateLabel(2460)).toBe('24.6')
+        expect(frameRateLabel(12000)).toBe('120.0')
     })
 })

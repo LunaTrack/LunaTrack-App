@@ -26,28 +26,33 @@ const session = (state: SessionState, deviceId: string | null = 'a1'): SessionVi
     encrypted: false
 })
 
+/** The statistics of one camera stream. */
+const stats = (patch: Partial<StreamStatsView>): StreamStatsView => ({
+    stream: 0,
+    recordsPerS: 0,
+    chunksLost: 0,
+    duplicates: 0,
+    stale: 0,
+    framesDecoded: 0,
+    framesDiscarded: 0,
+    windowDecoded: 0,
+    windowDiscarded: 0,
+    decodeFps: 0,
+    framesForwarded: 0,
+    framesSuperseded: 0,
+    excluded: false,
+    excludedReason: null,
+    ...patch
+})
+
+/** Statistics of cameras that decode at the given rates, with the given ones left out of capture. */
+const streams = (rates: number[], excluded: number[] = []) =>
+    rates.map((decodeFps, stream) => stats({ stream, decodeFps, excluded: excluded.includes(stream) }))
+
 const running: SessionState = { kind: 'connected', capture: 'running', epoch: 7 }
 const stopped: SessionState = { kind: 'connected', capture: 'stopped', epoch: null }
 
 describe('cameraWarning', () => {
-    const stats = (patch: Partial<StreamStatsView>): StreamStatsView => ({
-        stream: 0,
-        recordsPerS: 0,
-        chunksLost: 0,
-        duplicates: 0,
-        stale: 0,
-        framesDecoded: 0,
-        framesDiscarded: 0,
-        windowDecoded: 0,
-        windowDiscarded: 0,
-        decodeFps: 0,
-        framesForwarded: 0,
-        framesSuperseded: 0,
-        excluded: false,
-        excludedReason: null,
-        ...patch
-    })
-
     const noFrames = stats({ excluded: true, excludedReason: 'noFrames' })
 
     it('says nothing about a camera in capture', () => {
@@ -155,37 +160,37 @@ describe('sessionSummary', () => {
         expect(sessionSummary(null, [], [])).toEqual({ tone: 'neutral', name: null, stateKind: 'idle', fps: null })
     })
 
-    // Property: fps is the rounded mean of the three camera rates.
-    it('rounds the mean frame rate of the cameras while running', () => {
-        const summary = sessionSummary(session(running), [device({ connected: true })], [30, 29, 30])
+    // Property: fps is the rounded mean of the cameras' decoded frame rates, which the page's thinned pictures cannot give.
+    it('rounds the mean decoded frame rate of the cameras while running', () => {
+        const summary = sessionSummary(session(running), [device({ connected: true })], streams([30, 29, 30]))
 
         expect(summary).toEqual({ tone: 'ok', name: 'LunaTrack C5', stateKind: 'running', fps: 30 })
     })
 
     // Property: a camera the device left out of capture sends no frames by design, so it does not drag the mean down.
     it('averages only the cameras in capture', () => {
-        const summary = sessionSummary(session(running), [device({ connected: true })], [30, 0, 28], [false, true, false])
+        const summary = sessionSummary(session(running), [device({ connected: true })], streams([30, 0, 28], [1]))
 
         expect(summary.fps).toBe(29)
     })
 
     // Property: with every camera left out there is no rate to show, not a misleading 0.
     it('has no fps when every camera is left out of capture', () => {
-        const summary = sessionSummary(session(running), [device({ connected: true })], [0, 0, 0], [true, true, true])
+        const summary = sessionSummary(session(running), [device({ connected: true })], streams([0, 0, 0], [0, 1, 2]))
 
         expect(summary).toMatchObject({ stateKind: 'running', fps: null })
     })
 
     // Property: a frame rate is only meaningful while capture runs.
     it('has no fps unless capture runs', () => {
-        const summary = sessionSummary(session(stopped), [device({ connected: true })], [30, 30, 30])
+        const summary = sessionSummary(session(stopped), [device({ connected: true })], streams([30, 30, 30]))
 
         expect(summary).toMatchObject({ stateKind: 'connected', fps: null })
     })
 
     // Property: recovering is a warning, not an error.
     it('maps recovering to a warning', () => {
-        const summary = sessionSummary(session({ kind: 'recovering', reason: 'x' }), [device()], [0, 0, 0])
+        const summary = sessionSummary(session({ kind: 'recovering', reason: 'x' }), [device()], streams([0, 0, 0]))
 
         expect(summary).toMatchObject({ tone: 'warn', stateKind: 'reconnecting' })
     })

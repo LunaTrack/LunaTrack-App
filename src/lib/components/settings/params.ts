@@ -1,11 +1,13 @@
 import type { CaptureView, ConfigDomain, ConfigParamSpec, ConfigScalar } from '$lib/api/types'
 import { m } from '$lib/paraglide/messages'
+import { TARGET_GLOBAL } from '$lib/state/config'
 
 /**
- * Which form shows a parameter. `encryption` has its own form, `raw` has one of its own in the camera form, and
- * `beside` shows in the row of the setting it reports on.
+ * Which form shows a parameter. `encryption` has its own form, `raw` has one of its own in the camera form, `beside`
+ * shows in the row of the setting it reports on, and `frameRate` is turbo mode and the frame rate, which have controls of
+ * their own and are in no generic list.
  */
-export type ParamPlace = 'camera' | 'framing' | 'capture' | 'device' | 'encryption' | 'raw' | 'beside'
+export type ParamPlace = 'camera' | 'framing' | 'capture' | 'device' | 'encryption' | 'raw' | 'beside' | 'frameRate'
 
 /** How a change reaches the device. */
 export type ParamWhen = 'immediate' | 'apply' | 'readOnly'
@@ -48,6 +50,7 @@ export const CP = {
     XCLK_KHZ: 0x01,
     LED_PWM_HZ: 0x02,
     LED_POLICY: 0x03,
+    TURBO_ENABLE: 0x04,
     LED_DUTY: 0x10,
     FLIP_X: 0x11,
     FLIP_Y: 0x12,
@@ -66,10 +69,15 @@ export const CP = {
     VBLANK_ROWS: 0x1f,
     HBLANK_PIXELS: 0x20,
     TEST_PATTERN: 0x21,
+    FPS_TARGET: 0x22,
+    FPS_UNLOCK: 0x23,
     RAW_REG: 0x30,
     ACTUAL_EXPOSURE_US: 0x40,
     ACTUAL_GAIN: 0x41,
-    CHIP_ID: 0x42
+    CHIP_ID: 0x42,
+    FRAME_RATE: 0x43,
+    FRAME_RATE_MAX: 0x44,
+    READOUT_MODE: 0x45
 } as const
 
 /** Device parameter numbers. */
@@ -122,6 +130,15 @@ export function gainLabel(value: number): string {
 }
 
 /**
+ * A frame rate as the user reads it: the device counts in 1/100 fps.
+ *
+ * @param value The parameter's value.
+ */
+export function frameRateLabel(value: number): string {
+    return (value / 100).toFixed(1)
+}
+
+/**
  * Whether a read-only parameter has something to report. Before the first capture it holds a value no sensor can be at.
  *
  * @param row The parameter's row.
@@ -165,6 +182,9 @@ export const CAPTURE_UI: Readonly<Record<number, ParamUi>> = {
         () => m.config_led_policy(),
         { hint: () => m.config_led_policy_hint() }
     ),
+    [CP.TURBO_ENABLE]: row('TURBO_ENABLE', 'frameRate', 'apply', { type: 'custom' }, () => m.config_turbo(), {
+        hint: () => m.config_turbo_hint()
+    }),
     [CP.LED_DUTY]: row('LED_DUTY', 'camera', 'immediate', SLIDER, () => m.config_led_duty(), {
         hint: () => m.config_led_duty_hint(),
         suffix: '‰'
@@ -213,6 +233,8 @@ export const CAPTURE_UI: Readonly<Record<number, ParamUi>> = {
         developer: true
     }),
     [CP.TEST_PATTERN]: row('TEST_PATTERN', 'camera', 'apply', SWITCH, () => m.config_test_pattern(), { developer: true }),
+    [CP.FPS_TARGET]: row('FPS_TARGET', 'frameRate', 'apply', { type: 'custom' }, () => m.config_fps_target()),
+    [CP.FPS_UNLOCK]: row('FPS_UNLOCK', 'frameRate', 'apply', { type: 'custom' }, () => m.config_fps_unlock()),
     [CP.RAW_REG]: row('RAW_REG', 'raw', 'apply', { type: 'custom' }, () => m.config_raw_reg(), { developer: true }),
     [CP.ACTUAL_EXPOSURE_US]: row('ACTUAL_EXPOSURE_US', 'beside', 'readOnly', READOUT, () => m.config_actual_exposure(), {
         suffix: 'µs',
@@ -222,7 +244,16 @@ export const CAPTURE_UI: Readonly<Record<number, ParamUi>> = {
         format: gainLabel,
         least: 16
     }),
-    [CP.CHIP_ID]: row('CHIP_ID', 'camera', 'readOnly', READOUT, () => m.config_chip_id(), { developer: true })
+    [CP.CHIP_ID]: row('CHIP_ID', 'camera', 'readOnly', READOUT, () => m.config_chip_id(), { developer: true }),
+    [CP.FRAME_RATE]: row('FRAME_RATE', 'frameRate', 'readOnly', READOUT, () => m.config_frame_rate(), {
+        suffix: 'fps',
+        format: frameRateLabel
+    }),
+    [CP.FRAME_RATE_MAX]: row('FRAME_RATE_MAX', 'frameRate', 'readOnly', READOUT, () => m.config_frame_rate_max(), {
+        suffix: 'fps',
+        format: frameRateLabel
+    }),
+    [CP.READOUT_MODE]: row('READOUT_MODE', 'frameRate', 'readOnly', READOUT, () => m.config_readout_mode())
 }
 
 /** UI of the device parameters, by number. */
@@ -316,23 +347,55 @@ export function paramsOf(domain: ConfigDomain, place: ParamPlace, when: ParamWhe
 }
 
 /** Why a parameter cannot change right now. */
-export type ParamBlock = 'stopCapture' | 'aecOn' | 'aecOff'
+export type ParamBlock = 'stopCapture' | 'aecOn' | 'aecOff' | 'turbo'
+
+/** What else decides whether a parameter can change: the state of the form's camera and of turbo mode. */
+export interface ParamBlockOptions {
+    /** Whether the form's camera has automatic exposure on. */
+    aecOn?: boolean
+    /** Whether turbo mode is on, which takes over the camera clock. */
+    turbo?: boolean
+    /** Whether the form's camera is a turbo camera (turbo on and a frame rate target), which takes over its blanking. */
+    turboCamera?: boolean
+}
+
+/**
+ * The turbo inputs of {@link paramBlock}, read from a store's values.
+ *
+ * @param numeric Reads a value as a number: parameter, then target.
+ * @param camera The form's camera; a global form passes its global target, which has no frame rate target and so is never a turbo camera.
+ */
+export function turboOptions(
+    numeric: (param: number, target: number) => number,
+    camera: number
+): Required<Pick<ParamBlockOptions, 'turbo' | 'turboCamera'>> {
+    const turbo = numeric(CP.TURBO_ENABLE, TARGET_GLOBAL) !== 0
+
+    return { turbo, turboCamera: turbo && numeric(CP.FPS_TARGET, camera) !== 0 }
+}
 
 /**
  * Whether a parameter can change now. A stopped-only one needs exactly `stopped`: the device also refuses it in
- * `fault`, `starting` and `stopping`.
+ * `fault`, `starting` and `stopping`. Turbo mode comes first, since it holds whatever the capture state.
  *
  * @param domain The domain of the parameter.
  * @param spec The parameter.
  * @param capture The capture state.
- * @param aecOn Whether the form's camera has automatic exposure on.
+ * @param options The state of the form's camera and of turbo mode.
  */
 export function paramBlock(
     domain: ConfigDomain,
     spec: ConfigParamSpec,
     capture: CaptureView | null,
-    aecOn: boolean
+    options: ParamBlockOptions = {}
 ): ParamBlock | null {
+    const { aecOn = false, turbo = false, turboCamera = false } = options
+
+    if (domain === 'capture') {
+        if (spec.id === CP.XCLK_KHZ && turbo) return 'turbo'
+        if ((spec.id === CP.HBLANK_PIXELS || spec.id === CP.VBLANK_ROWS) && turboCamera) return 'turbo'
+    }
+
     if (spec.stopped && capture !== 'stopped') return 'stopCapture'
     if (domain !== 'capture') return null
 
@@ -351,5 +414,7 @@ export function paramBlockLabel(block: ParamBlock): string {
             return m.config_aec_on_note()
         case 'aecOff':
             return m.config_aec_off_note()
+        case 'turbo':
+            return m.config_turbo_sets_note()
     }
 }
