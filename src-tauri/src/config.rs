@@ -1,7 +1,7 @@
 //! The configure requests as the frontend sees them: parameter descriptions,
 //! values and a typed refusal.
 
-use client::{ClientError, NO_DETAIL, RoiScaleOutcome};
+use client::{ClientError, NO_DETAIL, RestartOutcome};
 use protocol::{CAPTURE_PARAMS, ConfigEntry, DEVICE_PARAMS, ParamDef, ParamKind, TARGET_STRING};
 use serde::{Deserialize, Serialize};
 
@@ -209,10 +209,10 @@ impl From<ClientError> for ConfigError {
     }
 }
 
-/// The result of `set_roi_scale`: both parts can fail separately.
+/// The result of `set_capture_restarting`: both parts can fail separately.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct RoiScaleResult {
+pub struct RestartResult {
     /// The values now in effect, when the device took them.
     pub values: Option<Vec<ConfigItem>>,
 
@@ -223,8 +223,8 @@ pub struct RoiScaleResult {
     pub restart_error: Option<ConfigError>,
 }
 
-impl From<RoiScaleOutcome> for RoiScaleResult {
-    fn from(outcome: RoiScaleOutcome) -> Self {
+impl From<RestartOutcome> for RestartResult {
+    fn from(outcome: RestartOutcome) -> Self {
         let (values, set_error) = match outcome.set {
             Ok(reply) => (
                 Some(reply.entries.iter().map(ConfigItem::from).collect()),

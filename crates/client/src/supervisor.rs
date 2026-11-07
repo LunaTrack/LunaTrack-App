@@ -20,7 +20,7 @@ use crate::control::{Connection, RequestResult, Unsolicited};
 use crate::events::{CaptureView, ClientEvent, LogLevel, SessionState};
 use crate::receiver::{Notice, ReceiverSnapshot};
 use crate::registry::format_device_id;
-use crate::session::{Attempt, Inner, PongCheck};
+use crate::session::{Attempt, Inner, PongCheck, RateSample, RateState};
 use crate::util::lock;
 
 /// First pause between failed `RESTART_CAPTURE` attempts; doubles up to the cap.
@@ -516,31 +516,65 @@ fn note_takeover(inner: &Inner) {
     );
 }
 
-/// Derives per-second rates from the counter change since the last tick.
+/// How long the rates count before they are published. The stats tick is
+/// 100 ms, far shorter than the gaps between frame bursts, so the rates count
+/// over a whole second and then start again.
+const RATE_PERIOD: Duration = Duration::from_secs(1);
+
+/// Counts records and decoded frames over [`RATE_PERIOD`] and publishes the
+/// per-second rates at its end.
 fn update_rates(inner: &Inner) {
     let snapshot = inner.receiver.snapshot();
-    let mut rates = lock(&inner.rates);
+    let mut sample = RateSample {
+        at: Instant::now(),
+        records: [0; 3],
+        decoded: [0; 3],
+    };
 
-    let now = Instant::now();
-    if let Some(at) = rates.at {
-        let seconds = now.duration_since(at).as_secs_f32().max(0.001);
-        let previous: ReceiverSnapshot = rates.previous;
-
-        for stream in 0..3 {
-            let (new, old) = (&snapshot.streams[stream], &previous.streams[stream]);
-            let records = |s: &codec::StreamStats| {
-                s.sequencer.released + s.sequencer.duplicates + s.sequencer.stale
-            };
-
-            rates.records_per_s[stream] =
-                records(new).saturating_sub(records(old)) as f32 / seconds;
-            rates.decode_fps[stream] =
-                new.frames_decoded.saturating_sub(old.frames_decoded) as f32 / seconds;
-        }
+    for (stream, stats) in snapshot.streams.iter().enumerate().take(3) {
+        sample.records[stream] =
+            stats.sequencer.released + stats.sequencer.duplicates + stats.sequencer.stale;
+        sample.decoded[stream] = stats.frames_decoded;
     }
 
-    rates.at = Some(now);
-    rates.previous = snapshot;
+    lock(&inner.rates).push(sample);
+}
+
+impl RateState {
+    /// Takes the counters of one stats tick. Once a period has passed since
+    /// the period's first sample, the rates become the counts over it per
+    /// second and a new period starts; in between they keep the last value.
+    pub(crate) fn push(&mut self, sample: RateSample) {
+        let Some(start) = self.period_start else {
+            self.period_start = Some(sample);
+            return;
+        };
+
+        // Counters that went back belong to a new receiver run (a reconnect):
+        // the period starts over from them.
+        let went_back = (0..3)
+            .any(|s| sample.records[s] < start.records[s] || sample.decoded[s] < start.decoded[s]);
+        if went_back {
+            self.period_start = Some(sample);
+            return;
+        }
+
+        let elapsed = sample.at.saturating_duration_since(start.at);
+        if elapsed < RATE_PERIOD {
+            return;
+        }
+
+        // Divided by the real elapsed time: a late tick does not inflate the rate.
+        let seconds = elapsed.as_secs_f32();
+        for stream in 0..3 {
+            self.records_per_s[stream] =
+                (sample.records[stream] - start.records[stream]) as f32 / seconds;
+            self.decode_fps[stream] =
+                (sample.decoded[stream] - start.decoded[stream]) as f32 / seconds;
+        }
+
+        self.period_start = Some(sample);
+    }
 }
 
 /// Pings the device every interval; too many missed `PONG`s mean offline.
@@ -607,5 +641,87 @@ pub(crate) async fn ping_loop(inner: Arc<Inner>, conn: Arc<Connection>, generati
             () = shutdown.wait() => return,
             () = tokio::time::sleep_until(next) => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Feeds one sample per 100 ms tick into `state` with `total` frames so far.
+    fn feed(state: &mut RateState, start: Instant, tick: u64, total: u64) {
+        state.push(RateSample {
+            at: start + Duration::from_millis(100 * tick),
+            records: [total, 0, 0],
+            decoded: [total, 0, 0],
+        });
+    }
+
+    #[test]
+    fn bursty_frames_give_the_count_of_each_second() {
+        // Property: bursts of 5 frames every 200 ms read as 25 fps, though
+        // single 100 ms ticks alternate between 0 and 5 frames.
+        let mut state = RateState::default();
+        let start = Instant::now();
+        let mut total = 0;
+
+        for tick in 0..=20 {
+            if tick % 2 == 1 {
+                total += 5;
+            }
+            feed(&mut state, start, tick, total);
+        }
+
+        assert_eq!(state.decode_fps[0], 25.0);
+    }
+
+    #[test]
+    fn the_rate_appears_after_one_period_and_holds_in_between() {
+        // Property: nothing is published before a full second, and the value
+        // stays until the next second ends.
+        let mut state = RateState::default();
+        let start = Instant::now();
+
+        for tick in 0..10 {
+            feed(&mut state, start, tick, tick * 3);
+        }
+        assert_eq!(state.decode_fps[0], 0.0);
+
+        feed(&mut state, start, 10, 30);
+        assert_eq!(state.decode_fps[0], 30.0);
+
+        feed(&mut state, start, 11, 30);
+        assert_eq!(state.decode_fps[0], 30.0);
+    }
+
+    #[test]
+    fn a_stopped_stream_reads_zero_after_one_period() {
+        // Property: once frames stop, the next full second reads zero.
+        let mut state = RateState::default();
+        let start = Instant::now();
+
+        for tick in 0..=10 {
+            feed(&mut state, start, tick, tick * 3);
+        }
+        assert_eq!(state.decode_fps[0], 30.0);
+
+        for tick in 11..=20 {
+            feed(&mut state, start, tick, 30);
+        }
+        assert_eq!(state.decode_fps[0], 0.0);
+    }
+
+    #[test]
+    fn a_counter_reset_starts_a_new_period() {
+        // Property: after a reconnect the counters restart from zero and the
+        // next second counts from there, not from the old totals.
+        let mut state = RateState::default();
+        let start = Instant::now();
+
+        feed(&mut state, start, 0, 1000);
+        feed(&mut state, start, 1, 0);
+        feed(&mut state, start, 11, 25);
+
+        assert_eq!(state.decode_fps[0], 25.0);
     }
 }

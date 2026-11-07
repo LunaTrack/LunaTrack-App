@@ -585,7 +585,7 @@ The serializable types in `events.rs` use camelCase field names. `FrameUpdate` i
 
 `ClientError` serializes to its `Display` string, not to an object.
 
-The configure commands (`get_config`, `read_config`, `set_config`, `save_config`, `set_roi_scale`) are the exception: they reject with `ConfigError { reason, detail, text }`, so a form can tell a refusal from a failure and mark the entry `detail` names. `reason` is the spec's name, `TIMEOUT` without an answer, or `LOCAL` for a failure that never reached the device.
+The configure commands (`get_config`, `read_config`, `set_config`, `save_config`, `set_capture_restarting`) are the exception: they reject with `ConfigError { reason, detail, text }`, so a form can tell a refusal from a failure and mark the entry `detail` names. `reason` is the spec's name, `TIMEOUT` without an answer, or `LOCAL` for a failure that never reached the device.
 
 `DeviceEvent` is `{ kind: "configChanged", domain }` for a change from another connection, or `{ kind: "ag32Rebooted" }`. A device name in a configure reply updates the session, the discovery table and the registry, since a connected C5 does not broadcast.
 
@@ -712,7 +712,7 @@ Every command is registered in `lib.rs` through `tauri::generate_handler!`. The 
 | `read_config` | `domain`, `items: ConfigItem[]` | `ConfigItem[]` | `GET` of the named entries. `RAW_REG` reads the register its value names. |
 | `set_config` | `domain`, `items: ConfigItem[]` | `ConfigItem[]` | `SET`: all or none, except `FAILED`. Returns the values in effect. |
 | `save_config` | `domain`, `keys: { param, target }[]` | `void` | `SAVE` of the named values, or the whole domain when empty. |
-| `set_roi_scale` | `camera`, `scale`, `x`, `y` | `{ values: ConfigItem[] \| null; setError: ConfigError \| null; restartError: ConfigError \| null }` | Sets the crop scale and window, also for a move at the same scale, under the state lock, stopping and restarting running capture even when the `SET` fails. Rejects if the `STOP` fails, and then nothing else was sent. |
+| `set_capture_restarting` | `items: ConfigItem[]` | `{ values: ConfigItem[] \| null; setError: ConfigError \| null; restartError: ConfigError \| null }` | `SET` of capture values that need capture stopped (`ROI_SCALE`, `TURBO_ENABLE`, `FPS_TARGET`, `FPS_UNLOCK`) or that corrupt frames while it runs (a window move), under the state lock, stopping and restarting running capture even when the `SET` fails. Rejects if the `STOP` fails, and then nothing else was sent. |
 | `enter_setup` | none | `void` | Restarts the device into setup mode, which ends the connection. |
 | `get_device_info` | none | `DeviceInfoView` | `DEVICE_INFO` with its flags spelled out. |
 | `choose_firmware` | none | `FirmwareFile \| null` | Opens the file dialog, then reads and checks the file (ESP image magic, app description, readable version). Null when the dialog was closed. The image stays on this side, so the frontend never holds a path and what was checked is what gets sent. |
