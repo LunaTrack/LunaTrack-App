@@ -3,7 +3,9 @@
 
 mod common;
 
-use codec::{CHUNK_BYTES, FRAME_PIXELS, StreamEncoder, reconstruct};
+use codec::{
+    CHUNK_BYTES, DecodeEvent, DiscardReason, ESCAPE_BITS, FRAME_PIXELS, StreamEncoder, reconstruct,
+};
 use common::*;
 use sha2::{Digest, Sha256};
 
@@ -97,6 +99,72 @@ fn stream_matches_golden_bits_and_bytes() {
         stream["completeHalfwordsSha256"].as_str().unwrap()
     );
     assert_eq!(hex(&pending[..32]), stream["first32Hex"].as_str().unwrap());
+}
+
+// The golden bad-frame stream (ramp ending with the long delimiter, then noise)
+// is the normal stream with a second zero word in ramp's delimiter; decoding it
+// drops ramp as SensorLine and recovers noise.
+#[test]
+fn bad_frame_stream_drops_the_flagged_frame() {
+    let golden = golden();
+    let bad = &golden["badFrameStream"];
+
+    let mut encoder = StreamEncoder::new();
+    encoder.encode_frame(&ramp());
+    encoder.encode_frame(&noise());
+
+    let mut bits = bits_of(encoder.pending_bytes());
+    let ramp_bits = golden["frames"][0]["totalBits"].as_u64().unwrap() as usize;
+    let second_word = ramp_bits + ESCAPE_BITS as usize;
+    bits.splice(
+        second_word..second_word,
+        std::iter::repeat_n(0, ESCAPE_BITS as usize),
+    );
+
+    assert_eq!(
+        encoder.bits_written() + u64::from(ESCAPE_BITS),
+        bad["bits"].as_u64().unwrap()
+    );
+
+    let bytes = pack(&bits);
+
+    assert_eq!(
+        sha256_hex(&bytes),
+        bad["completeHalfwordsSha256"].as_str().unwrap()
+    );
+
+    // The noise delimiter may be cut off with the last partial halfword, so a
+    // third frame follows for the decode, as in the stream test below.
+    let mut encoder = StreamEncoder::new();
+    encoder.encode_frame(&ramp());
+    encoder.encode_frame(&noise());
+    encoder.encode_frame(&ramp());
+
+    let mut bits = bits_of(encoder.pending_bytes());
+    bits.splice(
+        second_word..second_word,
+        std::iter::repeat_n(0, ESCAPE_BITS as usize),
+    );
+
+    let events = decode_pieces(&pack(&bits), CHUNK_BYTES);
+
+    assert_eq!(
+        events[0],
+        DecodeEvent::Discarded {
+            reason: DiscardReason::SensorLine,
+            frames: 1
+        }
+    );
+
+    let frames = frames_of(events);
+
+    assert!(!frames.is_empty());
+    assert_eq!(
+        sha256_hex(&frames[0].pixels[..]),
+        golden["frames"][1]["reconstructionSha256"]
+            .as_str()
+            .unwrap()
+    );
 }
 
 // Three frames through one encoder decode back to the reconstructions of the
