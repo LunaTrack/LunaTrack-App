@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { getTrackingState, getTrackingStats, importModel } from '../api/commands'
-import type { SlotStats, TrackingSlot, TrackingState, TrackingStats } from '../api/types'
+import { getTrackingState, getTrackingStats, importModel, setOutputSettings } from '../api/commands'
+import type { OutputSettings, SlotStats, TrackingSlot, TrackingState, TrackingStats } from '../api/types'
 import { m } from '$lib/paraglide/messages'
 import { calibration } from './calibration.svelte'
 import { POLL_MS, TrackingStore } from './tracking.svelte'
@@ -10,7 +10,8 @@ vi.mock('../api/commands', async importActual => ({
     ...(await importActual<typeof import('../api/commands')>()),
     getTrackingState: vi.fn(),
     getTrackingStats: vi.fn(),
-    importModel: vi.fn()
+    importModel: vi.fn(),
+    setOutputSettings: vi.fn()
 }))
 
 const slot = {
@@ -30,7 +31,9 @@ const state: TrackingState = {
     face: slot,
     flips: { leftX: false, leftY: false, rightX: false, rightY: false },
     axes: [],
-    calibrationSwap: { count: 0, slot: null, restored: false }
+    calibrationSwap: { count: 0, slot: null, restored: false },
+    output: { enabled: false, host: '127.0.0.1', port: 8888, prefix: '' },
+    outputStatus: { sending: false, rateHz: 0, error: null }
 }
 
 const stage = { meanMs: 1, p95Ms: 2 }
@@ -241,5 +244,42 @@ describe('TrackingStore calibration swaps', () => {
         expect(reload).toHaveBeenCalledTimes(1)
         expect(info).toHaveBeenCalledTimes(1)
         expect(info).toHaveBeenLastCalledWith(m.track_face_swap_defaults())
+    })
+})
+
+describe('TrackingStore.setOutput', () => {
+    const output: OutputSettings = { enabled: true, host: '192.168.1.5', port: 9000, prefix: '' }
+
+    beforeEach(() => {
+        vi.mocked(setOutputSettings).mockReset()
+    })
+
+    // Property: a successful change replaces the state with the one returned and clears the error.
+    it('takes the returned state and clears the error', async () => {
+        const store = new TrackingStore()
+        store.error = 'an earlier error'
+        store.errorSlot = 'output'
+
+        const next: TrackingState = { ...state, output }
+        vi.mocked(setOutputSettings).mockResolvedValueOnce(next)
+        await store.setOutput(output)
+
+        expect(setOutputSettings).toHaveBeenCalledWith(output)
+        expect(store.state).toBe(next)
+        expect(store.error).toBeNull()
+        expect(store.errorSlot).toBeNull()
+    })
+
+    // Property: a rejected value shows its message in the output group, and the stored state stays as it was.
+    it('shows a rejected value in the output group', async () => {
+        const store = new TrackingStore()
+        store.state = state
+
+        vi.mocked(setOutputSettings).mockRejectedValueOnce('the port must be from 1 to 65535')
+        await store.setOutput({ ...output, port: 0 })
+
+        expect(store.error).toBe('the port must be from 1 to 65535')
+        expect(store.errorSlot).toBe('output')
+        expect(store.state).toBe(state)
     })
 })

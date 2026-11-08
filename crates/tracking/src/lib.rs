@@ -10,6 +10,7 @@ pub mod frames;
 mod leap;
 pub mod model_check;
 mod next;
+pub mod osc;
 pub mod preprocess;
 pub mod runtime;
 pub mod service;

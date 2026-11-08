@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::adapter::{self, ModelKind, TrackingSlot};
+use crate::osc::OutputSettings;
 use crate::runtime::{ModelSession, Provider, RuntimeError, SessionOptions};
 use crate::worker::Flips;
 
@@ -168,6 +169,9 @@ pub struct TrackingSettings {
     /// a type brings its calibration back, because the raw values of each type
     /// have their own scale.
     pub calibration_stash: BTreeMap<ModelKind, BTreeMap<String, ItemCalib>>,
+
+    /// Where calibrated values are sent over OSC, and whether they are.
+    pub output: OutputSettings,
 }
 
 /// Reads a model file and checks that its slot can run it. Refuses a file over
@@ -344,6 +348,14 @@ impl ModelStore {
         self.commit(next)
     }
 
+    /// Sets where calibrated values are sent. The caller checks the settings first.
+    pub fn set_output(&mut self, output: OutputSettings) -> Result<(), StoreError> {
+        let mut next = self.settings.clone();
+        next.output = output;
+
+        self.commit(next)
+    }
+
     /// The model a slot runs, if it has one.
     pub fn selected(&self, slot: TrackingSlot) -> Option<&ModelEntry> {
         let id = self.slot_settings(slot).model_id.as_deref()?;
@@ -470,10 +482,14 @@ fn move_aside(path: &Path) {
 }
 
 /// Drops what can't be used: entries whose id can't name a file, selections that
-/// name no model or a model of another slot, and thread counts out of range.
+/// name no model or a model of another slot, thread counts out of range, and output
+/// settings that fail their checks.
 fn sanitize(settings: &mut TrackingSettings) {
     // An id is removed from the file's path, so only the ids this module makes are kept.
     settings.models.retain(|entry| is_valid_id(&entry.id));
+
+    // Output settings that no longer pass the checks go back to the defaults.
+    settings.output = settings.output.clone().normalized().unwrap_or_default();
 
     for slot in SLOTS {
         let usable = slot_ref(settings, slot)

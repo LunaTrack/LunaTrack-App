@@ -696,6 +696,26 @@ export interface TrackingState {
     /** One row per axis of the registry. */
     axes: AxisAvailabilityView[]
     calibrationSwap: CalibrationSwap
+    output: OutputSettings
+    outputStatus: OutputStatus
+}
+
+/** Where the tracking values are sent: an OSC receiver, such as the Babble module of VRCFaceTracking. */
+export interface OutputSettings {
+    enabled: boolean
+    host: string
+    port: number
+    /** Added before every address; empty for most setups. */
+    prefix: string
+}
+
+/** What the output does now. */
+export interface OutputStatus {
+    /** Values are going out now; false until a model runs or the simulated input is on. */
+    sending: boolean
+    rateHz: number
+    /** Why the output stopped, or null. */
+    error: string | null
 }
 
 /** Timing of one stage, in milliseconds. */

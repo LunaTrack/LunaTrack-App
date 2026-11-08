@@ -199,3 +199,20 @@ NEXT back and forth keeps both calibrations.
   was made for.
 - **An emptied slot** keeps its calibration, and the next model's type decides.
 - **Filters restart** on a swap, so they don't blend values on another scale.
+
+## OSC output
+
+Calibrated values go out as OSC over UDP, in the format the VRCFaceTracking Babble module reads.
+It's off by default, and the default target is `127.0.0.1:8888`.
+
+- **The engine doesn't wait for the network.** Each tick copies its values to a latest-value slot,
+  and the `tracking-output` thread sends them, so UDP can't add engine jitter. The thread blocks
+  while sending is off.
+- **Rate:** at most 60 rounds a second. The cameras run at about 25 fps and a round is 60-odd
+  datagrams, so more would only add load.
+- **Addresses** come from the axis registry. A signed axis split in two sends both directions every
+  round, so VRCFaceTracking never holds an old value. `squeeze` goes to `/…EyeSquint`, and
+  `/…EyeWiden` isn't sent because no model gives it.
+- **Missing data:** only active axes are sent. Sending stops when nothing is active and resumes by
+  itself. Nothing listening at the target is normal while VRCFaceTracking is closed, so it isn't
+  shown as an error.

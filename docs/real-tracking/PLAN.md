@@ -175,7 +175,7 @@ Work on `feature/real-tracking` in the PC repo only; no firmware change. Stop af
 - **Tests:** `src-tauri/tests/calibration.rs:159` and `crates/calib/tests/layout.rs:173` change on purpose.
 - **Calibration per model type:** raw LEAP lids and NEXT's lids are on different scales, but `calibration.json` has one range per axis. On a type change, stash the slot's items by type in `tracking.json`, restore that type's stash or defaults, reset filters, and say so in a notice. Switching LEAP and NEXT back and forth then keeps both calibrations.
 
-### T6: OSC output
+### T6: OSC output (done; not yet tried with VRCFaceTracking)
 - Encoder in `osc.rs`: address, `,f`, big-endian float, via `byteorder`.
 - Addresses from the registry. Split axes send both sides every tick (`max(x, 0)`, `max(-x, 0)`), so VRCFT never holds an old value. `squeeze` goes to `/…EyeSquint`; `/…EyeWiden` isn't sent because no model provides it.
 - `Runtime::tick` publishes `final` values and the mask to a latest-value slot, and `tracking-output` sends, so UDP never adds engine jitter. Only active axes are sent. Sending stops when nothing is active, and resumes on its own.

@@ -198,6 +198,11 @@ pub fn run() {
                 }
             }
 
+            // Ticks reach the OSC sender from the first tick on, so it goes in before the engine starts.
+            state
+                .calibration()
+                .set_output_sink(state.tracking().output_sink());
+
             // The engine runs for the whole process, also when the client failed.
             let source = state.tracking().source(state.calibration().epoch());
             state.calibration().spawn(Box::new(source));
@@ -268,6 +273,7 @@ pub fn run() {
         commands::select_model,
         commands::set_slot_options,
         commands::set_gaze_flips,
+        commands::set_output_settings,
     ]);
 
     #[cfg(feature = "embedded-sim")]
@@ -328,6 +334,7 @@ pub fn run() {
         commands::select_model,
         commands::set_slot_options,
         commands::set_gaze_flips,
+        commands::set_output_settings,
         sim::start_embedded_sim,
         sim::stop_embedded_sim,
         sim::set_sim_faults,

@@ -1,8 +1,9 @@
 //! The app's side of tracking: frames reaching the tap, camera views as models read them,
 //! and the model commands' service: imports, selections, settings and failures.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
+use std::net::UdpSocket;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
@@ -18,6 +19,7 @@ use lunatrack_lib::settings::CameraView;
 use lunatrack_lib::tracking::{TrackingService, view_of};
 use serde_json::{Value, json};
 use tracking::adapter::{ModelKind, TrackingSlot};
+use tracking::osc::OutputSettings;
 
 fn frame(stream: u8, frame_index: u64) -> FrameUpdate {
     FrameUpdate {
@@ -370,11 +372,21 @@ fn state_json_has_the_contract_names() {
             "flips",
             "axes",
             "calibrationSwap",
+            "output",
+            "outputStatus",
         ])
     );
     assert_eq!(
         keys(&state["calibrationSwap"]),
         names(&["count", "slot", "restored"])
+    );
+    assert_eq!(
+        keys(&state["output"]),
+        names(&["enabled", "host", "port", "prefix"])
+    );
+    assert_eq!(
+        keys(&state["outputStatus"]),
+        names(&["sending", "rateHz", "error"])
     );
     assert_eq!(
         keys(&state["eye"]),
@@ -618,4 +630,123 @@ fn removing_then_importing_the_same_type_does_not_switch() {
     assert_eq!(state["calibrationSwap"]["count"], 0);
 
     service.shutdown();
+}
+
+/// Reads one OSC message holding one float: its address and its value.
+fn osc_message(datagram: &[u8]) -> (String, f32) {
+    let end = datagram
+        .iter()
+        .position(|&byte| byte == 0)
+        .expect("a NUL after the address");
+    let address = String::from_utf8(datagram[..end].to_vec()).expect("an address");
+
+    let tag = (end + 4) & !3;
+    assert_eq!(&datagram[tag..tag + 4], b",f\0\0", "the type tag");
+
+    let bytes: [u8; 4] = datagram[tag + 4..tag + 8].try_into().expect("four bytes");
+
+    (address, f32::from_be_bytes(bytes))
+}
+
+// Property: values from the real engine go out over UDP at their registry addresses, as finite numbers in -1..=1.
+#[test]
+fn engine_values_reach_the_output_socket() {
+    let folders = Folders::new();
+    let calibration = calibration_at(&folders);
+    let service = started(&folders);
+
+    let socket = UdpSocket::bind("127.0.0.1:0").expect("bind the receiver");
+    socket.set_nonblocking(true).expect("non-blocking");
+    let port = socket.local_addr().expect("address").port();
+
+    service
+        .set_output(OutputSettings {
+            enabled: true,
+            host: "127.0.0.1".to_owned(),
+            port,
+            prefix: String::new(),
+        })
+        .expect("output on");
+    calibration.set_output_sink(service.output_sink());
+
+    // The synthetic source runs here, so the engine has values without a model.
+    let mut runtime = calibration.runtime(0x5EED);
+    let wanted = ["/LeftEyeX", "/LeftEyeY", "/RightEyeX", "/RightEyeY"];
+    let mut received: HashMap<String, Vec<f32>> = HashMap::new();
+
+    let started_at = Instant::now();
+    let mut t = 0.0;
+    while started_at.elapsed() < Duration::from_secs(5)
+        && !wanted.iter().all(|address| received.contains_key(*address))
+    {
+        runtime.sample(t);
+        runtime.tick(t);
+        t += 1.0 / 60.0;
+
+        let mut buffer = [0; 512];
+        while let Ok(len) = socket.recv(&mut buffer) {
+            let (address, value) = osc_message(&buffer[..len]);
+            received.entry(address).or_default().push(value);
+        }
+
+        std::thread::sleep(Duration::from_millis(8));
+    }
+
+    for address in wanted {
+        let samples = received.get(address).cloned().unwrap_or_default();
+
+        assert!(!samples.is_empty(), "{address} never arrived");
+        for value in samples {
+            assert!(
+                value.is_finite() && (-1.0..=1.0).contains(&value),
+                "{address} sent {value}"
+            );
+        }
+    }
+
+    service.shutdown();
+}
+
+// Property: output settings that fail the checks are refused with a message, and the stored settings stay as they were.
+#[test]
+fn bad_output_settings_are_refused_and_change_nothing() {
+    let folders = Folders::new();
+    let service = started(&folders);
+    let before = json(&service)["output"].clone();
+
+    let error = service
+        .set_output(OutputSettings {
+            enabled: true,
+            prefix: "tracking".to_owned(),
+            ..OutputSettings::default()
+        })
+        .expect_err("a prefix without a slash");
+
+    assert!(error.contains("start with '/'"), "{error}");
+    assert_eq!(json(&service)["output"], before);
+
+    service.shutdown();
+}
+
+// Property: output settings are saved, and a new service on the same folder starts with them.
+#[test]
+fn output_settings_survive_a_restart() {
+    let folders = Folders::new();
+    let service = started(&folders);
+    let settings = OutputSettings {
+        enabled: true,
+        host: "127.0.0.1".to_owned(),
+        port: 9123,
+        prefix: "/tracking".to_owned(),
+    };
+
+    service
+        .set_output(settings.clone())
+        .expect("output settings");
+    service.shutdown();
+
+    let again = started(&folders);
+
+    assert_eq!(again.state().output, settings);
+    again.shutdown();
 }

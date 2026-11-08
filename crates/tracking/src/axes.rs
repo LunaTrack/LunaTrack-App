@@ -196,6 +196,8 @@ pub const AXES: &[AxisDef] = &[
         false,
         "/RightEyeBrow",
     ),
+    // Squeeze is the EyeSquint address. No model gives a widen value, so nothing
+    // is sent to EyeWiden.
     eye(
         "squeeze",
         "left",

@@ -23,6 +23,7 @@ import type {
     LiveSnapshot,
     ModelKind,
     NetworkInfo,
+    OutputSettings,
     Point,
     PolicyOutcome,
     Preset,
@@ -323,3 +324,6 @@ export const setSlotOptions = (slot: TrackingSlot, processor: Processor, cpuThre
 
 /** Set which gaze axes are flipped. */
 export const setGazeFlips = (flips: GazeFlips) => call<TrackingState>('set_gaze_flips', { flips })
+
+/** Set where the tracking values are sent. Rejects with a message for a bad host, port or prefix. */
+export const setOutputSettings = (output: OutputSettings) => call<TrackingState>('set_output_settings', { output })

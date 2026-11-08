@@ -36,6 +36,7 @@ use crate::settings::UiSettings;
 use crate::state::AppState;
 use crate::tracking::{TrackingService, TrackingStateView, TrackingStatsView};
 use tracking::adapter::{ModelKind, TrackingSlot};
+use tracking::osc::OutputSettings;
 use tracking::store::Processor;
 use tracking::worker::Flips;
 
@@ -761,4 +762,13 @@ pub async fn set_slot_options(
 #[tauri::command]
 pub async fn set_gaze_flips(app: AppHandle, flips: Flips) -> CommandResult<TrackingStateView> {
     tracking_task(app, move |tracking, _| tracking.set_flips(flips)).await
+}
+
+/// Sets where calibrated values are sent over OSC, and whether they are.
+#[tauri::command]
+pub async fn set_output_settings(
+    app: AppHandle,
+    output: OutputSettings,
+) -> CommandResult<TrackingStateView> {
+    tracking_task(app, move |tracking, _| tracking.set_output(output)).await
 }

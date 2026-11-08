@@ -32,7 +32,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -332,7 +332,13 @@ struct Shared {
 
     epoch: Instant,
     inner: Mutex<Inner>,
+
+    /// Set once, before the engine starts. Only the first call counts.
+    output_sink: OnceLock<OutputSink>,
 }
+
+/// Receives each tick's outputs. The OSC sender is one.
+pub type OutputSink = Arc<dyn Fn(&Outputs) + Send + Sync>;
 
 /// Handle to the calibration state; cheap to share between commands.
 pub struct CalibrationService {
@@ -390,8 +396,14 @@ impl CalibrationService {
                     input_source: InputSource::Tracking,
                     tick_samples: VecDeque::new(),
                 }),
+                output_sink: OnceLock::new(),
             }),
         }
+    }
+
+    /// Sets where each tick's outputs go. Only the first call counts.
+    pub fn set_output_sink(&self, sink: OutputSink) {
+        let _ = self.shared.output_sink.set(sink);
     }
 
     /// The layout, its warning and the actions that cannot run.
@@ -897,6 +909,11 @@ impl Runtime {
             }
 
             let outputs = self.engine.tick(t, &inner.calibration);
+
+            // Safe under the lock: the sink copies the values and does no socket work.
+            if let Some(sink) = shared.output_sink.get() {
+                sink(&outputs);
+            }
 
             advance_job(&shared, inner, t, &outputs);
 

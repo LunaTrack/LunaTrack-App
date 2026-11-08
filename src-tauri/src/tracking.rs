@@ -9,10 +9,12 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use calib::Outputs;
 use codec::FRAME_PIXELS;
 use serde::Serialize;
 use tracking::adapter::{self, Availability, ModelKind, TrackingSlot};
 use tracking::frames::CameraRole;
+use tracking::osc::{OscSender, OutputSettings, OutputStatus};
 use tracking::preprocess::View;
 use tracking::runtime::Provider;
 use tracking::service::Tracker;
@@ -23,7 +25,7 @@ use tracking::store::{
 };
 use tracking::worker::{Flips, LoadRequest, SlotState};
 
-use crate::calibration::CalibrationService;
+use crate::calibration::{CalibrationService, OutputSink};
 use crate::frames::FrameTap;
 use crate::settings::CameraView;
 use crate::state::lock;
@@ -131,6 +133,12 @@ pub struct TrackingStateView {
 
     /// The latest calibration swap.
     pub calibration_swap: CalibrationSwapView,
+
+    /// Where calibrated values are sent over OSC, and whether they are.
+    pub output: OutputSettings,
+
+    /// What the OSC output is doing.
+    pub output_status: OutputStatus,
 }
 
 /// Timings of both slots.
@@ -150,6 +158,9 @@ struct Shared {
 
     /// Not saved; see [`CalibrationSwapView`].
     swap: Mutex<CalibrationSwapView>,
+
+    /// Sends calibrated values over OSC. Its thread runs only once `start` spawns it.
+    output: OscSender,
 }
 
 /// Owns the tracker and the model store for the app's lifetime.
@@ -168,6 +179,7 @@ impl TrackingService {
                 tracker: Arc::default(),
                 store: Mutex::new(None),
                 swap: Mutex::default(),
+                output: OscSender::new(),
             }),
             state_dir: state_dir.to_path_buf(),
         };
@@ -200,6 +212,13 @@ impl TrackingService {
         let mut store = ModelStore::load(&self.state_dir, &models_dir);
         adopt_selected_kinds(&mut store);
         self.shared.tracker.set_flips(store.settings().flips);
+
+        if let Err(error) = self.shared.output.spawn() {
+            tracing::error!("cannot start the OSC output thread: {error}");
+        }
+        self.shared
+            .output
+            .configure(store.settings().output.clone());
         *lock(&self.shared.store) = Some(store);
 
         // Reading and opening the models can take seconds, so setup doesn't wait for them.
@@ -351,11 +370,40 @@ impl TrackingService {
         Ok(self.view_of(Some(&*store)))
     }
 
+    /// Checks, stores and applies the OSC output settings. Invalid settings change
+    /// nothing.
+    pub fn set_output(&self, output: OutputSettings) -> Result<TrackingStateView, String> {
+        let output = output.normalized()?;
+
+        let mut guard = lock(&self.shared.store);
+        let store = usable(&mut guard)?;
+
+        store
+            .set_output(output.clone())
+            .map_err(|error| error.to_string())?;
+        self.shared.output.configure(output);
+
+        Ok(self.view_of(Some(&*store)))
+    }
+
+    /// Where each engine tick's outputs go. The engine calls it under its own lock,
+    /// which is why the sender's publish does no socket work.
+    pub fn output_sink(&self) -> OutputSink {
+        let shared = Arc::clone(&self.shared);
+
+        Arc::new(move |outputs: &Outputs| shared.output.publish(outputs))
+    }
+
     /// The state as the UI shows it, with the latest calibration swap.
     fn view_of(&self, store: Option<&ModelStore>) -> TrackingStateView {
         let swap = lock(&self.shared.swap).clone();
 
-        view(store, &self.shared.tracker, swap)
+        view(
+            store,
+            &self.shared.tracker,
+            swap,
+            self.shared.output.status(),
+        )
     }
 
     /// Switches a slot's calibration to its selected model's type, and counts a
@@ -378,10 +426,14 @@ impl TrackingService {
         Ok(())
     }
 
-    /// Ends the threads and frees the sessions.
+    /// Ends the threads and frees the sessions, then stops the OSC output.
     pub fn shutdown(&self) {
         if !self.shared.tracker.shutdown(SHUTDOWN_TIMEOUT) {
             tracing::warn!("a tracking thread did not end in time");
+        }
+
+        if !self.shared.output.stop(SHUTDOWN_TIMEOUT) {
+            tracing::warn!("the OSC output thread did not end in time");
         }
     }
 }
@@ -494,6 +546,7 @@ fn view(
     store: Option<&ModelStore>,
     tracker: &Tracker,
     calibration_swap: CalibrationSwapView,
+    output_status: OutputStatus,
 ) -> TrackingStateView {
     let defaults = TrackingSettings::default();
     let settings = store.map_or(&defaults, ModelStore::settings);
@@ -522,6 +575,8 @@ fn view(
         flips: settings.flips,
         axes,
         calibration_swap,
+        output: settings.output.clone(),
+        output_status,
     }
 }
 

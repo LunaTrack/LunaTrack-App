@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use calib::ItemCalib;
 use tracking::adapter::{Availability, ModelKind, TrackingSlot, axis_availability, items_of_slot};
+use tracking::osc::OutputSettings;
 use tracking::runtime;
 use tracking::store::{
     MAX_CPU_THREADS, ModelStore, Processor, SlotSettings, StoreError, read_model_file,
@@ -524,4 +525,41 @@ fn items_of_each_slot_are_disjoint_and_nonempty() {
         eye.len(),
         eye.iter().collect::<std::collections::BTreeSet<_>>().len()
     );
+}
+
+// Output settings are saved with the other settings, and come back as they were.
+#[test]
+fn output_settings_survive_a_reload() {
+    let dir = TempDir::new();
+    let mut store = store_in(&dir);
+    let output = OutputSettings {
+        enabled: true,
+        host: "10.0.0.2".to_owned(),
+        port: 9000,
+        prefix: "/tracking".to_owned(),
+    };
+
+    store.set_output(output.clone()).expect("output");
+
+    let (state, models) = dir.folders();
+    let reloaded = ModelStore::load(&state, &models);
+
+    assert_eq!(reloaded.settings().output, output);
+}
+
+// A stored output that fails the checks becomes the defaults, so a bad address is never sent to on start.
+#[test]
+fn invalid_stored_output_becomes_the_default() {
+    let dir = TempDir::new();
+    let (state, models) = dir.folders();
+    fs::create_dir_all(&state).expect("state folder");
+    fs::write(
+        state.join("tracking.json"),
+        r#"{"output": {"enabled": true, "host": "127.0.0.1", "port": 0, "prefix": ""}}"#,
+    )
+    .expect("write");
+
+    let store = ModelStore::load(&state, &models);
+
+    assert_eq!(store.settings().output, OutputSettings::default());
 }

@@ -5,10 +5,11 @@ import {
     removeModel,
     selectModel,
     setGazeFlips,
+    setOutputSettings,
     setSlotOptions,
     toError
 } from '../api/commands'
-import type { GazeFlips, ModelKind, Processor, TrackingSlot, TrackingState, TrackingStats } from '../api/types'
+import type { GazeFlips, ModelKind, OutputSettings, Processor, TrackingSlot, TrackingState, TrackingStats } from '../api/types'
 import { m } from '$lib/paraglide/messages'
 import { calibration } from './calibration.svelte'
 import { slotOfKind } from './tracking'
@@ -16,6 +17,9 @@ import { toasts } from './toast.svelte'
 
 /** How often the state and the statistics are read while someone watches. */
 export const POLL_MS = 1000
+
+/** The group an action error shows in: a tracker slot, or the output group. */
+export type ErrorGroup = TrackingSlot | 'output'
 
 /**
  * The toast for a calibration swap of a slot.
@@ -40,8 +44,8 @@ export class TrackingStore {
     /** The message of the last failure, or null. */
     error = $state<string | null>(null)
 
-    /** The slot the failure belongs to, so only its group shows it; null for a poll failure or a whole-page one. */
-    errorSlot = $state<TrackingSlot | null>(null)
+    /** The group the failure belongs to, so only that group shows it; null for a poll failure or a whole-page one. */
+    errorSlot = $state<ErrorGroup | null>(null)
 
     // Plain fields: nothing renders from these.
     #watchers = 0
@@ -121,10 +125,10 @@ export class TrackingStore {
     /**
      * Run an action and keep its result. A failure becomes the error, shown by the slot it belongs to.
      *
-     * @param slot The slot the action is about, or null when it is not about one.
+     * @param slot The group the action is about, or null when it is not about one.
      * @param action The command; it resolves with the new state, or null when nothing changed.
      */
-    async #run(slot: TrackingSlot | null, action: () => Promise<TrackingState | null>): Promise<void> {
+    async #run(slot: ErrorGroup | null, action: () => Promise<TrackingState | null>): Promise<void> {
         try {
             const next = await action()
 
@@ -189,6 +193,15 @@ export class TrackingStore {
      */
     setGazeFlips(flips: GazeFlips): Promise<void> {
         return this.#run('eye', () => setGazeFlips(flips))
+    }
+
+    /**
+     * Set where the tracking values are sent. A rejected value shows in the output group.
+     *
+     * @param output The new output settings.
+     */
+    setOutput(output: OutputSettings): Promise<void> {
+        return this.#run('output', () => setOutputSettings(output))
     }
 }
 

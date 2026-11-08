@@ -7,6 +7,8 @@ import type {
     Layout,
     ModelInfo,
     ModelKind,
+    OutputSettings,
+    OutputStatus,
     Processor,
     SlotView,
     TrackingSlot,
@@ -67,6 +69,7 @@ export function createTrackingHandlers(): Record<string, (args: Args) => unknown
     let flips: GazeFlips = { leftX: false, leftY: false, rightX: false, rightY: false }
     let counter = 0
     let swap: CalibrationSwap = { count: 0, slot: null, restored: false }
+    let output: OutputSettings = { enabled: false, host: '127.0.0.1', port: 8888, prefix: '' }
 
     // Bumped on every change of a slot, so a load that was overtaken does not mark the slot running
     const loads: Record<TrackingSlot, number> = { eye: 0, face: 0 }
@@ -109,6 +112,13 @@ export function createTrackingHandlers(): Record<string, (args: Args) => unknown
             )
         )
 
+    /** The output sends only while it is on and a model runs; the fake sends at a fixed rate. */
+    const outputStatusOf = (): OutputStatus => {
+        const running = (['eye', 'face'] as TrackingSlot[]).some(slot => slots[slot].state === 'running')
+
+        return output.enabled && running ? { sending: true, rateHz: 60, error: null } : { sending: false, rateHz: 0, error: null }
+    }
+
     const view = (): TrackingState => ({
         usable: true,
         models: [...models],
@@ -116,8 +126,19 @@ export function createTrackingHandlers(): Record<string, (args: Args) => unknown
         face: { ...slots.face },
         flips: { ...flips },
         axes: axesRows(),
-        calibrationSwap: { ...swap }
+        calibrationSwap: { ...swap },
+        output: { ...output },
+        outputStatus: outputStatusOf()
     })
+
+    /** The same checks as the backend, with the messages the user sees. */
+    const checkOutput = (next: OutputSettings) => {
+        if (!/^[^\s/]+$/.test(next.host)) throw 'the host must be a name or an address, without spaces or slashes'
+        if (!Number.isInteger(next.port) || next.port < 1 || next.port > 65535) throw 'the port must be from 1 to 65535'
+        if (next.prefix !== '' && (!next.prefix.startsWith('/') || /\s/.test(next.prefix))) {
+            throw 'the prefix must start with / and have no spaces'
+        }
+    }
 
     /** Where a running slot's model really runs: the GPU when asked for it, otherwise the CPU. */
     const providerOf = (processor: Processor) => (processor === 'gpu' ? 'directMl' : 'cpu')
@@ -229,6 +250,13 @@ export function createTrackingHandlers(): Record<string, (args: Args) => unknown
         },
         set_gaze_flips: args => {
             flips = { ...(args.flips as GazeFlips) }
+
+            return view()
+        },
+        set_output_settings: args => {
+            const next = { ...(args.output as OutputSettings) }
+            checkOutput(next)
+            output = next
 
             return view()
         }
