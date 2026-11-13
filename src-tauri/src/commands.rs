@@ -28,7 +28,7 @@ use tokio::sync::oneshot;
 
 use crate::calibration::{CalibrationEdit, CalibrationStats, LayoutInfo, LiveSnapshot};
 use crate::config::{
-    ConfigDomain, ConfigError, ConfigItem, ConfigKey, ConfigParamSpecs, RoiScaleResult,
+    ConfigDomain, ConfigError, ConfigItem, ConfigKey, ConfigParamSpecs, RestartResult,
 };
 use crate::settings::UiSettings;
 use crate::state::AppState;
@@ -400,17 +400,17 @@ pub async fn save_config(
     Ok(())
 }
 
-/// Changes a camera's crop scale and window, restarting capture if it runs.
+/// Applies capture values that need capture stopped (crop scale, turbo mode,
+/// frame rate target), or that disturb frames (crop window), restarting
+/// capture if it runs.
 #[tauri::command]
-pub async fn set_roi_scale(
+pub async fn set_capture_restarting(
     state: State<'_, AppState>,
-    camera: u8,
-    scale: i32,
-    x: i32,
-    y: i32,
-) -> Result<RoiScaleResult, ConfigError> {
+    items: Vec<ConfigItem>,
+) -> Result<RestartResult, ConfigError> {
     let client = config_client(&state)?;
-    let outcome = client.set_roi_scale(camera, scale, x, y).await?;
+    let entries = items.into_iter().map(ConfigEntry::from).collect();
+    let outcome = client.set_capture_restarting(entries).await?;
 
     Ok(outcome.into())
 }

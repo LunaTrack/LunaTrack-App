@@ -165,6 +165,20 @@ export function clampRoi(scale: number, x: number, y: number): { x: number; y: n
     }
 }
 
+/** Highest window top while the sensor skips every other row (`READOUT_MODE` 2). */
+export const ROI_SKIP_ROWS_MAX_Y = 12
+
+/**
+ * A window top as the sensor takes it while it skips every other row: up to 12, on an even row.
+ *
+ * @param y Requested top row.
+ */
+export function skipRowsY(y: number): number {
+    const limited = Math.min(ROI_SKIP_ROWS_MAX_Y, y)
+
+    return limited - (limited % 2)
+}
+
 /** One sensor register access, as `RAW_REG` packs it. */
 export interface RawRegister {
     page: number

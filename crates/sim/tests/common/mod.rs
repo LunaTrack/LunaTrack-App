@@ -171,7 +171,7 @@ impl Rig {
             discovery_target: disc.local_addr().expect("local addr"),
             discovery_interval_ms: 100,
             command_delay_ms: 20,
-            fps: 20.0,
+            fps: Some(20.0),
             ..SimConfig::default()
         };
         tweak(&mut config);

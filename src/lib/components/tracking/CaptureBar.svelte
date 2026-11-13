@@ -4,7 +4,6 @@
     import { m } from '$lib/paraglide/messages'
     import { Action } from '$lib/state/action.svelte'
     import { client } from '$lib/state/client.svelte'
-    import { frameRates } from '$lib/state/frames.svelte'
     import { captureAvailability } from '$lib/state/reducer'
     import { settings } from '$lib/state/settings.svelte'
     import { sessionSummary, statusLabel } from '$lib/state/status'
@@ -19,14 +18,7 @@
 
     const session = $derived(client.session?.state ?? null)
     const available = $derived(captureAvailability(session))
-    const summary = $derived(
-        sessionSummary(
-            client.session,
-            client.devices,
-            frameRates.fps,
-            client.stats?.streams.map(s => s.excluded)
-        )
-    )
+    const summary = $derived(sessionSummary(client.session, client.devices, client.stats?.streams))
 
     // A recovering session still has its device, so the controls stay and the status says what is going on.
     const hasDevice = $derived(session?.kind === 'connected' || session?.kind === 'recovering')

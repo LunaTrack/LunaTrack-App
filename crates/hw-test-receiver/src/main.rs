@@ -112,6 +112,7 @@ struct DiscardCounts {
     early_delimiter: u64,
     bad_delimiter: u64,
     bad_escape: u64,
+    sensor_line: u64,
 }
 
 impl DiscardCounts {
@@ -122,6 +123,7 @@ impl DiscardCounts {
             DiscardReason::EarlyDelimiter => &mut self.early_delimiter,
             DiscardReason::BadDelimiter => &mut self.bad_delimiter,
             DiscardReason::BadEscape => &mut self.bad_escape,
+            DiscardReason::SensorLine => &mut self.sensor_line,
         };
 
         *counter += 1;
@@ -133,6 +135,7 @@ impl DiscardCounts {
             + self.early_delimiter
             + self.bad_delimiter
             + self.bad_escape
+            + self.sensor_line
     }
 }
 
@@ -284,7 +287,7 @@ impl Receiver {
 
             println!(
                 "  stream {index}: {} records, lost {} order {} | {} frames, {:.1} fps | {} discards ({} frames): loss {} \
-                 too-many-pixels {} early-delimiter {} bad-delimiter {} bad-escape {}",
+                 too-many-pixels {} early-delimiter {} bad-delimiter {} bad-escape {} sensor-line {}",
                 stream.records,
                 stream.lost,
                 stream.out_of_order,
@@ -296,7 +299,8 @@ impl Receiver {
                 discards.too_many_pixels,
                 discards.early_delimiter,
                 discards.bad_delimiter,
-                discards.bad_escape
+                discards.bad_escape,
+                discards.sensor_line
             );
         }
     }

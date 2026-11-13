@@ -1,5 +1,13 @@
 import { untrack } from 'svelte'
-import { configParamSpecs, getConfig, readConfig, saveConfig, setConfig, setRoiScale, toConfigError } from '../api/commands'
+import {
+    configParamSpecs,
+    getConfig,
+    readConfig,
+    saveConfig,
+    setCaptureRestarting,
+    setConfig,
+    toConfigError
+} from '../api/commands'
 import type {
     ConfigDomain,
     ConfigError,
@@ -10,6 +18,7 @@ import type {
     ConfigScalar,
     DeviceEvent
 } from '../api/types'
+import { cameraTiming } from './cameraTiming.svelte'
 import { configKey, failureAction, LatestSender, mergeItems, offendingKey, PARAM_WILDCARD, type ConfigValues } from './config'
 
 /** The parameter table, fetched once from the backend. */
@@ -233,20 +242,22 @@ export class ConfigStore {
     }
 
     /**
-     * Change a camera's crop scale and window. Capture restarts if it runs.
+     * Apply values that need capture stopped, such as the crop scale, turbo mode and the frame rate. Capture stops around
+     * the change and starts again if it ran.
      *
+     * @param items The values, all or none.
      * @returns The failure of the change or of the restart, or null.
      */
-    async setScale(camera: number, scale: number, x: number, y: number): Promise<ConfigError | null> {
+    async setRestarting(items: readonly ConfigItem[]): Promise<ConfigError | null> {
         this.clearError()
         await this.settled()
 
         try {
-            const result = await setRoiScale(camera, scale, x, y)
+            const result = await setCaptureRestarting([...items])
 
             if (result.values !== null) this.adoptWrite(result.values)
 
-            if (result.setError !== null) return await this.fail([], result.setError)
+            if (result.setError !== null) return await this.fail(items, result.setError)
 
             this.error = result.restartError
 
@@ -441,6 +452,12 @@ export const config = {
  */
 export function onDeviceEvent(event: DeviceEvent): void {
     if (event.kind === 'ag32Rebooted') {
+        // The reboot reset the drift watchdog's margin along with the rest of the timing.
+        cameraTiming.clear()
+        config.capture.reloadIfShown()
+    } else if (event.kind === 'cameraTimingMargin') {
+        // The rows got longer, so FRAME_RATE changed too.
+        cameraTiming.add(event.camera)
         config.capture.reloadIfShown()
     } else if (event.domain === 0) {
         config.capture.reloadIfShown()
@@ -462,6 +479,8 @@ export function onReconnected(device: string | null): void {
         config.capture.forgetUnsaved()
         config.device.forgetUnsaved()
     }
+
+    cameraTiming.clear()
 
     lastDevice = device
 

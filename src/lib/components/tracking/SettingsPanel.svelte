@@ -1,7 +1,7 @@
 <script lang="ts">
     import { untrack } from 'svelte'
     import ConfigActions from '$lib/components/settings/ConfigActions.svelte'
-    import { CP, paramBlock } from '$lib/components/settings/params'
+    import { CP, paramBlock, turboOptions } from '$lib/components/settings/params'
     import ParamRows from '$lib/components/settings/ParamRows.svelte'
     import RawRegForm from '$lib/components/settings/RawRegForm.svelte'
     import SettingRow from '$lib/components/settings/SettingRow.svelte'
@@ -23,7 +23,9 @@
         resetItems,
         SENSOR_PARAMS
     } from './panelParams'
+    import FrameRateGroup from './FrameRateGroup.svelte'
     import { selectionOf, targetKeyOf } from './targets'
+    import TurboRow from './TurboRow.svelte'
 
     interface Props {
         /** The camera the panel shows (0 to 2), or null for the settings every camera shares. */
@@ -66,7 +68,8 @@
         { value: 'lower', label: m.tracking_target_lower() }
     ])
 
-    // Exposure and the view are what is worth a look first; the rest opens on demand.
+    // The frame rate, exposure and the view are what is worth a look first; the rest opens on demand.
+    let frameRateOpen = $state(true)
     let exposureOpen = $state(true)
     let imageOpen = $state(false)
     let sensorOpen = $state(false)
@@ -118,7 +121,11 @@
             selected === null ? captureParams(developer) : [...CAMERA_IMMEDIATE_PARAMS, ...(developer ? CAMERA_DEV_APPLIED : [])],
             selected ?? TARGET_GLOBAL,
             param => paramSpecs.of('capture', param),
-            spec => paramBlock('capture', spec, capture, aecOn) !== null
+            spec =>
+                paramBlock('capture', spec, capture, {
+                    aecOn,
+                    ...turboOptions(store.numeric.bind(store), selected ?? TARGET_GLOBAL)
+                }) !== null
         )
     )
 
@@ -165,6 +172,8 @@
             {/if}
         {:else if selected === null}
             <div class="rows">
+                <TurboRow {capture} disabled={draft.pending} />
+
                 <ParamRows
                     domain="capture"
                     {store}
@@ -177,6 +186,17 @@
                 />
             </div>
         {:else}
+            <Collapsible chevron="end" bind:open={frameRateOpen}>
+                {#snippet title()}{m.tracking_section_frame_rate()}{/snippet}
+
+                <!-- Keyed: the choice in progress belongs to the camera it was made for -->
+                {#key camera}
+                    <FrameRateGroup {camera} {capture} />
+                {/key}
+            </Collapsible>
+
+            <Separator />
+
             <Collapsible chevron="end" bind:open={exposureOpen}>
                 {#snippet title()}{m.tracking_section_exposure()}{/snippet}
 

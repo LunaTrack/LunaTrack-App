@@ -28,8 +28,7 @@ use protocol::{
     CONFIRM_VALUE, CaptureState, ConfigEntry, ConfigOp, Configure, ControlError, DeviceAction,
     DeviceId, DeviceInfo, EndingReason, Event, LogChunk, LogLevel as DeviceLevel, LogRead,
     MAX_IDENTITY_BYTES, ReasonCode, RequestKind, SessionEntry, SessionId, SessionPage,
-    StatusResult, UpdateBegin, UpdateStatus, UpdateTicket, capture_param, device_param,
-    validate_device_key,
+    StatusResult, UpdateBegin, UpdateStatus, UpdateTicket, device_param, validate_device_key,
 };
 use sha2::{Digest, Sha256};
 use tokio::sync::{MutexGuard, broadcast};
@@ -47,7 +46,7 @@ use crate::events::{
     LogLine, SessionState, SessionView, StatsView, StreamStatsView,
 };
 use crate::firmware;
-use crate::receiver::{DataReceiver, ReceiverSnapshot};
+use crate::receiver::DataReceiver;
 use crate::registry::{KnownDevice, Registry, format_device_id};
 use crate::stored_logs::{self, AreaKey, JoinedLine, LineJoiner, PushCollector, PushedArea};
 use crate::supervisor;
@@ -72,9 +71,9 @@ fn ms(value: u64) -> Duration {
     Duration::from_millis(value)
 }
 
-/// What [`Client::set_roi_scale`] did once capture was out of the way.
+/// What [`Client::set_capture_restarting`] did once capture was out of the way.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RoiScaleOutcome {
+pub struct RestartOutcome {
     /// The values now in effect, or why the device refused them.
     pub set: Result<Configure, ClientError>,
 
@@ -163,11 +162,23 @@ struct Published {
     session: Option<SessionView>,
 }
 
-/// Counter values at the previous stats tick, for rates.
+/// The counters of all streams at one stats tick.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct RateSample {
+    pub at: Instant,
+
+    /// Records seen per stream: released, duplicate and stale.
+    pub records: [u64; 3],
+
+    /// Frames decoded per stream.
+    pub decoded: [u64; 3],
+}
+
+/// The counters at the start of the current rate period and the rates the
+/// last full period gave.
 #[derive(Default)]
 pub(crate) struct RateState {
-    pub at: Option<Instant>,
-    pub previous: ReceiverSnapshot,
+    pub period_start: Option<RateSample>,
     pub records_per_s: [f32; 3],
     pub decode_fps: [f32; 3],
 }
@@ -546,28 +557,21 @@ impl Client {
         Ok(reply)
     }
 
-    /// Changes a camera's crop: `ROI_SCALE`, which needs capture stopped, and the
-    /// window. Moving the window during capture is allowed but corrupts frames
-    /// for a moment, which reads as loss, so a move comes here too. Running
-    /// capture is stopped and started again around the `SET`, even when the
-    /// device refuses it.
+    /// Sets capture parameters that need capture stopped (`ROI_SCALE`,
+    /// `TURBO_ENABLE`, `FPS_TARGET`, `FPS_UNLOCK`) or that corrupt frames for a
+    /// moment, which reads as loss (moving the ROI window). Running capture is
+    /// stopped and started again around the `SET`, even when the device
+    /// refuses it.
     ///
     /// The error is the failed `STOP`, in which case nothing else was sent.
-    pub async fn set_roi_scale(
+    pub async fn set_capture_restarting(
         &self,
-        camera: u8,
-        scale: i32,
-        x: i32,
-        y: i32,
-    ) -> Result<RoiScaleOutcome, ClientError> {
+        entries: Vec<ConfigEntry>,
+    ) -> Result<RestartOutcome, ClientError> {
         self.inner
-            .set_roi_scale(Configure {
+            .set_restarting(Configure {
                 op: ConfigOp::Set,
-                entries: vec![
-                    ConfigEntry::numeric(capture_param::ROI_SCALE, camera, scale),
-                    ConfigEntry::numeric(capture_param::ROI_X, camera, x),
-                    ConfigEntry::numeric(capture_param::ROI_Y, camera, y),
-                ],
+                entries,
             })
             .await
     }
@@ -2155,6 +2159,29 @@ impl Inner {
                 &format!("{} (fault {fault})", camera_fault_name(*fault)),
             ),
 
+            // The AG32 widened a camera's blanking to keep its timing safe; the
+            // camera stays in capture, so this is news, not a fault.
+            Event::CameraTimingMargin {
+                camera,
+                hblank,
+                steps,
+            } if usize::from(*camera) < CAMERAS => {
+                self.log(
+                    LogLevel::Warn,
+                    format!(
+                        "camera {camera} needed more timing margin: horizontal blanking now \
+                         {hblank} (step {steps}); its frame rate may be lower"
+                    ),
+                );
+                let _ = self
+                    .events
+                    .send(ClientEvent::Device(DeviceEvent::CameraTimingMargin {
+                        camera: *camera,
+                        hblank: *hblank,
+                        steps: *steps,
+                    }));
+            }
+
             Event::UpdateProgress(status) => {
                 lock(&self.session).latest_update = Some(status.clone());
             }
@@ -2370,9 +2397,9 @@ impl Inner {
         }
     }
 
-    /// Runs a `SET` of `ROI_SCALE` between a `STOP` and a `START`, holding the
-    /// state lock so no other capture change can interleave.
-    async fn set_roi_scale(&self, request: Configure) -> Result<RoiScaleOutcome, ClientError> {
+    /// Runs a capture `SET` between a `STOP` and a `START`, holding the state
+    /// lock so no other capture change can interleave.
+    async fn set_restarting(&self, request: Configure) -> Result<RestartOutcome, ClientError> {
         let (conn, generation) = self.require_connection(false)?;
 
         let is_running = || {
@@ -2423,7 +2450,7 @@ impl Inner {
             None
         };
 
-        Ok(RoiScaleOutcome { set, restart })
+        Ok(RestartOutcome { set, restart })
     }
 
     /// Takes the device name from a configure reply, for this run and the

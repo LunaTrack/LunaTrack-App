@@ -102,7 +102,7 @@ pub fn start_sim(
         discovery_interval_ms: 200,
         command_delay_ms: 20,
         idle_timeout_ms: 1500,
-        fps: 20.0,
+        fps: Some(20.0),
         session_store: store,
         ..SimConfig::default()
     };

@@ -5,7 +5,7 @@ import { listenClientEvents } from '../api/events'
 import { subscribeFrames, unsubscribeFrames } from '../api/frames'
 import { app } from './app.svelte'
 import { client } from './client.svelte'
-import { pushFrame, startRateTimer } from './frames.svelte'
+import { pushFrame } from './frames.svelte'
 import { settings } from './settings.svelte'
 
 /** The startup steps in the order they run. */
@@ -43,7 +43,6 @@ class StartupStore {
     private disposed = false
     private unlisten: (() => void) | undefined
     private subscribed = false
-    private stopTimer: (() => void) | undefined
 
     get step(): StartupStep {
         return STARTUP_STEPS[this.stepIndex]
@@ -56,9 +55,6 @@ class StartupStore {
 
     /** Run the sequence; call once from the root layout. */
     start(): void {
-        // The fps figures must be ready for the first frames.
-        this.stopTimer = startRateTimer()
-
         const slowTimer = setTimeout(() => (this.slow = true), SPLASH_DELAY_MS)
 
         this.run()
@@ -66,11 +62,10 @@ class StartupStore {
             .finally(() => clearTimeout(slowTimer))
     }
 
-    /** Undo what the sequence set up: listener, rate timer and frame subscription. */
+    /** Undo what the sequence set up: listener and frame subscription. */
     dispose(): void {
         this.disposed = true
         this.unlisten?.()
-        this.stopTimer?.()
 
         // Best effort: the backend also forgets a channel whose webview is gone.
         if (this.subscribed) unsubscribeFrames().catch(() => {})

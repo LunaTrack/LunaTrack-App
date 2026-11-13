@@ -194,8 +194,9 @@ pub struct SimConfig {
     /// Session store file; `None` keeps sessions in memory only.
     pub session_store: Option<PathBuf>,
 
-    /// Frames per second per camera.
-    pub fps: f32,
+    /// Frames per second of every camera, overriding the rate the camera's
+    /// timing gives. `None` follows each camera's `FRAME_RATE`.
+    pub fps: Option<f32>,
 
     /// How each of the three cameras behaves.
     pub cameras: [CameraBehavior; 3],
@@ -247,7 +248,7 @@ impl Default for SimConfig {
             )),
             discovery_interval_ms: 1000,
             session_store: None,
-            fps: 30.0,
+            fps: None,
             cameras: [CameraBehavior::default(); 3],
             command_delay_ms: 30,
             idle_timeout_ms: 5000,
@@ -270,7 +271,9 @@ impl SimConfig {
         if self.name.len() > MAX_NAME_BYTES {
             return Err(SimError::Config("name is longer than 32 bytes"));
         }
-        if !(self.fps.is_finite() && self.fps > 0.0 && self.fps <= 1000.0) {
+        if let Some(fps) = self.fps
+            && !(fps.is_finite() && fps > 0.0 && fps <= 1000.0)
+        {
             return Err(SimError::Config("fps must be in (0, 1000]"));
         }
         if self.discovery_interval_ms == 0 {

@@ -1,5 +1,6 @@
-import type { ConfigItem, ConfigParamSpec } from '$lib/api/types'
+import type { ConfigItem, ConfigKey, ConfigParamSpec } from '$lib/api/types'
 import { CP, paramsOf } from '$lib/components/settings/params'
+import { TARGET_GLOBAL } from '$lib/state/config'
 
 /** Exposure: what the sensor collects. Flicker belongs here, since it only works with automatic exposure. */
 export const EXPOSURE_PARAMS: readonly number[] = [CP.AEC_ENABLE, CP.AEC_TARGET, CP.GAIN, CP.EXPOSURE_US, CP.ANTI_BANDING]
@@ -18,6 +19,40 @@ export const CAMERA_DEV_APPLIED = paramsOf('capture', 'camera', 'apply', true)
 
 /** Developer parameters of a camera that only report (chip ID). */
 export const CAMERA_DEV_READ_ONLY = paramsOf('capture', 'camera', 'readOnly', true)
+
+/**
+ * The figures a camera reports about its frame rate, which a change of turbo mode, frame rate or crop scale moves.
+ *
+ * @param cameras The cameras to read.
+ */
+export function frameRateKeys(cameras: readonly number[]): ConfigKey[] {
+    return cameras.flatMap(target => [CP.FRAME_RATE, CP.FRAME_RATE_MAX, CP.READOUT_MODE].map(param => ({ param, target })))
+}
+
+/**
+ * What turbo mode changes: the frame rate figures of every camera, and the camera clock it takes over.
+ *
+ * @param cameras The cameras to read.
+ */
+export function turboKeys(cameras: readonly number[]): ConfigKey[] {
+    return [...frameRateKeys(cameras), { param: CP.XCLK_KHZ, target: TARGET_GLOBAL }]
+}
+
+/**
+ * A crop window as one request, so the scale and the window change together.
+ *
+ * @param camera Camera 0 to 2.
+ * @param scale `ROI_SCALE`.
+ * @param x Left column.
+ * @param y Top row.
+ */
+export function roiItems(camera: number, scale: number, x: number, y: number): ConfigItem[] {
+    return [
+        { param: CP.ROI_SCALE, target: camera, value: scale },
+        { param: CP.ROI_X, target: camera, value: x },
+        { param: CP.ROI_Y, target: camera, value: y }
+    ]
+}
 
 /**
  * The settings every camera shares, for the Global target: the ordinary ones, and in developer mode the low-level ones.

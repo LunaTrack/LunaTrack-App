@@ -35,8 +35,8 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use codec::{
-    LossPolicy, PipelineEvent, ReceiveFront, RestartReason, StreamPipeline, StreamStats,
-    event_stream,
+    DiscardReason, LossPolicy, PipelineEvent, ReceiveFront, RestartReason, StreamPipeline,
+    StreamStats, event_stream,
 };
 use protocol::{
     DataError, DataKey, DataRecord, PushOutcome, SequencerConfig, SequencerEvent, SequencerStats,
@@ -995,14 +995,26 @@ impl Worker {
                     if let Some(kind) = kind
                         && let Some(suppressed) = self.throttle.allow(kind)
                     {
-                        tracing::debug!(
-                            stream = self.stream,
-                            epoch = run.epoch,
-                            ?reason,
-                            frames,
-                            suppressed,
-                            "decoder discarded frames"
-                        );
+                        // A bad sensor line is a camera timing fault, not
+                        // Wi-Fi loss, so it is worth a warning.
+                        if reason == DiscardReason::SensorLine {
+                            tracing::warn!(
+                                stream = self.stream,
+                                epoch = run.epoch,
+                                frames,
+                                suppressed,
+                                "decoder discarded a frame with a bad sensor line"
+                            );
+                        } else {
+                            tracing::debug!(
+                                stream = self.stream,
+                                epoch = run.epoch,
+                                ?reason,
+                                frames,
+                                suppressed,
+                                "decoder discarded frames"
+                            );
+                        }
                     }
                 }
 

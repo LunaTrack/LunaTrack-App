@@ -82,7 +82,7 @@ use Kind::{Camera, Global, Text};
 
 /// Capture domain (`CONFIGURE_CAPTURE`).
 pub const CAPTURE_PARAMS: &[ParamDef] = &[
-    ParamDef::new(cp::XCLK_KHZ, "XCLK_KHZ", Global, 10_000, 28_000, 24_000).stopped(),
+    ParamDef::new(cp::XCLK_KHZ, "XCLK_KHZ", Global, 10_000, 28_000, 24_615).stopped(),
     ParamDef::new(
         cp::LED_PWM_HZ,
         "LED_PWM_HZ",
@@ -92,6 +92,7 @@ pub const CAPTURE_PARAMS: &[ParamDef] = &[
         20_000,
     ),
     ParamDef::new(cp::LED_POLICY, "LED_POLICY", Global, 0, 2, 1),
+    ParamDef::new(cp::TURBO_ENABLE, "TURBO_ENABLE", Global, 0, 1, 0).stopped(),
     ParamDef::new(cp::LED_DUTY, "LED_DUTY", Camera, 0, 1000, 0),
     ParamDef::new(cp::FLIP_X, "FLIP_X", Camera, 0, 1, 0),
     ParamDef::new(cp::FLIP_Y, "FLIP_Y", Camera, 0, 1, 0),
@@ -109,9 +110,12 @@ pub const CAPTURE_PARAMS: &[ParamDef] = &[
     ParamDef::new(cp::DENOISE, "DENOISE", Camera, 0, 7, 1),
     // Only 0, 50 and 60 are valid; `in_range` checks the gaps.
     ParamDef::new(cp::ANTI_BANDING, "ANTI_BANDING", Camera, 0, 60, 0),
-    ParamDef::new(cp::VBLANK_ROWS, "VBLANK_ROWS", Camera, 0, 4095, 12).stopped(),
-    ParamDef::new(cp::HBLANK_PIXELS, "HBLANK_PIXELS", Camera, 64, 4095, 306).stopped(),
+    ParamDef::new(cp::VBLANK_ROWS, "VBLANK_ROWS", Camera, 5, 4095, 12).stopped(),
+    ParamDef::new(cp::HBLANK_PIXELS, "HBLANK_PIXELS", Camera, 84, 4095, 306).stopped(),
     ParamDef::new(cp::TEST_PATTERN, "TEST_PATTERN", Camera, 0, 1, 0),
+    // 1 to 29 are refused, and above 60 needs FPS_UNLOCK; `in_range` checks the gap.
+    ParamDef::new(cp::FPS_TARGET, "FPS_TARGET", Camera, 0, 200, 0).stopped(),
+    ParamDef::new(cp::FPS_UNLOCK, "FPS_UNLOCK", Camera, 0, 1, 0).stopped(),
     ParamDef::new(cp::RAW_REG, "RAW_REG", Camera, 0, RAW_REG_MAX, 0),
     ParamDef::new(
         cp::ACTUAL_EXPOSURE_US,
@@ -124,6 +128,9 @@ pub const CAPTURE_PARAMS: &[ParamDef] = &[
     .read_only(),
     ParamDef::new(cp::ACTUAL_GAIN, "ACTUAL_GAIN", Camera, 0, 0, 0).read_only(),
     ParamDef::new(cp::CHIP_ID, "CHIP_ID", Camera, 0, 0, 0).read_only(),
+    ParamDef::new(cp::FRAME_RATE, "FRAME_RATE", Camera, 0, 0, 0).read_only(),
+    ParamDef::new(cp::FRAME_RATE_MAX, "FRAME_RATE_MAX", Camera, 0, 0, 0).read_only(),
+    ParamDef::new(cp::READOUT_MODE, "READOUT_MODE", Camera, 0, 0, 0).read_only(),
 ];
 
 /// Device domain (`CONFIGURE_DEVICE`). `CONFIRM` is not a setting and is

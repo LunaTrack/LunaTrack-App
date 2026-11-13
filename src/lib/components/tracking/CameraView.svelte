@@ -4,7 +4,8 @@
     import { FRAME_SIDE } from '$lib/api/frames'
     import { m } from '$lib/paraglide/messages'
     import { FramePainter } from '$lib/render'
-    import { FrameReader, frameRates, viewHold } from '$lib/state/frames.svelte'
+    import { client } from '$lib/state/client.svelte'
+    import { FrameReader, viewHold } from '$lib/state/frames.svelte'
     import { settings } from '$lib/state/settings.svelte'
 
     interface Props {
@@ -23,7 +24,8 @@
     let live = $state(false)
 
     const paused = $derived(viewHold.held)
-    const fps = $derived(Math.round(frameRates.fps[stream] ?? 0))
+    // The backend's figure: the pictures that reach the page are thinned to 30 a second, whatever the camera runs at.
+    const fps = $derived(Math.round(client.stats?.streams[stream]?.decodeFps ?? 0))
 
     $effect(() => {
         const ctx = canvas?.getContext('2d')

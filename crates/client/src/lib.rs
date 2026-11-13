@@ -45,5 +45,5 @@ pub use firmware::{ImageRefusal, firmware_identity, inspect_image};
 pub use registry::{
     KnownDevice, Registry, format_device_id, format_session_id, parse_device_id, parse_session_id,
 };
-pub use session::{Client, RoiScaleOutcome};
+pub use session::{Client, RestartOutcome};
 pub use update::UpdatePhase;

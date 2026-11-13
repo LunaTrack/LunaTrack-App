@@ -868,7 +868,7 @@ impl Server {
         }
         self.conn = None;
 
-        self.shared.set_run(None, None);
+        self.shared.set_run(None, None, [0.0; 3]);
         self.no_frames_due = None;
         self.shared.stat(|s| {
             s.connected = false;

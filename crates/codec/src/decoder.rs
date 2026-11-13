@@ -50,6 +50,10 @@ pub enum DiscardReason {
 
     /// An escape word carried a value that no encoder produces.
     BadEscape,
+
+    /// The FPGA saw a sensor line of the wrong length in this frame and ended
+    /// it with the long delimiter, so its content is shifted or stale.
+    SensorLine,
 }
 
 /// What the decoder reports for the stream, in stream order.
@@ -108,6 +112,10 @@ enum State {
 
     /// Reading the second delimiter word.
     DelimiterTail { bits: u32, value: u32 },
+
+    /// Reading the third word of the long delimiter (`0x0000 0x0000 0x0001`)
+    /// that ends a frame the FPGA flagged bad.
+    BadFrameTail { bits: u32, value: u32 },
 }
 
 /// Decodes one camera's bit stream chunk by chunk.
@@ -406,6 +414,24 @@ impl StreamDecoder {
                     };
                 } else if value == u32::from(DELIMITER_SECOND_WORD) {
                     self.finish_frame(events);
+                } else if value == u32::from(DELIMITER_FIRST_WORD) {
+                    // A second zero word: the long delimiter of a bad frame.
+                    self.state = State::BadFrameTail { bits: 0, value: 0 };
+                } else {
+                    self.discard(DiscardReason::BadDelimiter);
+                }
+            }
+
+            State::BadFrameTail { bits, value } => {
+                let value = (value << 1) | bit;
+
+                if bits + 1 < ESCAPE_BITS {
+                    self.state = State::BadFrameTail {
+                        bits: bits + 1,
+                        value,
+                    };
+                } else if value == u32::from(DELIMITER_SECOND_WORD) {
+                    self.finish_bad_frame(events);
                 } else {
                     self.discard(DiscardReason::BadDelimiter);
                 }
@@ -443,6 +469,22 @@ impl StreamDecoder {
                 frames: 1,
             });
         }
+
+        self.start_frame();
+    }
+
+    /// Handles a complete long delimiter: the frame is dropped, but the
+    /// delimiter is a valid start of the next frame, so the decoder stays synced.
+    fn finish_bad_frame(&mut self, events: &mut Vec<DecodeEvent>) {
+        // A full bad frame still tells how long frames are for the loss estimate.
+        if self.pos == FRAME_PIXELS {
+            self.record_frame_length(self.frame_bits);
+        }
+
+        events.push(DecodeEvent::Discarded {
+            reason: DiscardReason::SensorLine,
+            frames: 1,
+        });
 
         self.start_frame();
     }

@@ -11,7 +11,8 @@ import {
     packRawReg,
     rawRegValue,
     roiArea,
-    roiCentre
+    roiCentre,
+    skipRowsY
 } from './config'
 
 /** A sender whose requests stay open until the test answers them. */
@@ -165,5 +166,15 @@ describe('RAW_REG', () => {
     it('packs page, register and value as the spec lays them out', () => {
         expect(packRawReg({ page: 1, register: 0xd3, value: 0x40 })).toBe(0x1d340)
         expect(rawRegValue(0x1d340)).toBe(0x40)
+    })
+})
+
+describe('skipRowsY', () => {
+    // Property: with rows skipped the sensor takes a window top only up to 12, rounded down to even.
+    it('limits the window top to 12 and rounds it down to an even row', () => {
+        expect(skipRowsY(0)).toBe(0)
+        expect(skipRowsY(7)).toBe(6)
+        expect(skipRowsY(12)).toBe(12)
+        expect(skipRowsY(16)).toBe(12)
     })
 })

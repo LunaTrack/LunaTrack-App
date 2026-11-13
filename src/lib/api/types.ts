@@ -197,8 +197,12 @@ export type ClientEvent =
     | { type: 'log'; data: LogLine }
     | { type: 'device'; data: DeviceEvent }
 
-/** A device notice that makes shown settings stale. */
-export type DeviceEvent = { kind: 'configChanged'; domain: number } | { kind: 'ag32Rebooted' }
+/** A device notice that makes shown settings stale, or that says a camera's timing changed. */
+export type DeviceEvent =
+    | { kind: 'configChanged'; domain: number }
+    | { kind: 'ag32Rebooted' }
+    // The drift watchdog lengthened a camera's rows because its image started to drift, so its frame rate may be lower.
+    | { kind: 'cameraTimingMargin'; camera: number; hblank: number; steps: number }
 
 /** The two configure requests. */
 export type ConfigDomain = 'capture' | 'device'
@@ -247,8 +251,8 @@ export interface ConfigParamSpecs {
     device: ConfigParamSpec[]
 }
 
-/** Result of `set_roi_scale`: the change and the restart can fail separately. */
-export interface RoiScaleResult {
+/** Result of `set_capture_restarting`: the change and the restart can fail separately. */
+export interface RestartResult {
     values: ConfigItem[] | null
     setError: ConfigError | null
     restartError: ConfigError | null

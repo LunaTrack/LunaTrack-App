@@ -341,7 +341,7 @@ impl Server {
             _ => CaptureState::Starting,
         };
         self.shared.stat(|s| s.capture_state = state);
-        self.shared.set_run(None, None);
+        self.shared.set_run(None, None, [0.0; 3]);
     }
 
     /// Completes a pending state change once its delay has elapsed.
@@ -376,7 +376,11 @@ impl Server {
                     sent = s.records_sent.iter().sum::<u64>();
                 });
                 self.run_baseline = sent;
-                self.shared.set_run(Some((epoch, data_addr)), data_key);
+                // The rates are read here: the parameters that decide them
+                // change only while capture is stopped.
+                let rates = self.params.frame_rates();
+                self.shared
+                    .set_run(Some((epoch, data_addr)), data_key, rates);
 
                 // Silent cameras are noticed once, a moment after the start.
                 let silent = (0..self.cameras.len()).any(|camera| {

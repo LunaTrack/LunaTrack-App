@@ -5,7 +5,8 @@
 //! continuous bit stream. Bits are appended MSB first, every 16 bits form a
 //! halfword, and halfwords are serialized little-endian. A frame is a series of
 //! Rice codewords followed by an in-band delimiter (`0x0000`, `0x0001`) that
-//! sits at an arbitrary bit offset. Frames are never padded.
+//! sits at an arbitrary bit offset. Frames are never padded. A frame the FPGA
+//! flagged bad ends with the long delimiter (`0x0000`, `0x0000`, `0x0001`).
 //!
 //! - [`StreamDecoder`] turns chunks of that stream into [`Frame`]s and recovers
 //!   from loss by hunting for the next delimiter.
