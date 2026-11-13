@@ -17,7 +17,6 @@
             { "id": "x", "label": "calib_axis_x", "domain": "signed", "centerable": true },
             { "id": "y", "label": "calib_axis_y", "domain": "signed", "centerable": true }
           ],
-          "lrSync": true,
           "gazeView": true,
           "actions": [
             { "kind": "recenter" },

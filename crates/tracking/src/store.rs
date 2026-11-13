@@ -172,6 +172,10 @@ pub struct TrackingSettings {
 
     /// Where calibrated values are sent over OSC, and whether they are.
     pub output: OutputSettings,
+
+    /// Whether NEXT eyelid calibrations were cleared for the squeeze change. NEXT
+    /// lids now count a squeeze, so calibrations from before no longer fit.
+    pub next_lid_squeeze: bool,
 }
 
 /// Reads a model file and checks that its slot can run it. Refuses a file over
@@ -354,6 +358,30 @@ impl ModelStore {
         next.output = output;
 
         self.commit(next)
+    }
+
+    /// Finishes the one-time NEXT eyelid clearing: drops the saved eyelid of the NEXT
+    /// type and records that the clearing ran. Returns whether a saved eyelid was
+    /// dropped. The caller clears the live eyelid first, so a failure here leaves the
+    /// flag unset and the clearing runs again on the next start.
+    pub fn finish_next_lid_squeeze(&mut self) -> Result<bool, StoreError> {
+        let mut next = self.settings.clone();
+
+        let stash = next
+            .calibration_stash
+            .entry(ModelKind::EtvrNext)
+            .or_default();
+        let dropped = stash.remove("eyelid").is_some();
+
+        if stash.is_empty() {
+            next.calibration_stash.remove(&ModelKind::EtvrNext);
+        }
+
+        next.next_lid_squeeze = true;
+
+        self.commit(next)?;
+
+        Ok(dropped)
     }
 
     /// The model a slot runs, if it has one.

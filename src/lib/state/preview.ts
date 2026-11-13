@@ -19,6 +19,12 @@ export function targetKey(edit: CalibrationEdit): string {
         case 'lrSync':
             return `lrSync:${edit.item}`
 
+        case 'maxDivergence':
+            return `maxDivergence:${edit.item}`
+
+        case 'eye':
+            return 'eye'
+
         case 'global':
             return 'global'
 

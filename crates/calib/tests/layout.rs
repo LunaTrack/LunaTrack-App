@@ -26,7 +26,8 @@ fn embedded_layout_parses_and_validates() {
     assert_eq!(layout.groups.len(), 6);
 
     let gaze = layout.item("gaze").expect("gaze item");
-    assert!(gaze.lr_sync && gaze.gaze_view);
+    // Gaze has no L/R sync: the eye post stage blends the two eyes instead.
+    assert!(!gaze.lr_sync && gaze.gaze_view);
     assert_eq!(gaze.sides.len(), 2);
     assert!(
         gaze.axes

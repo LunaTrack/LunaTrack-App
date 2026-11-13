@@ -190,7 +190,9 @@ pub fn run() {
 
             match app.path().app_local_data_dir() {
                 // Models live outside the roaming config folder, which holds only settings.
-                Ok(dir) => state.tracking().start(dir.join("models")),
+                Ok(dir) => state
+                    .tracking()
+                    .start(dir.join("models"), state.calibration()),
                 Err(error) => {
                     tracing::error!(
                         "cannot find the app data folder, so tracking stays off: {error}"

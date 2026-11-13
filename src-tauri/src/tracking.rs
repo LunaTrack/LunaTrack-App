@@ -4,7 +4,9 @@
 //! Every method that touches the store or reads a file blocks, so the commands run
 //! them on a blocking thread.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -139,6 +141,10 @@ pub struct TrackingStateView {
 
     /// What the OSC output is doing.
     pub output_status: OutputStatus,
+
+    /// True when this run cleared the NEXT eyelid calibration, because NEXT lids now
+    /// count a squeeze. The UI asks the user to calibrate the eyelids again.
+    pub eyelid_reset: bool,
 }
 
 /// Timings of both slots.
@@ -161,6 +167,9 @@ struct Shared {
 
     /// Sends calibrated values over OSC. Its thread runs only once `start` spawns it.
     output: OscSender,
+
+    /// Set by `start` when it cleared the NEXT eyelid calibration; not saved.
+    eyelid_reset: AtomicBool,
 }
 
 /// Owns the tracker and the model store for the app's lifetime.
@@ -180,6 +189,7 @@ impl TrackingService {
                 store: Mutex::new(None),
                 swap: Mutex::default(),
                 output: OscSender::new(),
+                eyelid_reset: AtomicBool::new(false),
             }),
             state_dir: state_dir.to_path_buf(),
         };
@@ -199,7 +209,10 @@ impl TrackingService {
     /// Starts the threads, opens the stored settings in `models_dir`, and loads the
     /// selected models. Does nothing without a state folder: the service then stays
     /// unusable.
-    pub fn start(&self, models_dir: PathBuf) {
+    ///
+    /// `calibration` is the one the eye items live in, which the one-time NEXT eyelid
+    /// clearing may reset.
+    pub fn start(&self, models_dir: PathBuf, calibration: &CalibrationService) {
         if self.state_dir.as_os_str().is_empty() {
             return;
         }
@@ -211,6 +224,10 @@ impl TrackingService {
 
         let mut store = ModelStore::load(&self.state_dir, &models_dir);
         adopt_selected_kinds(&mut store);
+
+        let cleared = clear_next_eyelid(&mut store, calibration);
+        self.shared.eyelid_reset.store(cleared, Ordering::Relaxed);
+
         self.shared.tracker.set_flips(store.settings().flips);
 
         if let Err(error) = self.shared.output.spawn() {
@@ -403,6 +420,7 @@ impl TrackingService {
             &self.shared.tracker,
             swap,
             self.shared.output.status(),
+            self.shared.eyelid_reset.load(Ordering::Relaxed),
         )
     }
 
@@ -470,6 +488,38 @@ fn adopt_selected_kinds(store: &mut ModelStore) {
             tracing::warn!("cannot record the calibration type of the {slot:?} slot: {error}");
         }
     }
+}
+
+/// Clears the NEXT eyelid calibration once, after the squeeze change. Saved NEXT
+/// eyelid values were made on the old scale, which a squint didn't reach, so they no
+/// longer fit. The saved eyelid is dropped in any case, and the live one is reset
+/// when NEXT is the calibrated type. Runs once: the store records it.
+///
+/// Returns whether a calibration was cleared in this run.
+fn clear_next_eyelid(store: &mut ModelStore, calibration: &CalibrationService) -> bool {
+    if store.settings().next_lid_squeeze {
+        return false;
+    }
+
+    let live = store.calibrated(TrackingSlot::Eye) == Some(ModelKind::EtvrNext);
+    let saved = store
+        .stashed(ModelKind::EtvrNext)
+        .is_some_and(|items| items.contains_key("eyelid"));
+
+    if live {
+        // A failed reset leaves the flag unset, so the next start tries again.
+        if let Err(error) = calibration.swap_items(&["eyelid"], &BTreeMap::new()) {
+            tracing::warn!("cannot clear the NEXT eyelid calibration: {error}");
+
+            return false;
+        }
+    }
+
+    if let Err(error) = store.finish_next_lid_squeeze() {
+        tracing::warn!("cannot record the NEXT eyelid clearing: {error}");
+    }
+
+    live || saved
 }
 
 /// Makes a slot's calibration match the type of its selected model. A slot's first
@@ -547,6 +597,7 @@ fn view(
     tracker: &Tracker,
     calibration_swap: CalibrationSwapView,
     output_status: OutputStatus,
+    eyelid_reset: bool,
 ) -> TrackingStateView {
     let defaults = TrackingSettings::default();
     let settings = store.map_or(&defaults, ModelStore::settings);
@@ -577,6 +628,7 @@ fn view(
         calibration_swap,
         output: settings.output.clone(),
         output_status,
+        eyelid_reset,
     }
 }
 

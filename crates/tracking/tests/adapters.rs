@@ -327,9 +327,12 @@ fn next_reads_channels_and_curves_in_order() {
         tolerance,
         "left squeeze",
     );
+    // The lid is scaled down by its eye's squeeze, so a squint reads as more closed.
+    let squeeze_left =
+        value(&values, CameraRole::LeftEye, "squeeze", "left", "amount").expect("left squeeze");
     assert_close(
         value(&values, CameraRole::LeftEye, "eyelid", "left", "openness"),
-        150.0,
+        150.0 * (1.0 - squeeze_left),
         tolerance,
         "left lid",
     );
@@ -353,9 +356,11 @@ fn next_reads_channels_and_curves_in_order() {
         tolerance,
         "right squeeze",
     );
+    let squeeze_right =
+        value(&values, CameraRole::RightEye, "squeeze", "right", "amount").expect("right squeeze");
     assert_close(
         value(&values, CameraRole::RightEye, "eyelid", "right", "openness"),
-        50.0,
+        50.0 * (1.0 - squeeze_right),
         tolerance,
         "right lid",
     );
@@ -409,6 +414,14 @@ fn next_missing_eye_is_black() {
         0.0,
         1e-6,
         "left squeeze with a black right eye",
+    );
+
+    // With no squeeze from the black eye, the lid keeps its own value.
+    assert_close(
+        value(&values, CameraRole::LeftEye, "eyelid", "left", "openness"),
+        150.0,
+        0.02,
+        "left lid with a black right eye",
     );
 }
 

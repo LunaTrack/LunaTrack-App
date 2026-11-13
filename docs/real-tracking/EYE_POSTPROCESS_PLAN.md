@@ -1,4 +1,4 @@
-# Eye post-processing plan
+# Eye post-processing plan (E1-E3 done; tuning waits for real captures)
 
 Decided 2026-11-08, after comparing this app's tracking options with EyeTrackVR
 (ETVR) and Baballonia. Nothing here is built yet. Start it only after the current

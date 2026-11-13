@@ -4,7 +4,10 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use calib::{AxisParams, Global, ItemCalib, JobKind, MapMode};
+use calib::{
+    AxisParams, DivergenceClamp, EyeSettings, EyeSide, GazeMode, Global, ItemCalib, JobKind,
+    MapMode, MaxDivergence,
+};
 use lunatrack_lib::calibration::{
     CalibrationEdit, CalibrationService, InputSource, LiveSnapshot, Runtime,
 };
@@ -753,4 +756,107 @@ fn swapping_an_item_restarts_its_filter() {
         .expect("swaps");
     drive(&mut runtime, t, 0.02);
     assert_eq!(left_x(&received), 0.0);
+}
+
+/// A max divergence edit of `item`.
+fn max_divergence_edit(item: &str, enabled: bool, value: f32) -> CalibrationEdit {
+    CalibrationEdit::MaxDivergence {
+        item: item.to_owned(),
+        max_divergence: MaxDivergence { enabled, value },
+    }
+}
+
+#[test]
+fn eye_settings_apply_persist_and_normalize() {
+    // Property: the eye settings take effect, survive a reload, and come back in range.
+    let dir = TempDir::new("eye");
+    let service = CalibrationService::new(&dir.0);
+    let eye = EyeSettings {
+        gaze_mode: GazeMode::Fused,
+        dominant_eye: EyeSide::Right,
+        divergence_clamp: DivergenceClamp {
+            enabled: true,
+            max_converge_x: 9.0,
+            max_gap_y: 0.2,
+        },
+    };
+
+    let calibration = service
+        .edit(CalibrationEdit::Eye { eye }, true)
+        .expect("edits");
+
+    assert_eq!(calibration.eye.gaze_mode, GazeMode::Fused);
+    assert_eq!(calibration.eye.divergence_clamp.max_converge_x, 2.0);
+    assert_eq!(calibration.eye.divergence_clamp.max_gap_y, 0.2);
+
+    let reloaded = CalibrationService::new(&dir.0).calibration();
+    assert_eq!(reloaded.eye, calibration.eye);
+}
+
+#[test]
+fn max_divergence_applies_to_items_with_lr_sync_only() {
+    // Property: an item with L/R sync takes the setting and keeps it on disk. Gaze,
+    // an item without sync, and an unknown item are refused, and nothing changes.
+    let dir = TempDir::new("max_divergence");
+    let service = CalibrationService::new(&dir.0);
+
+    service
+        .edit(max_divergence_edit("eyelid", true, 0.4), true)
+        .expect("edits");
+
+    let expected = MaxDivergence {
+        enabled: true,
+        value: 0.4,
+    };
+    assert_eq!(
+        service.calibration().items["eyelid"].max_divergence,
+        expected
+    );
+    assert_eq!(
+        CalibrationService::new(&dir.0).calibration().items["eyelid"].max_divergence,
+        expected
+    );
+
+    for item in ["gaze", "jaw_x", "nope"] {
+        assert!(
+            service
+                .edit(max_divergence_edit(item, true, 0.9), true)
+                .is_err(),
+            "{item} must be refused"
+        );
+    }
+
+    let gaze = service.calibration().items.get("gaze").cloned();
+    assert!(gaze.is_none_or(|item| item.max_divergence == MaxDivergence::default()));
+}
+
+#[test]
+fn max_divergence_edit_drops_the_undo_of_its_item() {
+    // Property: editing max divergence drops the item's undo snapshot, as other edits
+    // of the item do. A control run shows the job left a snapshot to drop.
+    let control = after_eyelid_job();
+    assert!(
+        control.undo_job("eyelid").is_ok(),
+        "the job left a snapshot"
+    );
+
+    let service = after_eyelid_job();
+    service
+        .edit(max_divergence_edit("eyelid", true, 0.3), true)
+        .expect("edits");
+
+    assert!(service.undo_job("eyelid").is_err(), "the snapshot is gone");
+}
+
+/// A service on which the eyelid job has run to its end.
+fn after_eyelid_job() -> CalibrationService {
+    let service = in_memory();
+    let mut runtime = service.runtime(7);
+
+    service
+        .start_job_at("eyelid", JobKind::Eyelid, 0.0)
+        .expect("starts");
+    drive(&mut runtime, 0.0, 25.0);
+
+    service
 }

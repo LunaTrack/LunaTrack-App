@@ -2,10 +2,10 @@
     import type { Action, Item, JobKind } from '$lib/api/types'
     import { layoutLabel } from '$lib/calibration/labels'
     import { m } from '$lib/paraglide/messages'
-    import { actionKey, jobKindOf } from '$lib/state/calibration'
+    import { actionKey, DEFAULT_MAX_DIVERGENCE, hasMaxDivergence, jobKindOf } from '$lib/state/calibration'
     import { calibration } from '$lib/state/calibration.svelte'
     import { toasts } from '$lib/state/toast.svelte'
-    import { Button, ValueSlider } from '$lib/ui'
+    import { Button, Switch, ValueSlider } from '$lib/ui'
     import GazeView from './GazeView.svelte'
     import { sidesWithoutData } from './live'
     import RecenterButton from './RecenterButton.svelte'
@@ -23,6 +23,7 @@
 
     const itemCalib = $derived(calibration.itemCalib(item.id))
     const sync = $derived(Math.round((itemCalib?.lrSync ?? 0) * 100))
+    const divergence = $derived(itemCalib?.maxDivergence ?? DEFAULT_MAX_DIVERGENCE)
     const busy = $derived(calibration.job !== null)
 
     // A job would only measure old values. With one side still alive it can calibrate that side.
@@ -64,6 +65,32 @@
         clearResult()
 
         const error = await calibration.edit({ kind: 'lrSync', item: item.id, value: percent / 100 })
+        if (error) toasts.error(error)
+    }
+
+    // The same as the sync slider: each step is previewed, and the last one is saved
+    function dragDivergence(value: number) {
+        clearResult()
+        calibration.preview({ kind: 'maxDivergence', item: item.id, maxDivergence: { ...divergence, value } }, message =>
+            toasts.error(message)
+        )
+    }
+
+    async function commitDivergence(value: number) {
+        clearResult()
+
+        const error = await calibration.edit({ kind: 'maxDivergence', item: item.id, maxDivergence: { ...divergence, value } })
+        if (error) toasts.error(error)
+    }
+
+    async function toggleDivergence(enabled: boolean) {
+        clearResult()
+
+        const error = await calibration.edit({
+            kind: 'maxDivergence',
+            item: item.id,
+            maxDivergence: { ...divergence, enabled }
+        })
         if (error) toasts.error(error)
     }
 
@@ -152,6 +179,36 @@
                     />
                 </div>
             {/if}
+
+            {#if hasMaxDivergence(item)}
+                <div class="divergence">
+                    <div class="toggle">
+                        <div class="text">
+                            <span class="label">{m.calib_max_divergence()}</span>
+                            <span class="hint">{m.calib_max_divergence_hint()}</span>
+                        </div>
+
+                        <Switch
+                            checked={divergence.enabled}
+                            aria-label={m.calib_max_divergence()}
+                            onCheckedChange={toggleDivergence}
+                        />
+                    </div>
+
+                    {#if divergence.enabled}
+                        <ValueSlider
+                            value={divergence.value}
+                            min={0.05}
+                            max={2}
+                            step={0.05}
+                            decimals={2}
+                            aria-label={m.calib_max_divergence()}
+                            onInput={dragDivergence}
+                            onCommit={commitDivergence}
+                        />
+                    {/if}
+                </div>
+            {/if}
         </div>
 
         {#if item.gazeView}
@@ -196,6 +253,30 @@
         & :global(.value-slider) {
             flex: 1;
         }
+    }
+
+    .divergence {
+        display: flex;
+        flex-direction: column;
+        gap: var(--s-3);
+        max-width: 28rem;
+    }
+
+    .toggle {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: var(--s-3);
+    }
+
+    .toggle .hint {
+        display: block;
+        color: var(--ink-faint);
+        font-size: var(--fs-sm);
+    }
+
+    .divergence :global(.value-slider) {
+        width: 100%;
     }
 
     .later,

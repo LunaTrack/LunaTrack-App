@@ -1,8 +1,8 @@
 //! Persisted calibration: defaults, mapping, resolving and normalisation.
 
 use calib::{
-    AxisParams, Calibration, Domain, FilterMode, FilterSettings, FilterTuning, Layout, MapMode,
-    Point, SideCalib,
+    AxisParams, Calibration, DivergenceClamp, Domain, EyeSettings, FilterMode, FilterSettings,
+    FilterTuning, Layout, MapMode, MaxDivergence, Point, SideCalib,
 };
 
 fn resolved() -> Calibration {
@@ -289,4 +289,71 @@ fn symmetric_signed_curves_are_mirrored_by_normalisation() {
     };
     assert_eq!(free.normalized_for(Domain::Signed).curve, curve);
     assert!(!AxisParams::default_for(Domain::Unit).symmetric);
+}
+
+#[test]
+fn an_old_file_loads_with_the_eye_and_divergence_defaults() {
+    // Property: a calibration without `eye` or `maxDivergence` loads with their
+    // defaults, and the values it does have are kept.
+    let old: Calibration =
+        serde_json::from_str(r#"{"items":{"eyelid":{"lrSync":0.5,"sides":{}}}}"#).expect("old");
+
+    assert_eq!(old.eye, EyeSettings::default());
+    assert_eq!(old.items["eyelid"].max_divergence, MaxDivergence::default());
+    assert_eq!(old.items["eyelid"].lr_sync, 0.5);
+    assert!(!old.items["eyelid"].max_divergence.enabled);
+}
+
+#[test]
+fn eye_and_divergence_values_are_brought_into_range() {
+    // Property: out-of-range values are clamped and non-finite ones get the default.
+    let mut calibration = Calibration::default();
+
+    calibration.eye.divergence_clamp = DivergenceClamp {
+        enabled: true,
+        max_converge_x: 9.0,
+        max_gap_y: f32::NAN,
+    };
+    calibration
+        .items
+        .entry("eyelid".to_owned())
+        .or_default()
+        .max_divergence = MaxDivergence {
+        enabled: true,
+        value: 0.0,
+    };
+    let resolved = calibration.resolve(&Layout::embedded());
+
+    assert_eq!(resolved.eye.divergence_clamp.max_converge_x, 2.0);
+    assert_eq!(resolved.eye.divergence_clamp.max_gap_y, 0.15);
+    assert_eq!(resolved.items["eyelid"].max_divergence.value, 0.05);
+
+    calibration = Calibration::default();
+    calibration
+        .items
+        .entry("eyelid".to_owned())
+        .or_default()
+        .max_divergence = MaxDivergence {
+        enabled: false,
+        value: f32::INFINITY,
+    };
+    let resolved = calibration.resolve(&Layout::embedded());
+
+    assert_eq!(resolved.items["eyelid"].max_divergence.value, 0.3);
+}
+
+#[test]
+fn eye_settings_serialize_in_camel_case() {
+    // Property: the new settings use the names the frontend reads.
+    let json = serde_json::to_value(resolved()).expect("serialize");
+
+    assert_eq!(json["eye"]["gazeMode"], "independent");
+    assert_eq!(json["eye"]["dominantEye"], "left");
+    assert_eq!(json["eye"]["divergenceClamp"]["maxConvergeX"], 0.5);
+    // JSON numbers come back as f64, so the f32 default is compared with a tolerance.
+    let value = json["items"]["eyelid"]["maxDivergence"]["value"]
+        .as_f64()
+        .expect("number");
+
+    assert!((value - 0.3).abs() < 1e-6);
 }

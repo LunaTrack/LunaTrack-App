@@ -213,6 +213,9 @@ impl Adapter for NextAdapter {
         for role in eyes.into_iter().filter(|role| is_new(*role)) {
             let mut frame = RawFrame::new();
 
+            // Each output after its curve, before the squeeze goes into the lid.
+            let mut eye_values: Vec<(&Output, f32)> = Vec::new();
+
             for output in self.outputs.iter().filter(|output| output.role == role) {
                 let raw = values[output.index];
 
@@ -220,8 +223,23 @@ impl Adapter for NextAdapter {
                 if raw.is_finite() {
                     let value = output.curve.as_ref().map_or(raw, |curve| curve.eval(raw));
 
-                    frame.set(output.def.item, output.def.side, output.def.axis, value);
+                    eye_values.push((output, value));
                 }
+            }
+
+            let squeeze = eye_values
+                .iter()
+                .find(|(output, _)| output.def.item == "squeeze")
+                .map(|(_, value)| *value);
+
+            for (output, value) in eye_values {
+                let value = if output.def.item == "eyelid" {
+                    squeezed_lid(value, squeeze)
+                } else {
+                    value
+                };
+
+                frame.set(output.def.item, output.def.side, output.def.axis, value);
             }
 
             out.push((role, frame));
@@ -231,9 +249,40 @@ impl Adapter for NextAdapter {
     }
 }
 
+/// Openness after the squeeze. A forceful squint reads as more closed, so the
+/// lid is scaled down by the squeeze. Without a finite squeeze the lid is kept.
+fn squeezed_lid(lid: f32, squeeze: Option<f32>) -> f32 {
+    match squeeze {
+        Some(squeeze) if squeeze.is_finite() => lid * (1.0 - squeeze.clamp(0.0, 1.0)),
+        _ => lid,
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::Curve;
+    use super::{Curve, squeezed_lid};
+
+    // No squeeze, or a squeeze that isn't a number, leaves the lid alone.
+    #[test]
+    fn a_missing_squeeze_keeps_the_lid() {
+        assert_eq!(squeezed_lid(0.7, None), 0.7);
+        assert_eq!(squeezed_lid(0.7, Some(f32::NAN)), 0.7);
+        assert_eq!(squeezed_lid(0.7, Some(f32::INFINITY)), 0.7);
+    }
+
+    // A squeeze scales the lid down, so a full squint closes it.
+    #[test]
+    fn a_squeeze_closes_the_lid() {
+        assert!((squeezed_lid(0.8, Some(0.5)) - 0.4).abs() < 1e-6);
+        assert_eq!(squeezed_lid(0.8, Some(1.0)), 0.0);
+    }
+
+    // Squeeze is clamped to 0..1, so an out-of-range value can't open or flip the lid.
+    #[test]
+    fn the_squeeze_is_clamped_to_its_range() {
+        assert_eq!(squeezed_lid(0.8, Some(-0.5)), 0.8);
+        assert_eq!(squeezed_lid(0.8, Some(2.0)), 0.0);
+    }
 
     // Straight lines between the points, and the end values outside them.
     #[test]

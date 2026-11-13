@@ -386,3 +386,22 @@ Edits that name an unknown item, side or axis are rejected before anything chang
 - Output to other programs (OSC, VRCFT).
 - Profiles.
 - A JSON Schema for the layout file, so editors can check it.
+
+## 8. Eye post-processing
+
+After L/R sync, a stage works on the two gazes and lids together. The plan is in
+`real-tracking/EYE_POSTPROCESS_PLAN.md`.
+
+- **One eye closing** follows the open eye's gaze plus the left/right difference learned while both
+  were open. **Both closed** holds the last gaze. An inactive lid counts as open.
+- **Gaze mode** (`eye.gazeMode` in `calibration.json`): independent, fused (the mean) or dominant.
+- **Divergence clamp** (`eye.divergenceClamp`), in independent mode only: no turning outward, a cap
+  on turning in, and a cap on the vertical gap. +x is assumed to look to the user's right.
+- **Gaze has no L/R sync**, whatever a layout says.
+- **Max divergence** (`maxDivergence` per item with L/R sync): sync lets go at once when the sides
+  differ by more than the value, and comes back over about 0.2 s.
+
+With a NEXT model, the lid is `eyelid * (1 - squeeze)`, so a strong squint reads as more closed.
+Lid calibrations made before that were cleared once.
+
+The thresholds are guesses until real captures exist.

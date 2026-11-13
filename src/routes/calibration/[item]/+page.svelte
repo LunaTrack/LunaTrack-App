@@ -156,6 +156,10 @@
             <p class="note" role="status">{noDataText(line)}</p>
         {/each}
 
+        {#if item.id === 'eyelid' && tracking.state?.eyelidReset}
+            <p class="note" role="status">{m.track_eyelid_reset()}</p>
+        {/if}
+
         <!-- Keyed by item: the panes are reused across items by the route, but their side and job state is not -->
         {#key item.id}
             <ItemActions bind:this={actions} {item} simple={mode === 'simple'} />

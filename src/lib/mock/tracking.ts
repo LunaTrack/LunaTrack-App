@@ -127,6 +127,7 @@ export function createTrackingHandlers(): Record<string, (args: Args) => unknown
         flips: { ...flips },
         axes: axesRows(),
         calibrationSwap: { ...swap },
+        eyelidReset: false,
         output: { ...output },
         outputStatus: outputStatusOf()
     })

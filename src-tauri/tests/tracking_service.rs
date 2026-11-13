@@ -90,10 +90,16 @@ impl Drop for Folders {
 
 /// A service on `folders`, started as the app starts it.
 fn started(folders: &Folders) -> TrackingService {
+    started_with(folders, &calibration_at(folders))
+}
+
+/// A service on `folders` started against `calibration`, which the one-time NEXT eyelid
+/// clearing may reset.
+fn started_with(folders: &Folders, calibration: &CalibrationService) -> TrackingService {
     use_runtime_dlls();
 
     let service = TrackingService::new(&default_views(), &folders.state());
-    service.start(folders.models());
+    service.start(folders.models(), calibration);
 
     service
 }
@@ -101,6 +107,120 @@ fn started(folders: &Folders) -> TrackingService {
 /// The calibration service on the state folder of `folders`, as the app opens it.
 fn calibration_at(folders: &Folders) -> CalibrationService {
     CalibrationService::new(&folders.state())
+}
+
+/// Writes `tracking.json` of `folders` as an older version of the app left it.
+fn write_tracking_json(folders: &Folders, settings: &Value) {
+    fs::create_dir_all(folders.state()).expect("the state folder");
+    fs::write(folders.state().join("tracking.json"), settings.to_string()).expect("write");
+}
+
+/// The `tracking.json` of `folders` as it is on disk now.
+fn saved_tracking(folders: &Folders) -> Value {
+    let text = fs::read_to_string(folders.state().join("tracking.json")).expect("read");
+
+    serde_json::from_str(&text).expect("JSON")
+}
+
+/// Sets the live eyelid's L/R sync, which a test uses to tell whether it was reset.
+fn set_eyelid_sync(calibration: &CalibrationService, value: f32) {
+    calibration
+        .edit(
+            CalibrationEdit::LrSync {
+                item: "eyelid".to_owned(),
+                value,
+            },
+            true,
+        )
+        .expect("edit");
+}
+
+/// A saved NEXT calibration with an eyelid and a brow, in the stash of the type.
+fn stashed_next_settings(calibrated_eye: &str) -> Value {
+    json!({
+        "calibrated": { "eye": calibrated_eye },
+        "calibrationStash": {
+            "etvrNext": {
+                "eyelid": { "lrSync": 0.5, "sides": {} },
+                "brow": { "lrSync": 0.25, "sides": {} }
+            }
+        }
+    })
+}
+
+// The NEXT eyelid calibration is cleared once, and the live one with it while NEXT is
+// the calibrated type. A later start doesn't clear again.
+#[test]
+fn the_next_eyelid_calibration_is_cleared_once() {
+    let folders = Folders::new();
+    write_tracking_json(&folders, &stashed_next_settings("etvrNext"));
+
+    let calibration = calibration_at(&folders);
+    set_eyelid_sync(&calibration, 0.7);
+
+    let first = started_with(&folders, &calibration);
+    let state = json(&first);
+    assert_eq!(state["eyelidReset"], true);
+    assert_eq!(calibration.calibration().items["eyelid"].lr_sync, 0.0);
+
+    // The stash loses its eyelid, keeps its brow, and the flag is saved.
+    let saved = saved_tracking(&folders);
+    assert_eq!(saved["nextLidSqueeze"], true);
+    assert!(
+        saved["calibrationStash"]["etvrNext"]
+            .get("eyelid")
+            .is_none()
+    );
+    assert_eq!(
+        saved["calibrationStash"]["etvrNext"]["brow"]["lrSync"],
+        0.25
+    );
+    first.shutdown();
+
+    // A value set after the clearing survives the next start.
+    set_eyelid_sync(&calibration, 0.9);
+    let second = started_with(&folders, &calibration);
+
+    assert_eq!(json(&second)["eyelidReset"], false);
+    assert_eq!(calibration.calibration().items["eyelid"].lr_sync, 0.9);
+    second.shutdown();
+}
+
+// When another type is calibrated, the live eyelid stays, but the saved NEXT eyelid is
+// still dropped, and the run reports it.
+#[test]
+fn a_leap_calibration_keeps_its_live_eyelid() {
+    let folders = Folders::new();
+    write_tracking_json(&folders, &stashed_next_settings("etvrLeap"));
+
+    let calibration = calibration_at(&folders);
+    set_eyelid_sync(&calibration, 0.7);
+
+    let service = started_with(&folders, &calibration);
+
+    assert_eq!(json(&service)["eyelidReset"], true);
+    assert_eq!(calibration.calibration().items["eyelid"].lr_sync, 0.7);
+    assert!(
+        saved_tracking(&folders)["calibrationStash"]["etvrNext"]
+            .get("eyelid")
+            .is_none()
+    );
+
+    service.shutdown();
+}
+
+// A fresh install has nothing to clear: the flag is recorded, and nothing is reported.
+#[test]
+fn a_fresh_install_records_the_change_without_reporting_it() {
+    let folders = Folders::new();
+    let calibration = calibration_at(&folders);
+
+    let service = started_with(&folders, &calibration);
+
+    assert_eq!(json(&service)["eyelidReset"], false);
+    assert_eq!(saved_tracking(&folders)["nextLidSqueeze"], true);
+
+    service.shutdown();
 }
 
 /// The service's state as JSON, which is what the frontend receives.
@@ -264,7 +384,7 @@ fn service_without_a_state_folder_is_unusable() {
     let folders = Folders::new();
     let calibration = calibration_at(&folders);
     let service = TrackingService::new(&default_views(), Path::new(""));
-    service.start(folders.models());
+    service.start(folders.models(), &calibration);
 
     assert_eq!(json(&service)["usable"], false);
     assert!(!folders.models().exists());
@@ -374,6 +494,7 @@ fn state_json_has_the_contract_names() {
             "calibrationSwap",
             "output",
             "outputStatus",
+            "eyelidReset",
         ])
     );
     assert_eq!(

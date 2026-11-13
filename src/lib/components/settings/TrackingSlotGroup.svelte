@@ -79,6 +79,10 @@
 
 <SettingGroup {title}>
     {#if view}
+        {#if slot === 'eye' && tracking.state?.eyelidReset}
+            <p class="note">{m.track_eyelid_reset()}</p>
+        {/if}
+
         <SettingRow label={m.track_model()}>
             {#snippet children()}
                 <Select

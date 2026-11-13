@@ -5,6 +5,7 @@
     import { m } from '$lib/paraglide/messages'
     import { calibration } from '$lib/state/calibration.svelte'
     import { Button, NumberStepper, Panel, Separator } from '$lib/ui'
+    import EyeSettingsGroup from './EyeSettingsGroup.svelte'
     import SettingGroup from './SettingGroup.svelte'
     import SettingRow from './SettingRow.svelte'
 
@@ -55,6 +56,8 @@
             onChange={(filterDefaults: FilterSettings) => change({ filterDefaults })}
         />
     </SettingGroup>
+
+    <EyeSettingsGroup />
 
     <SettingGroup title={m.settings_group_gaze_actions()}>
         <SettingRow label={m.settings_recenter_delay()} hint={m.settings_recenter_delay_hint()}>

@@ -1,19 +1,24 @@
 import { describe, expect, it } from 'vitest'
 import layoutJson from '../../../crates/calib/schema/default_layout.json'
 import messages from '../../../messages/en.json'
-import type { Layout } from '../api/types'
+import type { EyeSettings, Layout } from '../api/types'
 import {
     actionKey,
     advancedSnapshot,
     applyEdit,
     axisParamsOf,
+    DEFAULT_EYE,
+    DEFAULT_MAX_DIVERGENCE,
     defaultAxisParams,
     defaultCalibration,
     effectiveFilter,
     findItem,
     formatRange,
     formatSigned,
+    hasMaxDivergence,
     jobKindOf,
+    normalizeEye,
+    normalizeMaxDivergence,
     restoreEdits,
     simpleEdits,
     unavailableSet
@@ -108,20 +113,98 @@ describe('applyEdit', () => {
     })
 
     it('applies mode, lrSync and global edits', () => {
-        // These are the edits the UI previews before the backend confirms.
+        // These are the edits the UI previews before the backend confirms. The gaze has no L/R sync, so the
+        // sync edit uses the eyelids.
         const mode = applyEdit(base, { kind: 'mode', item: 'gaze', side: 'right', mode: 'graph' })
-        const sync = applyEdit(base, { kind: 'lrSync', item: 'gaze', value: 0.7 })
+        const sync = applyEdit(base, { kind: 'lrSync', item: 'eyelid', value: 0.7 })
         const global = applyEdit(base, { kind: 'global', global: { ...base.global, engineRateHz: 90 } })
 
         expect(mode.items.gaze.sides.right.mode).toBe('graph')
-        expect(sync.items.gaze.lrSync).toBe(0.7)
+        expect(sync.items.eyelid.lrSync).toBe(0.7)
         expect(global.global.engineRateHz).toBe(90)
+    })
+
+    it('applies the eye settings, clamping the divergence limits into range', () => {
+        // The backend clamps the limits and replaces a non-finite one with its default, so the preview does too.
+        const eye: EyeSettings = {
+            gazeMode: 'dominant',
+            dominantEye: 'right',
+            divergenceClamp: { enabled: false, maxConvergeX: 5, maxGapY: Number.NaN }
+        }
+        const next = applyEdit(base, { kind: 'eye', eye })
+
+        expect(next.eye.gazeMode).toBe('dominant')
+        expect(next.eye.dominantEye).toBe('right')
+        expect(next.eye.divergenceClamp).toEqual({
+            enabled: false,
+            maxConvergeX: 2,
+            maxGapY: DEFAULT_EYE.divergenceClamp.maxGapY
+        })
+        expect(base.eye).toEqual(DEFAULT_EYE)
+    })
+
+    it('applies the max divergence of an item with L/R sync', () => {
+        const edit = { kind: 'maxDivergence', item: 'eyelid', maxDivergence: { enabled: true, value: 0.01 } } as const
+        const next = applyEdit(base, edit, layout)
+
+        // Clamped up to the smallest value the slider allows
+        expect(next.items.eyelid.maxDivergence).toEqual({ enabled: true, value: 0.05 })
+        expect(base.items.eyelid.maxDivergence).toEqual(DEFAULT_MAX_DIVERGENCE)
+    })
+
+    it('refuses max divergence for the gaze and for items without L/R sync', () => {
+        // The backend refuses these with a message; the preview keeps the calibration as it was.
+        const noSync = {
+            version: 1,
+            groups: [{ id: 'g', label: 'g', items: [{ ...findItem(layout, 'eyelid')!, lrSync: false }] }]
+        }
+        const edit = { kind: 'maxDivergence', item: 'eyelid', maxDivergence: { enabled: true, value: 0.5 } } as const
+
+        expect(applyEdit(base, { ...edit, item: 'gaze' }, layout)).toBe(base)
+        expect(applyEdit(base, edit, noSync)).toBe(base)
+        expect(applyEdit(base, edit, null)).toBe(base)
     })
 
     it('leaves the calibration alone for resets and unknown targets', () => {
         // A reset needs the backend defaults; an unknown id must not create an entry.
         expect(applyEdit(base, { kind: 'resetItem', item: 'gaze' })).toBe(base)
         expect(applyEdit(base, { kind: 'lrSync', item: 'nope', value: 1 })).toBe(base)
+    })
+})
+
+describe('defaults of the eyes and divergence', () => {
+    it('starts with independent eyes, the clamp on and max divergence off', () => {
+        // Existing calibrations behave as before: the clamp is on, and no item has a divergence limit.
+        const calibration = defaultCalibration(layout)
+
+        expect(calibration.eye).toEqual(DEFAULT_EYE)
+        expect(calibration.eye.gazeMode).toBe('independent')
+        expect(calibration.eye.divergenceClamp.enabled).toBe(true)
+        expect(Object.values(calibration.items).every(item => !item.maxDivergence.enabled)).toBe(true)
+    })
+
+    it('tells which items can hold a max divergence', () => {
+        // Only items with L/R sync, and never the gaze.
+        expect(hasMaxDivergence(findItem(layout, 'eyelid'))).toBe(true)
+        expect(hasMaxDivergence(findItem(layout, 'gaze'))).toBe(false)
+        expect(hasMaxDivergence({ ...findItem(layout, 'eyelid')!, lrSync: false })).toBe(false)
+        expect(hasMaxDivergence(undefined)).toBe(false)
+    })
+
+    it('normalizes what the backend would store', () => {
+        // Values outside the range are clamped; a non-finite value takes the default.
+        expect(normalizeMaxDivergence({ enabled: true, value: 9 })).toEqual({ enabled: true, value: 2 })
+        expect(normalizeMaxDivergence({ enabled: false, value: Number.POSITIVE_INFINITY })).toEqual({
+            enabled: false,
+            value: DEFAULT_MAX_DIVERGENCE.value
+        })
+
+        const clamp = normalizeEye({
+            ...DEFAULT_EYE,
+            divergenceClamp: { enabled: true, maxConvergeX: -1, maxGapY: 0.7 }
+        })
+
+        expect(clamp.divergenceClamp).toEqual({ enabled: true, maxConvergeX: 0, maxGapY: 0.7 })
     })
 })
 

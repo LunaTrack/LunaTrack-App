@@ -160,6 +160,22 @@ pub enum CalibrationEdit {
         global: Global,
     },
 
+    /// Replaces the settings of the eye post stage.
+    #[serde(rename_all = "camelCase")]
+    Eye {
+        /// The new settings.
+        eye: calib::EyeSettings,
+    },
+
+    /// Sets the max divergence of an item, which must have left/right sync.
+    #[serde(rename_all = "camelCase")]
+    MaxDivergence {
+        /// Item id.
+        item: String,
+        /// The new setting.
+        max_divergence: calib::MaxDivergence,
+    },
+
     /// Resets one side of an item to the defaults.
     #[serde(rename_all = "camelCase")]
     ResetSide {
@@ -483,6 +499,19 @@ impl CalibrationService {
                 inner.calibration.items.entry(item).or_default().lr_sync = value;
             }
             CalibrationEdit::Global { global } => inner.calibration.global = global,
+            CalibrationEdit::Eye { eye } => inner.calibration.eye = eye,
+            CalibrationEdit::MaxDivergence {
+                item,
+                max_divergence,
+            } => {
+                inner.undo.remove(&item);
+                inner
+                    .calibration
+                    .items
+                    .entry(item)
+                    .or_default()
+                    .max_divergence = max_divergence;
+            }
             CalibrationEdit::ResetSide { item, side } => {
                 inner.undo.remove(&item);
 
@@ -819,6 +848,19 @@ impl Shared {
                     Err(format!("item {:?} has no left/right sync", item.id))
                 }
             }
+            CalibrationEdit::MaxDivergence { item, .. } => {
+                let item = self.require_item(item)?;
+
+                // Gaze is blended by the eye stage, not by left/right sync.
+                if item.id == "gaze" {
+                    Err("gaze has no max divergence: the eye settings control it".to_owned())
+                } else if item.lr_sync {
+                    Ok(())
+                } else {
+                    Err(format!("item {:?} has no left/right sync", item.id))
+                }
+            }
+            CalibrationEdit::Eye { .. } => Ok(()),
             CalibrationEdit::ResetAxis { item, side, axis } => {
                 let item = self.require_item(item)?;
 

@@ -244,12 +244,140 @@ pub struct SideCalib {
     pub axes: BTreeMap<String, AxisParams>,
 }
 
+/// Allowed range of the max divergence value, in the item's own units.
+pub const MAX_DIVERGENCE_RANGE: (f32, f32) = (0.05, 2.0);
+
+/// Allowed range of each divergence clamp limit, in gaze units.
+pub const DIVERGENCE_LIMIT_RANGE: (f32, f32) = (0.0, 2.0);
+
+/// Which eye the `dominant` gaze mode follows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum EyeSide {
+    #[default]
+    Left,
+    Right,
+}
+
+/// How the two gaze points are combined.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum GazeMode {
+    /// Each eye follows its own gaze.
+    #[default]
+    Independent,
+
+    /// Both eyes get the mean of the two gazes.
+    Fused,
+
+    /// Both eyes follow the eye named by `dominantEye`.
+    Dominant,
+}
+
+/// Limits on how far the eyes may point away from or toward each other.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DivergenceClamp {
+    /// Whether the limits apply. They have no effect outside independent mode.
+    pub enabled: bool,
+
+    /// How far the eyes may turn in toward each other, in x.
+    pub max_converge_x: f32,
+
+    /// Largest vertical difference between the eyes.
+    pub max_gap_y: f32,
+}
+
+impl Default for DivergenceClamp {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            max_converge_x: 0.5,
+            max_gap_y: 0.15,
+        }
+    }
+}
+
+impl DivergenceClamp {
+    /// The limits with every value forced into range.
+    pub fn normalized(self) -> Self {
+        let default = Self::default();
+        let (lo, hi) = DIVERGENCE_LIMIT_RANGE;
+
+        Self {
+            enabled: self.enabled,
+            max_converge_x: finite_or(self.max_converge_x, default.max_converge_x).clamp(lo, hi),
+            max_gap_y: finite_or(self.max_gap_y, default.max_gap_y).clamp(lo, hi),
+        }
+    }
+}
+
+/// Settings of the eye post stage, which act on the gaze and lid outputs.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct EyeSettings {
+    /// How the two gazes are combined.
+    pub gaze_mode: GazeMode,
+
+    /// The eye that `dominant` follows.
+    pub dominant_eye: EyeSide,
+
+    /// Limits on the eyes' divergence. Only used in independent mode.
+    pub divergence_clamp: DivergenceClamp,
+}
+
+impl EyeSettings {
+    /// The settings with every value forced into range.
+    pub fn normalized(mut self) -> Self {
+        self.divergence_clamp = self.divergence_clamp.normalized();
+
+        self
+    }
+}
+
+/// Stops the two sides of an item from being blended when they differ too much,
+/// so a wink or a one-sided expression gets through.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct MaxDivergence {
+    /// Off by default, so existing calibrations behave as before.
+    pub enabled: bool,
+
+    /// Difference between the sides at which the blend starts to let go.
+    pub value: f32,
+}
+
+impl Default for MaxDivergence {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            value: 0.3,
+        }
+    }
+}
+
+impl MaxDivergence {
+    /// The setting with its value forced into range.
+    pub fn normalized(self) -> Self {
+        let default = Self::default();
+        let (lo, hi) = MAX_DIVERGENCE_RANGE;
+
+        Self {
+            enabled: self.enabled,
+            value: finite_or(self.value, default.value).clamp(lo, hi),
+        }
+    }
+}
+
 /// Calibration of one item.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ItemCalib {
     /// How strongly the two sides are blended toward their mean, 0 to 1.
     pub lr_sync: f32,
+
+    /// When the two sides differ by more than this, the blend lets go.
+    pub max_divergence: MaxDivergence,
 
     /// Calibration per side id.
     pub sides: BTreeMap<String, SideCalib>,
@@ -260,6 +388,7 @@ impl ItemCalib {
     /// knowing its layout.
     pub fn normalized(mut self) -> Self {
         self.lr_sync = finite_or(self.lr_sync, 0.0).clamp(0.0, 1.0);
+        self.max_divergence = self.max_divergence.normalized();
 
         for side in self.sides.values_mut() {
             for axis in side.axes.values_mut() {
@@ -283,6 +412,9 @@ pub struct Calibration {
 
     /// Calibration per item id.
     pub items: BTreeMap<String, ItemCalib>,
+
+    /// Settings of the eye post stage.
+    pub eye: EyeSettings,
 }
 
 impl Default for Calibration {
@@ -291,6 +423,7 @@ impl Default for Calibration {
             version: CALIBRATION_VERSION,
             global: Global::default(),
             items: BTreeMap::new(),
+            eye: EyeSettings::default(),
         }
     }
 }
@@ -300,6 +433,7 @@ impl Calibration {
     /// repaired (NaN, ordering), never dropped or domain-clamped.
     pub fn normalized(mut self) -> Self {
         self.global = self.global.normalized();
+        self.eye = self.eye.normalized();
         self.items = self
             .items
             .into_iter()

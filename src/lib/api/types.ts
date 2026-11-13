@@ -486,11 +486,46 @@ export interface SideCalib {
     axes: Record<string, AxisParams>
 }
 
+/**
+ * Max divergence of one item: L/R sync lets go when the two sides differ by more than `value`, so a wink gets
+ * through. Only items with L/R sync have one.
+ */
+export interface MaxDivergence {
+    enabled: boolean
+    /** 0.05 to 2. */
+    value: number
+}
+
 /** Calibration of one item, keyed by side id. */
 export interface ItemCalib {
     /** Left/right blend, 0 to 1. */
     lrSync: number
+    /** Divergence limit of the L/R sync; off by default. */
+    maxDivergence: MaxDivergence
     sides: Record<string, SideCalib>
+}
+
+/** How the two eyes follow the gaze: each on its own, both on the average, or both on one eye. */
+export type GazeMode = 'independent' | 'fused' | 'dominant'
+
+/** One eye of the avatar. */
+export type EyeSide = 'left' | 'right'
+
+/** Limits on how far the eyes may turn apart, used in independent mode only. */
+export interface DivergenceClamp {
+    enabled: boolean
+    /** How far the eyes may turn in toward each other, 0 to 2. */
+    maxConvergeX: number
+    /** Largest vertical difference between the eyes, 0 to 2. */
+    maxGapY: number
+}
+
+/** How the avatar's eyes follow the gaze. */
+export interface EyeSettings {
+    gazeMode: GazeMode
+    /** The eye that both follow in `dominant` mode. */
+    dominantEye: EyeSide
+    divergenceClamp: DivergenceClamp
 }
 
 /** Engine-wide settings. */
@@ -506,6 +541,8 @@ export interface Global {
 export interface Calibration {
     version: number
     global: Global
+    /** How the eyes follow the gaze. */
+    eye: EyeSettings
     items: Record<string, ItemCalib>
 }
 
@@ -514,6 +551,8 @@ export type CalibrationEdit =
     | { kind: 'axis'; item: string; side: string; axis: string; params: AxisParams }
     | { kind: 'mode'; item: string; side: string; mode: MapMode }
     | { kind: 'lrSync'; item: string; value: number }
+    | { kind: 'maxDivergence'; item: string; maxDivergence: MaxDivergence }
+    | { kind: 'eye'; eye: EyeSettings }
     | { kind: 'global'; global: Global }
     | { kind: 'resetSide'; item: string; side: string }
     | { kind: 'resetItem'; item: string }
@@ -696,6 +735,8 @@ export interface TrackingState {
     /** One row per axis of the registry. */
     axes: AxisAvailabilityView[]
     calibrationSwap: CalibrationSwap
+    /** True when this app run cleared the NEXT eyelid calibration, because NEXT counts a squeeze as closing. */
+    eyelidReset: boolean
     output: OutputSettings
     outputStatus: OutputStatus
 }
