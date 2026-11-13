@@ -6,6 +6,9 @@
     import { calibration } from '$lib/state/calibration.svelte'
     import { toasts } from '$lib/state/toast.svelte'
     import { Button, Switch, ValueSlider } from '$lib/ui'
+    import SettingBlock from '$lib/components/settings/SettingBlock.svelte'
+    import SettingGroup from '$lib/components/settings/SettingGroup.svelte'
+    import SettingRow from '$lib/components/settings/SettingRow.svelte'
     import GazeView from './GazeView.svelte'
     import { sidesWithoutData } from './live'
     import RecenterButton from './RecenterButton.svelte'
@@ -121,7 +124,8 @@
     }
 </script>
 
-{#if item.lrSync || item.actions.length > 0 || item.gazeView}
+<!-- The L/R controls live in their own group below, so this block is only for actions and the gaze view -->
+{#if item.actions.length > 0 || item.gazeView}
     <div class="top">
         <div class="controls">
             {#if item.actions.length > 0}
@@ -163,52 +167,6 @@
                     {lastJob.ok ? m.calib_job_done() : (lastJob.message ?? m.calib_job_failed())}
                 </p>
             {/if}
-
-            {#if item.lrSync}
-                <div class="sync">
-                    <span class="label">{m.calib_lr_sync()}</span>
-
-                    <ValueSlider
-                        value={sync}
-                        min={0}
-                        max={100}
-                        suffix="%"
-                        aria-label={m.calib_lr_sync()}
-                        onInput={dragSync}
-                        onCommit={commitSync}
-                    />
-                </div>
-            {/if}
-
-            {#if hasMaxDivergence(item)}
-                <div class="divergence">
-                    <div class="toggle">
-                        <div class="text">
-                            <span class="label">{m.calib_max_divergence()}</span>
-                            <span class="hint">{m.calib_max_divergence_hint()}</span>
-                        </div>
-
-                        <Switch
-                            checked={divergence.enabled}
-                            aria-label={m.calib_max_divergence()}
-                            onCheckedChange={toggleDivergence}
-                        />
-                    </div>
-
-                    {#if divergence.enabled}
-                        <ValueSlider
-                            value={divergence.value}
-                            min={0.05}
-                            max={2}
-                            step={0.05}
-                            decimals={2}
-                            aria-label={m.calib_max_divergence()}
-                            onInput={dragDivergence}
-                            onCommit={commitDivergence}
-                        />
-                    {/if}
-                </div>
-            {/if}
         </div>
 
         {#if item.gazeView}
@@ -219,6 +177,53 @@
             </div>
         {/if}
     </div>
+{/if}
+
+<!-- A full-width group, so the sliders share one column; rows appear only when the item has them -->
+{#if item.lrSync}
+    <SettingGroup title={m.calib_lr_group()}>
+        <SettingRow label={m.calib_lr_sync()} hint={m.calib_lr_sync_hint()}>
+            {#snippet children()}
+                <ValueSlider
+                    value={sync}
+                    min={0}
+                    max={100}
+                    suffix="%"
+                    aria-label={m.calib_lr_sync()}
+                    onInput={dragSync}
+                    onCommit={commitSync}
+                />
+            {/snippet}
+        </SettingRow>
+
+        {#if hasMaxDivergence(item)}
+            <!-- The largest difference is the value of the switch above it, so the two share one block -->
+            <SettingBlock>
+                <SettingRow label={m.calib_max_divergence()} hint={m.calib_max_divergence_hint()}>
+                    {#snippet children({ labelId })}
+                        <Switch checked={divergence.enabled} aria-labelledby={labelId} onCheckedChange={toggleDivergence} />
+                    {/snippet}
+                </SettingRow>
+
+                {#if divergence.enabled}
+                    <SettingRow label={m.calib_max_divergence_value()}>
+                        {#snippet children()}
+                            <ValueSlider
+                                value={divergence.value}
+                                min={0.05}
+                                max={2}
+                                step={0.05}
+                                decimals={2}
+                                aria-label={m.calib_max_divergence_value()}
+                                onInput={dragDivergence}
+                                onCommit={commitDivergence}
+                            />
+                        {/snippet}
+                    </SettingRow>
+                {/if}
+            </SettingBlock>
+        {/if}
+    </SettingGroup>
 {/if}
 
 <style>
@@ -242,41 +247,6 @@
         flex-wrap: wrap;
         align-items: center;
         gap: var(--s-2);
-    }
-
-    .sync {
-        display: flex;
-        align-items: center;
-        gap: var(--s-3);
-        max-width: 28rem;
-
-        & :global(.value-slider) {
-            flex: 1;
-        }
-    }
-
-    .divergence {
-        display: flex;
-        flex-direction: column;
-        gap: var(--s-3);
-        max-width: 28rem;
-    }
-
-    .toggle {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: var(--s-3);
-    }
-
-    .toggle .hint {
-        display: block;
-        color: var(--ink-faint);
-        font-size: var(--fs-sm);
-    }
-
-    .divergence :global(.value-slider) {
-        width: 100%;
     }
 
     .later,

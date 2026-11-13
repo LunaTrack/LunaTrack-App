@@ -5,6 +5,7 @@
     import { settings } from '$lib/state/settings.svelte'
     import { tracking } from '$lib/state/tracking.svelte'
     import { NumberStepper, Switch, TextInput } from '$lib/ui'
+    import SettingBlock from './SettingBlock.svelte'
     import SettingGroup from './SettingGroup.svelte'
     import SettingRow from './SettingRow.svelte'
     import { outputStatusText } from './outputStatus'
@@ -128,7 +129,9 @@
         {/if}
 
         {#if output.enabled}
-            <p class="status" role="status">{outputStatusText(output, status)}</p>
+            <SettingBlock>
+                <p class="status" role="status">{outputStatusText(output, status)}</p>
+            </SettingBlock>
         {/if}
 
         {#if tracking.error && tracking.errorSlot === 'output'}

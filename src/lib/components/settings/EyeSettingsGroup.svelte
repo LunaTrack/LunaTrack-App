@@ -3,6 +3,7 @@
     import { m } from '$lib/paraglide/messages'
     import { calibration } from '$lib/state/calibration.svelte'
     import { Segmented, Switch, ValueSlider } from '$lib/ui'
+    import SettingBlock from './SettingBlock.svelte'
     import SettingGroup from './SettingGroup.svelte'
     import SettingRow from './SettingRow.svelte'
 
@@ -49,80 +50,86 @@
 
 {#if eye}
     <SettingGroup title={m.settings_group_eyes()}>
-        <SettingRow label={m.settings_eye_gaze()} hint={m.settings_eye_gaze_hint()}>
-            {#snippet children()}
-                <Segmented
-                    bind:value={() => eye.gazeMode, setGazeMode}
-                    aria-label={m.settings_eye_gaze()}
-                    options={[
-                        { value: 'independent', label: m.settings_eye_mode_independent() },
-                        { value: 'fused', label: m.settings_eye_mode_fused() },
-                        { value: 'dominant', label: m.settings_eye_mode_dominant() }
-                    ]}
-                />
-            {/snippet}
-        </SettingRow>
-
-        {#if eye.gazeMode === 'dominant'}
-            <SettingRow label={m.settings_eye_dominant()}>
+        <SettingBlock>
+            <SettingRow label={m.settings_eye_gaze()} hint={m.settings_eye_gaze_hint()}>
                 {#snippet children()}
                     <Segmented
-                        bind:value={() => eye.dominantEye, setDominantEye}
-                        aria-label={m.settings_eye_dominant()}
+                        bind:value={() => eye.gazeMode, setGazeMode}
+                        aria-label={m.settings_eye_gaze()}
                         options={[
-                            { value: 'left', label: m.calib_side_plain_left() },
-                            { value: 'right', label: m.calib_side_plain_right() }
+                            { value: 'independent', label: m.settings_eye_mode_independent() },
+                            { value: 'fused', label: m.settings_eye_mode_fused() },
+                            { value: 'dominant', label: m.settings_eye_mode_dominant() }
                         ]}
                     />
                 {/snippet}
             </SettingRow>
-        {/if}
+
+            {#if eye.gazeMode === 'dominant'}
+                <SettingRow label={m.settings_eye_dominant()}>
+                    {#snippet children()}
+                        <Segmented
+                            bind:value={() => eye.dominantEye, setDominantEye}
+                            aria-label={m.settings_eye_dominant()}
+                            options={[
+                                { value: 'left', label: m.calib_side_plain_left() },
+                                { value: 'right', label: m.calib_side_plain_right() }
+                            ]}
+                        />
+                    {/snippet}
+                </SettingRow>
+            {/if}
+        </SettingBlock>
 
         {#if independent}
-            <SettingRow label={m.settings_eye_clamp()} hint={m.settings_eye_clamp_hint()}>
-                {#snippet children({ labelId })}
-                    <Switch
-                        checked={eye.divergenceClamp.enabled}
-                        aria-labelledby={labelId}
-                        onCheckedChange={enabled => changeClamp({ enabled })}
-                    />
-                {/snippet}
-            </SettingRow>
+            <SettingBlock>
+                <SettingRow label={m.settings_eye_clamp()} hint={m.settings_eye_clamp_hint()}>
+                    {#snippet children({ labelId })}
+                        <Switch
+                            checked={eye.divergenceClamp.enabled}
+                            aria-labelledby={labelId}
+                            onCheckedChange={enabled => changeClamp({ enabled })}
+                        />
+                    {/snippet}
+                </SettingRow>
+
+                {#if clampOn}
+                    <SettingRow label={m.settings_eye_convergence()}>
+                        {#snippet children()}
+                            <ValueSlider
+                                value={eye.divergenceClamp.maxConvergeX}
+                                min={0}
+                                max={2}
+                                step={0.05}
+                                decimals={2}
+                                aria-label={m.settings_eye_convergence()}
+                                onInput={maxConvergeX => previewClamp({ maxConvergeX })}
+                                onCommit={maxConvergeX => changeClamp({ maxConvergeX })}
+                            />
+                        {/snippet}
+                    </SettingRow>
+
+                    <SettingRow label={m.settings_eye_gap()}>
+                        {#snippet children()}
+                            <ValueSlider
+                                value={eye.divergenceClamp.maxGapY}
+                                min={0}
+                                max={2}
+                                step={0.05}
+                                decimals={2}
+                                aria-label={m.settings_eye_gap()}
+                                onInput={maxGapY => previewClamp({ maxGapY })}
+                                onCommit={maxGapY => changeClamp({ maxGapY })}
+                            />
+                        {/snippet}
+                    </SettingRow>
+                {/if}
+            </SettingBlock>
         {/if}
 
-        {#if clampOn}
-            <SettingRow label={m.settings_eye_convergence()}>
-                {#snippet children()}
-                    <ValueSlider
-                        value={eye.divergenceClamp.maxConvergeX}
-                        min={0}
-                        max={2}
-                        step={0.05}
-                        decimals={2}
-                        aria-label={m.settings_eye_convergence()}
-                        onInput={maxConvergeX => previewClamp({ maxConvergeX })}
-                        onCommit={maxConvergeX => changeClamp({ maxConvergeX })}
-                    />
-                {/snippet}
-            </SettingRow>
-
-            <SettingRow label={m.settings_eye_gap()}>
-                {#snippet children()}
-                    <ValueSlider
-                        value={eye.divergenceClamp.maxGapY}
-                        min={0}
-                        max={2}
-                        step={0.05}
-                        decimals={2}
-                        aria-label={m.settings_eye_gap()}
-                        onInput={maxGapY => previewClamp({ maxGapY })}
-                        onCommit={maxGapY => changeClamp({ maxGapY })}
-                    />
-                {/snippet}
-            </SettingRow>
-        {/if}
-
-        <p class="note">{m.settings_eye_note()}</p>
+        <SettingBlock>
+            <p class="note">{m.settings_eye_note()}</p>
+        </SettingBlock>
     </SettingGroup>
 
     {#if error}

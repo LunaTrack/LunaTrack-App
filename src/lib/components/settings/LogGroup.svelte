@@ -3,6 +3,7 @@
     import { m } from '$lib/paraglide/messages'
     import { client } from '$lib/state/client.svelte'
     import { Button } from '$lib/ui'
+    import SettingBlock from './SettingBlock.svelte'
     import SettingGroup from './SettingGroup.svelte'
 
     let list: HTMLElement | undefined = $state()
@@ -20,25 +21,28 @@
 </script>
 
 <SettingGroup title={m.log_heading()}>
-    <div class="bar">
-        <p class="count num">{m.log_count({ count: client.log.length })}</p>
+    <!-- The count and the clear button are about this list, so the list and they share one block -->
+    <SettingBlock>
+        <div class="bar">
+            <p class="count num">{m.log_count({ count: client.log.length })}</p>
 
-        <Button size="sm" disabled={client.log.length === 0} onclick={() => client.clearLog()}>
-            {m.log_clear()}
-        </Button>
-    </div>
+            <Button size="sm" disabled={client.log.length === 0} onclick={() => client.clearLog()}>
+                {m.log_clear()}
+            </Button>
+        </div>
 
-    <div bind:this={list} class="log" role="log">
-        {#each client.log as line, i (i)}
-            <p class="line">
-                <span class="dot {line.level}" role="img" aria-label={line.level}></span>
-                <span class="time num">{new Date(line.tsUnixMs).toLocaleTimeString()}</span>
-                <span class="message">{line.message}</span>
-            </p>
-        {:else}
-            <p class="empty">{m.log_empty()}</p>
-        {/each}
-    </div>
+        <div bind:this={list} class="log" role="log">
+            {#each client.log as line, i (i)}
+                <p class="line">
+                    <span class="dot {line.level}" role="img" aria-label={line.level}></span>
+                    <span class="time num">{new Date(line.tsUnixMs).toLocaleTimeString()}</span>
+                    <span class="message">{line.message}</span>
+                </p>
+            {:else}
+                <p class="empty">{m.log_empty()}</p>
+            {/each}
+        </div>
+    </SettingBlock>
 </SettingGroup>
 
 <style>

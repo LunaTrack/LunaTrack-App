@@ -4,6 +4,7 @@
     import type { CalibrationStats, InputSource } from '$lib/api/types'
     import { m } from '$lib/paraglide/messages'
     import { NumberStepper, Switch } from '$lib/ui'
+    import SettingBlock from './SettingBlock.svelte'
     import SettingGroup from './SettingGroup.svelte'
     import SettingRow from './SettingRow.svelte'
 
@@ -60,42 +61,49 @@
 </script>
 
 <SettingGroup title={m.dev_calibration_heading()}>
-    <SettingRow label={m.dev_simulated_input()} hint={m.dev_simulated_input_hint()}>
-        {#snippet children()}
-            <Switch
-                checked={inputSource === 'simulated'}
-                disabled={inputSource === null}
-                aria-label={m.dev_simulated_input()}
-                onCheckedChange={commitSource}
-            />
-        {/snippet}
-    </SettingRow>
+    <!-- The simulated input's rate is the rate of that same input, so the two share a block -->
+    <SettingBlock>
+        <SettingRow label={m.dev_simulated_input()} hint={m.dev_simulated_input_hint()}>
+            {#snippet children()}
+                <Switch
+                    checked={inputSource === 'simulated'}
+                    disabled={inputSource === null}
+                    aria-label={m.dev_simulated_input()}
+                    onCheckedChange={commitSource}
+                />
+            {/snippet}
+        </SettingRow>
 
-    <SettingRow label={m.dev_sim_rate()} hint={m.dev_sim_rate_hint()}>
-        {#snippet children()}
-            <NumberStepper
-                value={simRate ?? 0}
-                min={5}
-                max={120}
-                step={5}
-                suffix={m.unit_hz()}
-                disabled={simRate === null}
-                aria-label={m.dev_sim_rate()}
-                decreaseLabel={m.calib_step_decrease()}
-                increaseLabel={m.calib_step_increase()}
-                onCommit={commitRate}
-            />
-        {/snippet}
-    </SettingRow>
+        <SettingRow label={m.dev_sim_rate()} hint={m.dev_sim_rate_hint()}>
+            {#snippet children()}
+                <NumberStepper
+                    value={simRate ?? 0}
+                    min={5}
+                    max={120}
+                    step={5}
+                    suffix={m.unit_hz()}
+                    disabled={simRate === null}
+                    aria-label={m.dev_sim_rate()}
+                    decreaseLabel={m.calib_step_decrease()}
+                    increaseLabel={m.calib_step_increase()}
+                    onCommit={commitRate}
+                />
+            {/snippet}
+        </SettingRow>
+    </SettingBlock>
 
     {#if stats}
-        <dl>
-            <dt>{m.dev_tick_time()}</dt>
-            <dd class="num">{m.dev_tick_time_value({ mean: Math.round(stats.tickMeanUs), max: Math.round(stats.tickMaxUs) })}</dd>
+        <SettingBlock>
+            <dl>
+                <dt>{m.dev_tick_time()}</dt>
+                <dd class="num">
+                    {m.dev_tick_time_value({ mean: Math.round(stats.tickMeanUs), max: Math.round(stats.tickMaxUs) })}
+                </dd>
 
-            <dt>{m.dev_engine_rate()}</dt>
-            <dd class="num">{m.dev_engine_rate_value({ hz: stats.engineRateHz })}</dd>
-        </dl>
+                <dt>{m.dev_engine_rate()}</dt>
+                <dd class="num">{m.dev_engine_rate_value({ hz: stats.engineRateHz })}</dd>
+            </dl>
+        </SettingBlock>
     {/if}
 
     {#if error}

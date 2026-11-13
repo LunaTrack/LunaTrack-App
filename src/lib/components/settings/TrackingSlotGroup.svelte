@@ -5,6 +5,7 @@
     import { tracking } from '$lib/state/tracking.svelte'
     import { settings } from '$lib/state/settings.svelte'
     import { Button, ConfirmButton, Dialog, NumberStepper, Segmented, Select, Switch } from '$lib/ui'
+    import SettingBlock from './SettingBlock.svelte'
     import SettingGroup from './SettingGroup.svelte'
     import SettingRow from './SettingRow.svelte'
 
@@ -80,31 +81,35 @@
 <SettingGroup {title}>
     {#if view}
         {#if slot === 'eye' && tracking.state?.eyelidReset}
-            <p class="note">{m.track_eyelid_reset()}</p>
+            <SettingBlock>
+                <p class="note">{m.track_eyelid_reset()}</p>
+            </SettingBlock>
         {/if}
 
-        <SettingRow label={m.track_model()}>
-            {#snippet children()}
-                <Select
-                    value={view.modelId ?? ''}
-                    options={modelOptions}
-                    aria-label={m.track_model()}
-                    onValueChange={selectModel}
-                />
+        <SettingBlock>
+            <SettingRow label={m.track_model()}>
+                {#snippet children()}
+                    <Select
+                        value={view.modelId ?? ''}
+                        options={modelOptions}
+                        aria-label={m.track_model()}
+                        onValueChange={selectModel}
+                    />
 
-                <ConfirmButton
-                    label={m.track_remove()}
-                    confirmLabel={m.track_remove_confirm({ name: selected?.name ?? '' })}
-                    disabled={!selected}
-                    onConfirm={removeSelected}
-                />
-            {/snippet}
-        </SettingRow>
+                    <ConfirmButton
+                        label={m.track_remove()}
+                        confirmLabel={m.track_remove_confirm({ name: selected?.name ?? '' })}
+                        disabled={!selected}
+                        onConfirm={removeSelected}
+                    />
+                {/snippet}
+            </SettingRow>
 
-        {#if models.length === 0}
-            <p class="note">{m.track_no_model()}</p>
-            <p class="hint">{m.track_no_model_hint()}</p>
-        {/if}
+            {#if models.length === 0}
+                <p class="note">{m.track_no_model()}</p>
+                <p class="hint">{m.track_no_model_hint()}</p>
+            {/if}
+        </SettingBlock>
 
         <SettingRow label={m.track_import_row()}>
             {#snippet children()}
@@ -113,147 +118,151 @@
         </SettingRow>
 
         {#if selected}
-            <SettingRow label={m.track_processor()} hint={m.track_processor_hint()}>
-                {#snippet children()}
-                    <Segmented
-                        bind:value={() => view.processor, setProcessor}
-                        aria-label={m.track_processor()}
-                        options={[
-                            { value: 'auto', label: m.track_processor_auto() },
-                            { value: 'cpu', label: m.track_processor_cpu() },
-                            { value: 'gpu', label: m.track_processor_gpu() }
-                        ]}
-                    />
-                {/snippet}
-            </SettingRow>
-
-            {#if view.processor !== 'gpu'}
-                <SettingRow label={m.track_cpu_threads()}>
+            <SettingBlock>
+                <SettingRow label={m.track_processor()} hint={m.track_processor_hint()}>
                     {#snippet children()}
-                        <NumberStepper
-                            value={view.cpuThreads}
-                            min={1}
-                            max={8}
-                            step={1}
-                            aria-label={m.track_cpu_threads()}
-                            decreaseLabel={m.calib_step_decrease()}
-                            increaseLabel={m.calib_step_increase()}
-                            onCommit={setThreads}
+                        <Segmented
+                            bind:value={() => view.processor, setProcessor}
+                            aria-label={m.track_processor()}
+                            options={[
+                                { value: 'auto', label: m.track_processor_auto() },
+                                { value: 'cpu', label: m.track_processor_cpu() },
+                                { value: 'gpu', label: m.track_processor_gpu() }
+                            ]}
                         />
                     {/snippet}
                 </SettingRow>
-            {/if}
+
+                {#if view.processor !== 'gpu'}
+                    <SettingRow label={m.track_cpu_threads()}>
+                        {#snippet children()}
+                            <NumberStepper
+                                value={view.cpuThreads}
+                                min={1}
+                                max={8}
+                                step={1}
+                                aria-label={m.track_cpu_threads()}
+                                decreaseLabel={m.calib_step_decrease()}
+                                increaseLabel={m.calib_step_increase()}
+                                onCommit={setThreads}
+                            />
+                        {/snippet}
+                    </SettingRow>
+                {/if}
+            </SettingBlock>
 
             {#if slot === 'eye' && tracking.state}
                 {@const flips = tracking.state.flips}
 
-                <SettingRow label={m.track_flip()} hint={m.track_flip_hint()}>
-                    {#snippet children()}{/snippet}
-                </SettingRow>
+                <SettingBlock label={m.track_flip()} hint={m.track_flip_hint()}>
+                    <SettingRow label={m.track_flip_left_x()}>
+                        {#snippet children({ labelId })}
+                            <Switch
+                                checked={flips.leftX}
+                                aria-labelledby={labelId}
+                                onCheckedChange={value => setFlip('leftX', value)}
+                            />
+                        {/snippet}
+                    </SettingRow>
 
-                <SettingRow label={m.track_flip_left_x()}>
-                    {#snippet children({ labelId })}
-                        <Switch
-                            checked={flips.leftX}
-                            aria-labelledby={labelId}
-                            onCheckedChange={value => setFlip('leftX', value)}
-                        />
-                    {/snippet}
-                </SettingRow>
+                    <SettingRow label={m.track_flip_left_y()}>
+                        {#snippet children({ labelId })}
+                            <Switch
+                                checked={flips.leftY}
+                                aria-labelledby={labelId}
+                                onCheckedChange={value => setFlip('leftY', value)}
+                            />
+                        {/snippet}
+                    </SettingRow>
 
-                <SettingRow label={m.track_flip_left_y()}>
-                    {#snippet children({ labelId })}
-                        <Switch
-                            checked={flips.leftY}
-                            aria-labelledby={labelId}
-                            onCheckedChange={value => setFlip('leftY', value)}
-                        />
-                    {/snippet}
-                </SettingRow>
+                    <SettingRow label={m.track_flip_right_x()}>
+                        {#snippet children({ labelId })}
+                            <Switch
+                                checked={flips.rightX}
+                                aria-labelledby={labelId}
+                                onCheckedChange={value => setFlip('rightX', value)}
+                            />
+                        {/snippet}
+                    </SettingRow>
 
-                <SettingRow label={m.track_flip_right_x()}>
-                    {#snippet children({ labelId })}
-                        <Switch
-                            checked={flips.rightX}
-                            aria-labelledby={labelId}
-                            onCheckedChange={value => setFlip('rightX', value)}
-                        />
-                    {/snippet}
-                </SettingRow>
-
-                <SettingRow label={m.track_flip_right_y()}>
-                    {#snippet children({ labelId })}
-                        <Switch
-                            checked={flips.rightY}
-                            aria-labelledby={labelId}
-                            onCheckedChange={value => setFlip('rightY', value)}
-                        />
-                    {/snippet}
-                </SettingRow>
+                    <SettingRow label={m.track_flip_right_y()}>
+                        {#snippet children({ labelId })}
+                            <Switch
+                                checked={flips.rightY}
+                                aria-labelledby={labelId}
+                                onCheckedChange={value => setFlip('rightY', value)}
+                            />
+                        {/snippet}
+                    </SettingRow>
+                </SettingBlock>
             {/if}
 
-            <!-- Says what the slot is doing now; a model that is loading or stopped is worth a line of its own -->
-            <div class="status" role="status">
-                {#if view.state === 'loading'}
-                    <p>{m.track_status_loading()}</p>
-                {:else if view.state === 'running'}
-                    <p>{view.provider === 'directMl' ? m.track_status_gpu() : m.track_status_cpu()}</p>
+            <SettingBlock>
+                <!-- Says what the slot is doing now; a model that is loading or stopped is worth a line of its own -->
+                <div class="status" role="status">
+                    {#if view.state === 'loading'}
+                        <p>{m.track_status_loading()}</p>
+                    {:else if view.state === 'running'}
+                        <p>{view.provider === 'directMl' ? m.track_status_gpu() : m.track_status_cpu()}</p>
 
-                    {#if stats}
-                        <p class="num">
-                            {m.track_status_rate({ perSecond: stats.processedHz.toFixed(1), ms: frameMs.toFixed(1) })}
-                        </p>
-                    {/if}
+                        {#if stats}
+                            <p class="num">
+                                {m.track_status_rate({ perSecond: stats.processedHz.toFixed(1), ms: frameMs.toFixed(1) })}
+                            </p>
+                        {/if}
 
-                    {#if view.gpuError}
-                        <p>{m.track_status_gpu_fallback({ error: view.gpuError })}</p>
+                        {#if view.gpuError}
+                            <p>{m.track_status_gpu_fallback({ error: view.gpuError })}</p>
+                        {/if}
+                    {:else if view.state === 'failed'}
+                        <p>{m.track_status_failed({ error: view.error ?? '' })}</p>
                     {/if}
-                {:else if view.state === 'failed'}
-                    <p>{m.track_status_failed({ error: view.error ?? '' })}</p>
+                </div>
+
+                {#if settings.value.developerMode && stats}
+                    <dl>
+                        <dt>{m.track_dev_prepare()}</dt>
+                        <dd class="num">
+                            {m.track_dev_time({ mean: stats.prepare.meanMs.toFixed(1), p95: stats.prepare.p95Ms.toFixed(1) })}
+                        </dd>
+
+                        <dt>{m.track_dev_run()}</dt>
+                        <dd class="num">
+                            {m.track_dev_time({ mean: stats.run.meanMs.toFixed(1), p95: stats.run.p95Ms.toFixed(1) })}
+                        </dd>
+
+                        <dt>{m.track_dev_adapter()}</dt>
+                        <dd class="num">
+                            {m.track_dev_time({ mean: stats.adapter.meanMs.toFixed(1), p95: stats.adapter.p95Ms.toFixed(1) })}
+                        </dd>
+
+                        <dt>{m.track_dev_frame_age()}</dt>
+                        <dd class="num">
+                            {m.track_dev_time({ mean: stats.frameAge.meanMs.toFixed(1), p95: stats.frameAge.p95Ms.toFixed(1) })}
+                        </dd>
+
+                        <dt>{m.track_dev_input_rate()}</dt>
+                        <dd class="num">{m.track_dev_rate({ hz: stats.inputHz.toFixed(1) })}</dd>
+
+                        <dt>{m.track_dev_dropped()}</dt>
+                        <dd class="num">{stats.dropped}</dd>
+
+                        {#if view.provider}
+                            <dt>{m.track_dev_provider()}</dt>
+                            <dd>{view.provider === 'directMl' ? m.track_provider_directml() : m.track_provider_cpu()}</dd>
+                        {/if}
+                    </dl>
                 {/if}
-            </div>
-
-            {#if settings.value.developerMode && stats}
-                <dl>
-                    <dt>{m.track_dev_prepare()}</dt>
-                    <dd class="num">
-                        {m.track_dev_time({ mean: stats.prepare.meanMs.toFixed(1), p95: stats.prepare.p95Ms.toFixed(1) })}
-                    </dd>
-
-                    <dt>{m.track_dev_run()}</dt>
-                    <dd class="num">
-                        {m.track_dev_time({ mean: stats.run.meanMs.toFixed(1), p95: stats.run.p95Ms.toFixed(1) })}
-                    </dd>
-
-                    <dt>{m.track_dev_adapter()}</dt>
-                    <dd class="num">
-                        {m.track_dev_time({ mean: stats.adapter.meanMs.toFixed(1), p95: stats.adapter.p95Ms.toFixed(1) })}
-                    </dd>
-
-                    <dt>{m.track_dev_frame_age()}</dt>
-                    <dd class="num">
-                        {m.track_dev_time({ mean: stats.frameAge.meanMs.toFixed(1), p95: stats.frameAge.p95Ms.toFixed(1) })}
-                    </dd>
-
-                    <dt>{m.track_dev_input_rate()}</dt>
-                    <dd class="num">{m.track_dev_rate({ hz: stats.inputHz.toFixed(1) })}</dd>
-
-                    <dt>{m.track_dev_dropped()}</dt>
-                    <dd class="num">{stats.dropped}</dd>
-
-                    {#if view.provider}
-                        <dt>{m.track_dev_provider()}</dt>
-                        <dd>{view.provider === 'directMl' ? m.track_provider_directml() : m.track_provider_cpu()}</dd>
-                    {/if}
-                </dl>
-            {/if}
+            </SettingBlock>
         {/if}
 
         {#if tracking.error && tracking.errorSlot === slot}
             <p class="error" role="alert">{tracking.error}</p>
         {/if}
     {:else}
-        <p class="note">{m.track_status_loading()}</p>
+        <SettingBlock>
+            <p class="note">{m.track_status_loading()}</p>
+        </SettingBlock>
     {/if}
 </SettingGroup>
 

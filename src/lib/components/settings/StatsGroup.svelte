@@ -2,6 +2,7 @@
     import { m } from '$lib/paraglide/messages'
     import type { StreamStatsView } from '$lib/api/types'
     import { client } from '$lib/state/client.svelte'
+    import SettingBlock from './SettingBlock.svelte'
     import SettingGroup from './SettingGroup.svelte'
 
     const stats = $derived(client.stats)
@@ -24,49 +25,55 @@
 
 <SettingGroup title={m.stats_heading()}>
     {#if stats}
-        <table>
-            <thead>
-                <tr>
-                    <th></th>
-                    {#each stats.streams as s (s.stream)}
-                        <th scope="col">{m.stats_camera({ number: s.stream + 1 })}</th>
-                    {/each}
-                </tr>
-            </thead>
-
-            <tbody>
-                {#each rows as row, index (index)}
+        <SettingBlock>
+            <table>
+                <thead>
                     <tr>
-                        <th scope="row">{row.label()}</th>
-
+                        <th></th>
                         {#each stats.streams as s (s.stream)}
-                            <td class="num">{row.value(s)}</td>
+                            <th scope="col">{m.stats_camera({ number: s.stream + 1 })}</th>
                         {/each}
                     </tr>
-                {/each}
-            </tbody>
-        </table>
+                </thead>
 
-        <dl>
-            <dt>{m.stats_ping()}</dt>
-            <dd class="num">
-                {stats.control.pingRttMs === null ? '-' : m.stats_ping_value({ ms: stats.control.pingRttMs.toFixed(1) })}
-            </dd>
+                <tbody>
+                    {#each rows as row, index (index)}
+                        <tr>
+                            <th scope="row">{row.label()}</th>
 
-            <dt>{m.stats_restarts()}</dt>
-            <dd class="num">{stats.control.restarts}</dd>
+                            {#each stats.streams as s (s.stream)}
+                                <td class="num">{row.value(s)}</td>
+                            {/each}
+                        </tr>
+                    {/each}
+                </tbody>
+            </table>
+        </SettingBlock>
 
-            <dt>{m.stats_last_restart()}</dt>
-            <dd>{stats.control.lastRestartReason ?? '-'}</dd>
+        <SettingBlock>
+            <dl>
+                <dt>{m.stats_ping()}</dt>
+                <dd class="num">
+                    {stats.control.pingRttMs === null ? '-' : m.stats_ping_value({ ms: stats.control.pingRttMs.toFixed(1) })}
+                </dd>
 
-            <dt>{m.stats_bad_datagrams()}</dt>
-            <dd class="num">{stats.badDatagrams}</dd>
+                <dt>{m.stats_restarts()}</dt>
+                <dd class="num">{stats.control.restarts}</dd>
 
-            <dt>{m.stats_foreign_datagrams()}</dt>
-            <dd class="num">{stats.foreignDatagrams}</dd>
-        </dl>
+                <dt>{m.stats_last_restart()}</dt>
+                <dd>{stats.control.lastRestartReason ?? '-'}</dd>
+
+                <dt>{m.stats_bad_datagrams()}</dt>
+                <dd class="num">{stats.badDatagrams}</dd>
+
+                <dt>{m.stats_foreign_datagrams()}</dt>
+                <dd class="num">{stats.foreignDatagrams}</dd>
+            </dl>
+        </SettingBlock>
     {:else}
-        <p class="none">{m.stats_none()}</p>
+        <SettingBlock>
+            <p class="none">{m.stats_none()}</p>
+        </SettingBlock>
     {/if}
 </SettingGroup>
 

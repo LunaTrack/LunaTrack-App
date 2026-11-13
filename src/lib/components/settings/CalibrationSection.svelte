@@ -4,8 +4,9 @@
     import type { FilterSettings, Global } from '$lib/api/types'
     import { m } from '$lib/paraglide/messages'
     import { calibration } from '$lib/state/calibration.svelte'
-    import { Button, NumberStepper, Panel, Separator } from '$lib/ui'
+    import { Button, NumberStepper, Panel } from '$lib/ui'
     import EyeSettingsGroup from './EyeSettingsGroup.svelte'
+    import SettingBlock from './SettingBlock.svelte'
     import SettingGroup from './SettingGroup.svelte'
     import SettingRow from './SettingRow.svelte'
 
@@ -44,17 +45,20 @@
         </SettingRow>
     </SettingGroup>
 
+    <!-- The group's line between its hint and the controls is the block line, so no separator is drawn here -->
     <SettingGroup title={m.settings_group_filter_defaults()}>
-        <p class="hint">{m.settings_filter_defaults_hint()}</p>
+        <SettingBlock>
+            <p class="hint">{m.settings_filter_defaults_hint()}</p>
+        </SettingBlock>
 
-        <Separator />
-
-        <FilterControls
-            id="global"
-            value={global.filterDefaults}
-            allowInherit={false}
-            onChange={(filterDefaults: FilterSettings) => change({ filterDefaults })}
-        />
+        <SettingBlock>
+            <FilterControls
+                id="global"
+                value={global.filterDefaults}
+                allowInherit={false}
+                onChange={(filterDefaults: FilterSettings) => change({ filterDefaults })}
+            />
+        </SettingBlock>
     </SettingGroup>
 
     <EyeSettingsGroup />
