@@ -84,8 +84,8 @@ impl RawSource for TrackingSource {
 
         // Arrival times come from one monotonic clock and only newer frames are read,
         // so each axis's times only ever go up. They're off the poll's grid on purpose:
-        // at 120 Hz polling a poll time would add up to 8 ms of error to a 40 ms
-        // cadence, about 20% noise in what a filter takes for its time step.
+        // at 120 Hz polling a poll time would add up to 8 ms of error to a 17-40 ms
+        // cadence, up to 47% noise in what a filter takes for its time step.
         let zero = self.zero;
 
         self.results

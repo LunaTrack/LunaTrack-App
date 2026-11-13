@@ -2,10 +2,12 @@
 
 mod common;
 
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use client::{
-    CameraStatusView, Client, LeftOutReason, LogLevel, SessionState, StatusView, StreamStatsView,
+    CameraStatusView, Client, FrameTap, FrameUpdate, LeftOutReason, LogLevel, SessionState,
+    StatusView, StreamStatsView,
 };
 use codec::reconstruct;
 use common::*;
@@ -88,6 +90,69 @@ async fn frames_of_all_streams_arrive_exactly_and_stop_with_capture() {
     assert_eq!(epoch_of(&client), None);
     let stats = client.stats();
     assert!(stats.streams.iter().all(|s| s.frames_decoded >= 5));
+}
+
+// The frame tap sees every decoded frame while the UI channel is paced down.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn tap_sees_every_frame_at_full_rate() {
+    // Property: with the UI paced to 5 Hz, the tap still sees at least three
+    // times the frames the UI gets, and its frame indices rise per stream.
+    let dir = TempDir::new("tap");
+    let port = reserve_port();
+    let sim = start_sim(port, None, |_| {});
+    let client = start_client(dir.path(), port, sim.control_addr(), |config| {
+        config.frame_rate_limit_hz = 5.0;
+    })
+    .await;
+    wait_for(LIMIT, "the simulator to be listed", || sees_sim(&client)).await;
+    client
+        .pair(sim_id(), KEY.to_owned(), false)
+        .await
+        .expect("pair");
+
+    // Set before capture starts, so no frame goes by untapped.
+    let tapped = Arc::new(Mutex::new(Vec::<(u8, u16, u64)>::new()));
+    let tap: FrameTap = {
+        let tapped = Arc::clone(&tapped);
+
+        Arc::new(move |frame: &FrameUpdate| {
+            tapped
+                .lock()
+                .expect("lock")
+                .push((frame.stream, frame.epoch, frame.frame_index));
+        })
+    };
+    client.set_frame_tap(tap);
+    let mut log = FrameLog::new(client.take_frame_receiver().expect("frame receiver"));
+
+    let epoch = client.start_capture().await.expect("start capture");
+    log.until(LIMIT, "a paced frame per stream", |l| {
+        (0..3).all(|s| l.count(s) >= 1)
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    log.pump();
+
+    let tapped = tapped.lock().expect("lock").clone();
+    for stream in 0..3u8 {
+        let seen: Vec<u64> = tapped
+            .iter()
+            .filter(|(s, e, _)| *s == stream && *e == epoch)
+            .map(|(_, _, index)| *index)
+            .collect();
+        let forwarded = log.count(stream);
+        assert!(
+            seen.len() >= 3 * forwarded,
+            "stream {stream}: the tap saw {} frames, the UI got {forwarded}",
+            seen.len()
+        );
+        assert!(
+            seen.windows(2).all(|w| w[0] < w[1]),
+            "stream {stream}: frame indices are not strictly increasing"
+        );
+    }
+
+    client.stop_capture().await.expect("stop capture");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

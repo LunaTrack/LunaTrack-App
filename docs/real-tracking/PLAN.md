@@ -44,7 +44,7 @@ calibration-engine: TrackingSource drains ──► Engine ──► Outputs
 
 - **Two workers:** a 17 ms face run must not delay the eyes. Each owns its session, so a settings change rebuilds only that slot.
 - **Inference never runs in `sample()`,** which would block ticks. It only drains results.
-- **Tap:** `FrameHub::set_tap` is bound late from `AppState::build`, so `FrameHub::start` and its test callers stay unchanged. The copy happens before `lock(sink)` at `frames.rs:100`, into a preallocated per-stream buffer, only while a slot is active. The tap is downstream of the 30 Hz pacer, which is above the camera's 24.6 fps, so we accept that cap.
+- **Tap:** the client calls the tap on its decode threads for every decoded frame, before the UI pacer, so tracking gets full-rate frames (turbo mode runs cameras at 30-60+ fps). `AppState::build` binds it with `Client::set_frame_tap`. The copy goes into a preallocated per-stream buffer only while a slot is active. The tap runs on the decode threads, so it must stay cheap and never block.
 - **Staleness is by age:** the tap stamps arrival time, because frames carry no timestamp and no event marks a per-stream stop. Age over 250 ms means that camera is missing. This covers faults, exclusion, recovery and disconnect with no event subscription.
 - **Input timing:** results carry their frame's arrival time, converted to the engine clock and kept monotonic per slot. Polling at 120 Hz would otherwise add up to 8 ms of error to a 40 ms cadence, about 20% noise in One Euro's `dt`.
 - **Generation counter:** each session has one, and results from an old session are dropped after a model switch.
@@ -145,7 +145,7 @@ Work on `feature/real-tracking` in the PC repo only; no firmware change. Stop af
 ### T3: Inference core (done)
 - `frames`, `preprocess`, `adapter`, three adapters, `worker`, `stats`, `source`.
 - Replace `calib::IdleSource`, which stands in for tracking since T2, in the `spawn` call in `lib.rs`.
-- `FrameHub::set_tap`, a `TrackingService` in `src-tauri/src/tracking.rs`, created in `AppState::build` and spawned in `setup`, plus shutdown. Seed view transforms from `build()` and update from `AppState::set_ui_settings` (`state.rs:112`).
+- `Client::set_frame_tap`, a `TrackingService` in `src-tauri/src/tracking.rs`, created in `AppState::build` and spawned in `setup`, plus shutdown. Seed view transforms from `build()` and update from `AppState::set_ui_settings` (`state.rs:112`).
 - **Tests:** preprocessing golden vectors from the formula, channel order and output mapping through fixtures, NaN dropped, generation counter, staleness marks one eye inactive, NEXT black-frame path.
 - Optional real-model tests run when `LUNATRACK_MODEL_DIR` is set, and otherwise skip.
 

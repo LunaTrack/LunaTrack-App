@@ -1,34 +1,20 @@
-//! The app's side of tracking: frames reaching the tap, camera views as models read them,
-//! and the model commands' service: imports, selections, settings and failures.
+//! The app's side of tracking: camera views as models read them, and the model
+//! commands' service: imports, selections, settings and failures.
 
 use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::net::UdpSocket;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc;
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use calib::{AxisParams, Domain};
-use client::FrameUpdate;
-use codec::FRAME_PIXELS;
 use lunatrack_lib::calibration::{CalibrationEdit, CalibrationService};
-use lunatrack_lib::frames::{FrameHub, FrameTap};
 use lunatrack_lib::settings::CameraView;
 use lunatrack_lib::tracking::{TrackingService, view_of};
 use serde_json::{Value, json};
 use tracking::adapter::{ModelKind, TrackingSlot};
 use tracking::osc::OutputSettings;
-
-fn frame(stream: u8, frame_index: u64) -> FrameUpdate {
-    FrameUpdate {
-        stream,
-        epoch: 1,
-        frame_index,
-        pixels: Box::new([0; FRAME_PIXELS]),
-    }
-}
 
 fn view(rotation_deg: i32, zoom_percent: i32, pad_color: &str) -> CameraView {
     CameraView {
@@ -274,35 +260,6 @@ fn keys(value: &Value) -> BTreeSet<String> {
 
 fn names(list: &[&str]) -> BTreeSet<String> {
     list.iter().map(|name| (*name).to_owned()).collect()
-}
-
-// Tracking must run with the UI on any page, so the tap can't depend on a subscriber.
-#[test]
-fn tap_sees_frames_with_no_subscriber() {
-    let (frames_tx, frames_rx) = mpsc::channel();
-    let hub = FrameHub::start(frames_rx);
-
-    let seen = Arc::new(Mutex::new(Vec::new()));
-    let tap: FrameTap = {
-        let seen = Arc::clone(&seen);
-
-        Arc::new(move |frame: &FrameUpdate| {
-            seen.lock()
-                .expect("lock")
-                .push((frame.stream, frame.frame_index));
-        })
-    };
-    hub.set_tap(tap);
-
-    frames_tx.send(frame(2, 7)).expect("send");
-    frames_tx.send(frame(0, 8)).expect("send");
-
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while Instant::now() < deadline && seen.lock().expect("lock").len() < 2 {
-        std::thread::sleep(Duration::from_millis(5));
-    }
-
-    assert_eq!(*seen.lock().expect("lock"), [(2, 7), (0, 8)]);
 }
 
 // Golden values from the Rec. 601 weights, the same gray a canvas would give.

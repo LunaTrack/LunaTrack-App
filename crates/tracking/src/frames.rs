@@ -19,7 +19,7 @@ pub const FRAME_PIXELS: usize = FRAME_SIDE * FRAME_SIDE;
 pub type Pixels = [u8; FRAME_PIXELS];
 
 /// How long a camera can stay silent before it counts as missing. The cameras
-/// run at about 24.6 fps, so this is about six lost frames.
+/// run at 24.6 fps or faster, so this is at least six lost frames.
 pub const STALE_AFTER: Duration = Duration::from_millis(250);
 
 /// What a camera looks at.

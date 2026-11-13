@@ -21,7 +21,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::axes::{AXES, OscOutput};
 
-/// Most send rounds per second. Cameras run at about 25 fps and every round is 60-odd datagrams, so more would only add load.
+/// Most send rounds per second. Cameras run at 25 to 60 fps, and every round is
+/// 60-odd datagrams, so more rounds would only add load.
 pub const MAX_SEND_HZ: f64 = 60.0;
 
 /// How long a failed host lookup waits before the next try.

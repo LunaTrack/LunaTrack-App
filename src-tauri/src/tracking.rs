@@ -12,6 +12,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use calib::Outputs;
+use client::FrameTap;
 use codec::FRAME_PIXELS;
 use serde::Serialize;
 use tracking::adapter::{self, Availability, ModelKind, TrackingSlot};
@@ -28,7 +29,6 @@ use tracking::store::{
 use tracking::worker::{Flips, LoadRequest, SlotState};
 
 use crate::calibration::{CalibrationService, OutputSink};
-use crate::frames::FrameTap;
 use crate::settings::CameraView;
 use crate::state::lock;
 
@@ -198,8 +198,8 @@ impl TrackingService {
         service
     }
 
-    /// What the frame forwarder calls for each frame. Frames are copied only while a
-    /// model needs them.
+    /// What the client's decode threads call for each frame. Frames are copied only
+    /// while a model needs them.
     pub fn tap(&self) -> FrameTap {
         let tracker = Arc::clone(&self.shared.tracker);
 

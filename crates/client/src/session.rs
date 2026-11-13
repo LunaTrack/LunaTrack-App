@@ -42,8 +42,8 @@ use crate::control::{
 use crate::discovery::{DiscoveredDevice, Discovery};
 use crate::error::ClientError;
 use crate::events::{
-    CaptureView, ClientEvent, DeviceEvent, DeviceView, FrameUpdate, LeftOutReason, LogLevel,
-    LogLine, SessionState, SessionView, StatsView, StreamStatsView,
+    CaptureView, ClientEvent, DeviceEvent, DeviceView, FrameTap, FrameUpdate, LeftOutReason,
+    LogLevel, LogLine, SessionState, SessionView, StatsView, StreamStatsView,
 };
 use crate::firmware;
 use crate::receiver::DataReceiver;
@@ -332,6 +332,13 @@ impl Client {
     /// fewer frames and never delays decoding.
     pub fn take_frame_receiver(&self) -> Option<FrameReceiver<FrameUpdate>> {
         lock(&self.inner.frames).take()
+    }
+
+    /// Sets the frame tap. The tap runs on the decode threads for every
+    /// decoded frame, before the UI pacer, so it must be cheap and must not
+    /// block. Only the first call counts.
+    pub fn set_frame_tap(&self, tap: FrameTap) {
+        self.inner.receiver.set_tap(tap);
     }
 
     /// Discovered and paired devices.

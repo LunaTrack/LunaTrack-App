@@ -17,9 +17,11 @@
 //!
 //! A dedicated thread drains the client's frame queue so decoding is never
 //! held up. Frames are dropped when no frontend is subscribed or a send fails.
+//! Tracking does not come through here: it taps the client's decode threads
+//! directly, so it sees every frame at full rate.
 
 use std::sync::mpsc::Receiver;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::thread;
 
 use client::FrameUpdate;
@@ -37,9 +39,6 @@ pub const FRAME_MESSAGE_BYTES: usize = FRAME_HEADER_BYTES + FRAME_PIXELS;
 /// Where frames go: the channel of the latest subscriber, if any.
 type Sink = Arc<Mutex<Option<Channel<InvokeResponseBody>>>>;
 
-/// Sees every decoded frame, whether or not a frontend is subscribed.
-pub type FrameTap = Arc<dyn Fn(&FrameUpdate) + Send + Sync>;
-
 /// Serializes a frame into the message layout described in the module docs.
 pub fn pack_frame(frame: &FrameUpdate) -> Vec<u8> {
     let mut message = Vec::with_capacity(FRAME_MESSAGE_BYTES);
@@ -56,9 +55,6 @@ pub fn pack_frame(frame: &FrameUpdate) -> Vec<u8> {
 /// Fans decoded frames out to the frontend's current channel.
 pub struct FrameHub {
     sink: Sink,
-
-    /// Set late, because what it feeds is built after the hub.
-    tap: Arc<OnceLock<FrameTap>>,
 }
 
 impl FrameHub {
@@ -69,30 +65,23 @@ impl FrameHub {
     /// destination. It ends when the client is dropped.
     pub fn start(receiver: Receiver<FrameUpdate>) -> Self {
         let sink: Sink = Arc::new(Mutex::new(None));
-        let tap = Arc::new(OnceLock::new());
-        let (thread_sink, thread_tap) = (Arc::clone(&sink), Arc::clone(&tap));
+        let thread_sink = Arc::clone(&sink);
 
         let spawned = thread::Builder::new()
             .name("frame-forwarder".to_owned())
-            .spawn(move || forward(&receiver, &thread_sink, &thread_tap));
+            .spawn(move || forward(&receiver, &thread_sink));
         if let Err(error) = spawned {
             tracing::error!("cannot start the frame forwarder: {error}");
         }
 
-        Self { sink, tap }
+        Self { sink }
     }
 
     /// A hub without a source, for an app whose client failed to start.
     pub fn idle() -> Self {
         Self {
             sink: Arc::new(Mutex::new(None)),
-            tap: Arc::new(OnceLock::new()),
         }
-    }
-
-    /// Sets the tap. Only the first call counts.
-    pub fn set_tap(&self, tap: FrameTap) {
-        let _ = self.tap.set(tap);
     }
 
     /// Makes `channel` the destination of all frames, replacing any earlier one.
@@ -107,15 +96,9 @@ impl FrameHub {
     }
 }
 
-/// Thread body: show each frame to the tap, then pack it and send it to the
-/// current subscriber.
-fn forward(receiver: &Receiver<FrameUpdate>, sink: &Sink, tap: &OnceLock<FrameTap>) {
+/// Thread body: pack each frame and send it to the current subscriber.
+fn forward(receiver: &Receiver<FrameUpdate>, sink: &Sink) {
     while let Ok(frame) = receiver.recv() {
-        // Before the sink's lock, so a slow webview can't delay tracking.
-        if let Some(tap) = tap.get() {
-            tap(&frame);
-        }
-
         let mut guard = lock(sink);
 
         // Nobody is watching: skip the copy.

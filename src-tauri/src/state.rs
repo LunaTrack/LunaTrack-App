@@ -74,7 +74,9 @@ impl AppState {
         let calibration = CalibrationService::new(&state_dir);
 
         let tracking = TrackingService::new(&settings.camera_views, &state_dir);
-        frames.set_tap(tracking.tap());
+        if let Some(client) = &client {
+            client.set_frame_tap(tracking.tap());
+        }
 
         Self {
             client: Mutex::new(client),
