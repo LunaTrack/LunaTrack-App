@@ -103,7 +103,9 @@ the encoder are ported from them.
   has twelve). A Rice code has at most eight zeros before its one, so the escape
   is unambiguous.
 - **Delimiter** after every frame: `0x0000` then `0x0001`, 32 bits. Frames are
-  never padded.
+  never padded. A frame the FPGA flagged bad (a sensor line with more or fewer
+  than 224 PCLK edges) ends with the long delimiter `0x0000 0x0000 0x0001`,
+  48 bits, instead; the decoder drops it.
 
 Zigzag values 0 to 8 are never escape coded, and the decoder treats an escape
 value below 9 or above 76 as malformed.
@@ -156,6 +158,7 @@ helper `encode_stream` appends a filler frame to flush the last real delimiter.
 | `Remainder` | `quotient`, `bits`, `value` | Reading the `K` low bits after the one. Not entered with `K = 0`. |
 | `Escape` | `bits`, `value` | Reading the 7 value bits after nine zeros |
 | `DelimiterTail` | `bits`, `value` | Reading the 16-bit second delimiter word |
+| `BadFrameTail` | `bits`, `value` | Reading the third word of the long delimiter |
 | `Hunt` | none | Skipping bits until a delimiter ends |
 
 ```mermaid
@@ -169,7 +172,10 @@ stateDiagram-v2
     Escape --> Hunt: pixel past 224 x 224 (TooManyPixels)
     DelimiterTail --> Unary: 0x0001, full frame (Frame)
     DelimiterTail --> Unary: 0x0001, short frame (EarlyDelimiter)
+    DelimiterTail --> BadFrameTail: 0x0000
     DelimiterTail --> Hunt: other second word (BadDelimiter)
+    BadFrameTail --> Unary: 0x0001 (SensorLine)
+    BadFrameTail --> Hunt: other third word (BadDelimiter)
     Hunt --> Unary: one after 31 or more zeros (pending discard reported)
 ```
 
@@ -192,11 +198,13 @@ frame emits `Frame` with a copy of the buffer. A short frame emits
 | `Loss` | `mark_loss` is called, at any point, including a frame start | At the next delimiter (the end of the hunt) | Hunt |
 | `TooManyPixels` | A codeword completes with 50 176 pixels already decoded (the 50 177th) | At the next delimiter | Hunt |
 | `EarlyDelimiter` | A delimiter completes with `pos` below 50 176 | Immediately | Stays synced |
-| `BadDelimiter` | The 16 bits after `0x0000` are not `0x0001` | At the next delimiter | Hunt |
+| `BadDelimiter` | The 16 bits after `0x0000` are neither `0x0001` nor `0x0000`, or the 16 bits after `0x0000 0x0000` are not `0x0001` | At the next delimiter | Hunt |
+| `SensorLine` | A long delimiter `0x0000 0x0000 0x0001` completes, with any `pos` | Immediately | Stays synced |
 | `BadEscape` | The 7-bit escape value is in `1..=8` or `77..=127` | At the next delimiter | Hunt |
 
-`EarlyDelimiter` is the only discard that keeps sync, because the delimiter is
-a valid frame start. Test `early_delimiter_keeps_sync` checks this. The others
+`EarlyDelimiter` and `SensorLine` are the only discards that keep sync, because
+the delimiter is a valid frame start. Tests `early_delimiter_keeps_sync` and
+`long_delimiter_drops_the_frame_and_keeps_sync` check this. The others
 hunt past the rest of the frame to its own delimiter. For `TooManyPixels` that
 delimiter comes after the extra codewords.
 

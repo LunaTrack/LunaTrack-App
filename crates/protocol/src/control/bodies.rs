@@ -100,6 +100,8 @@ pub mod capture_param {
     pub const LED_PWM_HZ: u8 = 0x02;
     /// IR LED policy: 0 off, 1 while capturing, 2 always (global, live).
     pub const LED_POLICY: u8 = 0x03;
+    /// Turbo mode: XCLK 27.826 MHz and per-camera frame rate targets (global, stopped).
+    pub const TURBO_ENABLE: u8 = 0x04;
     /// IR LED duty, per mille (camera, live).
     pub const LED_DUTY: u8 = 0x10;
     /// Horizontal mirror (camera, live).
@@ -136,6 +138,10 @@ pub mod capture_param {
     pub const HBLANK_PIXELS: u8 = 0x20;
     /// Sensor test image (camera, live).
     pub const TEST_PATTERN: u8 = 0x21;
+    /// Turbo frame rate: 0 Standard, else 30 to 200 fps (camera, stopped).
+    pub const FPS_TARGET: u8 = 0x22;
+    /// Allows `FPS_TARGET` above 60 (camera, stopped).
+    pub const FPS_UNLOCK: u8 = 0x23;
     /// Debug access to one sensor register (camera, needs `DEBUG_ENABLE`).
     pub const RAW_REG: u8 = 0x30;
     /// Exposure in effect, microseconds (camera, read-only).
@@ -144,6 +150,12 @@ pub mod capture_param {
     pub const ACTUAL_GAIN: u8 = 0x41;
     /// Sensor chip id, −1 if absent (camera, read-only).
     pub const CHIP_ID: u8 = 0x42;
+    /// Frame rate in effect, 1/100 fps (camera, read-only).
+    pub const FRAME_RATE: u8 = 0x43;
+    /// Highest turbo frame rate at the current scale and unlock, 1/100 fps (camera, read-only).
+    pub const FRAME_RATE_MAX: u8 = 0x44;
+    /// Sensor readout: 0 full, 1 window, 2 window with even-row skipping (camera, read-only).
+    pub const READOUT_MODE: u8 = 0x45;
 }
 
 /// Parameter numbers of the device domain (`CONFIG_PARAMS.md`).
@@ -1271,6 +1283,17 @@ pub enum Event {
         pc_name: String,
     },
 
+    /// 9: the AG32's drift watchdog lengthened a camera's row, so its frame
+    /// rate may be lower than its target.
+    CameraTimingMargin {
+        /// Camera index.
+        camera: u8,
+        /// Horizontal blanking now in effect, pixel clocks.
+        hblank: u16,
+        /// How many margin steps the camera has had since boot.
+        steps: u8,
+    },
+
     /// An event number this crate does not know, kept for logging.
     Other {
         /// Event number.
@@ -1292,6 +1315,7 @@ impl Event {
             Self::UpdateProgress(_) => 6,
             Self::EncryptionPolicy { .. } => 7,
             Self::ConnectionEnding { .. } => 8,
+            Self::CameraTimingMargin { .. } => 9,
             Self::Other { event, .. } => *event,
         }
     }
@@ -1307,6 +1331,7 @@ impl Event {
             Self::UpdateProgress(_) => "UPDATE_PROGRESS",
             Self::EncryptionPolicy { .. } => "ENCRYPTION_POLICY",
             Self::ConnectionEnding { .. } => "CONNECTION_ENDING",
+            Self::CameraTimingMargin { .. } => "CAMERA_TIMING_MARGIN",
             Self::Other { .. } => "UNKNOWN",
         }
     }
@@ -1328,6 +1353,11 @@ impl Event {
             Self::ConnectionEnding { reason, pc_name } => {
                 w.u8(*reason).string(pc_name, MAX_NAME_BYTES)?
             }
+            Self::CameraTimingMargin {
+                camera,
+                hblank,
+                steps,
+            } => w.u8(*camera).u16(*hblank).u8(*steps),
             Self::Other { data, .. } => w.bytes(data),
         })
     }
@@ -1359,6 +1389,11 @@ impl Event {
             8 => Self::ConnectionEnding {
                 reason: r.u8()?,
                 pc_name: r.string(MAX_NAME_BYTES)?,
+            },
+            9 => Self::CameraTimingMargin {
+                camera: r.u8()?,
+                hblank: r.u16()?,
+                steps: r.u8()?,
             },
 
             // A newer C5 may send events this PC does not know; keep them.

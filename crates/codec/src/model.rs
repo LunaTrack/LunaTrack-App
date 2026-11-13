@@ -26,7 +26,8 @@ pub const ESCAPE_BITS: u32 = 16;
 /// First delimiter word.
 pub const DELIMITER_FIRST_WORD: u16 = 0x0000;
 
-/// Second delimiter word.
+/// Second delimiter word. A frame the FPGA flagged bad (a sensor line of the
+/// wrong length) ends with the long delimiter `0x0000 0x0000 0x0001` instead.
 pub const DELIMITER_SECOND_WORD: u16 = 0x0001;
 
 /// A run of at least this many zero bits followed by a one only occurs at a

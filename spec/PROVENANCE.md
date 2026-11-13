@@ -29,3 +29,9 @@ refer to the HDL repository.
 `v2/CONTROL_UDP.md` also carries the fourth amendment of 2026-11-02 (`SAVE` names
 what it persists) and the fifth of 2026-11-04 (stored sessions keep a PC name, and
 `LIST_SESSIONS` answers in pages; HDL `feature/session-names`).
+
+`v2/CONFIG_PARAMS.md` and `v2/CONTROL_UDP.md` also carry the sixth amendment of
+2026-11-07 (turbo mode: `TURBO_ENABLE`, `FPS_TARGET`, `FPS_UNLOCK`, the read-only
+`FRAME_RATE`, `FRAME_RATE_MAX` and `READOUT_MODE`, the `VBLANK_ROWS` and
+`HBLANK_PIXELS` minimums, the `XCLK_KHZ` default 24,615 and `EVENT`
+`CAMERA_TIMING_MARGIN`; HDL `feature/turbo-mode`).

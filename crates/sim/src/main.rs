@@ -48,9 +48,10 @@ struct Args {
     #[arg(long, value_name = "PATH")]
     session_store: Option<PathBuf>,
 
-    /// Frames per second per camera.
-    #[arg(long, default_value_t = 30.0)]
-    fps: f32,
+    /// Frames per second of every camera (default: each camera's FRAME_RATE,
+    /// 24.6 at the default settings).
+    #[arg(long)]
+    fps: Option<f32>,
 
     /// Make a camera (0 to 2) dead the way the bench board's camera 1 is: it
     /// answers on SCCB, sends no frames, and the AG32 leaves it out of capture

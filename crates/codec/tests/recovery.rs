@@ -240,6 +240,42 @@ fn early_delimiter_keeps_sync() {
     assert_discard_then_frame(&events, DiscardReason::EarlyDelimiter, &frames[0]);
 }
 
+// A frame that ends with the long delimiter 0x0000 0x0000 0x0001 (the FPGA saw
+// a sensor line of the wrong length) is dropped as SensorLine, complete or
+// not, and the delimiter keeps sync, so the next frame decodes at once.
+#[test]
+fn long_delimiter_drops_the_frame_and_keeps_sync() {
+    for pixels in [codec::FRAME_PIXELS, codec::FRAME_PIXELS - 1, 100] {
+        let mut prefix = Vec::new();
+        // Zero residuals, each a single one bit with K = 0.
+        for _ in 0..pixels {
+            push_bits(&mut prefix, 1, 1);
+        }
+        push_bits(&mut prefix, 0, ESCAPE_BITS);
+        push_bits(&mut prefix, 0, ESCAPE_BITS);
+        push_bits(&mut prefix, 1, ESCAPE_BITS);
+
+        let frames = [smooth_noise(9)];
+        let events = decode_prefixed(&prefix, &frames);
+
+        assert_discard_then_frame(&events, DiscardReason::SensorLine, &frames[0]);
+    }
+}
+
+// A long delimiter whose third word is not 0x0001 is a bad delimiter and hunts.
+#[test]
+fn long_delimiter_with_a_bad_third_word_is_discarded() {
+    let mut prefix = Vec::new();
+    push_bits(&mut prefix, 0, ESCAPE_BITS);
+    push_bits(&mut prefix, 0, ESCAPE_BITS);
+    push_bits(&mut prefix, 2, ESCAPE_BITS);
+
+    let frames = [random(12), smooth_noise(13)];
+    let events = decode_prefixed(&prefix, &frames);
+
+    assert_discard_then_frame(&events, DiscardReason::BadDelimiter, &frames[1]);
+}
+
 // A discard that starts a hunt waits for the resync, so a malformed frame and
 // the content skipped after it are reported once, with the original reason and
 // one frame's worth of span (the bad frame's start up to the next delimiter).
@@ -267,12 +303,14 @@ fn malformed_discard_is_deferred_to_resync() {
     assert_eq!(discards_of(&events).len(), 1);
 }
 
-// A corrupted delimiter of 32 zeros must not resync at the following 0x0001:
+// A corrupted delimiter of 48 zeros must not resync at the following 0x0001:
 // the zeros of the malformed frame do not count, so the frame behind them is
 // skipped to its own delimiter instead of being decoded from the middle.
+// (32 zeros and a one is the valid long delimiter of a bad frame.)
 #[test]
 fn zero_run_is_reset_when_a_malformed_frame_starts_a_hunt() {
     let mut prefix = Vec::new();
+    push_bits(&mut prefix, 0, ESCAPE_BITS);
     push_bits(&mut prefix, 0, ESCAPE_BITS);
     push_bits(&mut prefix, 0, ESCAPE_BITS);
     push_bits(&mut prefix, 1, ESCAPE_BITS);

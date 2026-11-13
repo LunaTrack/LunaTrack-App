@@ -2,6 +2,7 @@
     import Crop from '@lucide/svelte/icons/crop'
     import { m } from '$lib/paraglide/messages'
     import { client } from '$lib/state/client.svelte'
+    import { cameraTiming } from '$lib/state/cameraTiming.svelte'
     import { captureOf } from '$lib/state/config'
     import { settings } from '$lib/state/settings.svelte'
     import { cameraWarning, leftOutLabel } from '$lib/state/status'
@@ -23,6 +24,7 @@
     const stats = $derived(client.stats?.streams[stream] ?? null)
     const warning = $derived(cameraWarning(stats, client.session))
     const connected = $derived(captureOf(client.session) !== null)
+    const margin = $derived(connected && cameraTiming.has(stream))
 
     let roiOpen = $state(false)
 </script>
@@ -39,6 +41,11 @@
 
         {#if warning !== null}
             <Badge tone="warn">{leftOutLabel(warning)}</Badge>
+        {:else if margin}
+            <!-- The badge has no title of its own; the wrapper carries the explanation -->
+            <span title={m.tracking_timing_margin_hint()}>
+                <Badge tone="warn">{m.tracking_timing_margin()}</Badge>
+            </span>
         {/if}
     </header>
 

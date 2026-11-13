@@ -124,6 +124,10 @@ pub(crate) struct DataCtl {
     /// Key of the encrypted records of the current run; `None` sends
     /// plaintext.
     pub key: Option<DataKey>,
+
+    /// Frames per second of each stream while the run lasts: the cameras'
+    /// `FRAME_RATE` when the run started.
+    pub rates: [f32; 3],
 }
 
 /// Everything the threads share.
@@ -173,12 +177,14 @@ impl Shared {
     }
 
     /// Points the data thread at a new run (or stops it with `None`). `key`
-    /// is the connection's data key when its records are encrypted.
-    pub fn set_run(&self, run: Option<(u16, SocketAddr)>, key: Option<DataKey>) {
+    /// is the connection's data key when its records are encrypted. `rates`
+    /// are the frame rates of the three streams, read once per run.
+    pub fn set_run(&self, run: Option<(u16, SocketAddr)>, key: Option<DataKey>, rates: [f32; 3]) {
         let mut ctl = lock(&self.data);
         ctl.generation += 1;
         ctl.run = run;
         ctl.key = key;
+        ctl.rates = rates;
     }
 
     /// Emits one event line if a sink is configured.

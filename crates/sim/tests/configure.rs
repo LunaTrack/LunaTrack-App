@@ -32,14 +32,14 @@ fn wildcard_get_expands_to_every_parameter_of_the_target() {
         pc.configure_capture(ConfigOp::Get, vec![wildcard(TARGET_GLOBAL)]),
         CAPTURE,
     );
-    assert_eq!(numeric_values(&global), vec![24_615, 20_000, 1]);
+    assert_eq!(numeric_values(&global), vec![24_615, 20_000, 1, 0]);
 
-    // A camera: 18 settings plus three read-only values.
+    // A camera: 20 settings plus six read-only values.
     let camera = configure_result(
         pc.configure_capture(ConfigOp::Get, vec![wildcard(1)]),
         CAPTURE,
     );
-    assert_eq!(camera.entries.len(), 21);
+    assert_eq!(camera.entries.len(), 26);
     assert!(camera.entries.iter().all(|e| e.param() != cp::RAW_REG));
     assert_eq!(value_of(&camera, cp::CHIP_ID, 1), 0x9B);
     assert_eq!(value_of(&camera, cp::GAIN, 1), 20);
@@ -88,13 +88,13 @@ fn set_reports_the_values_after_hardware_rounding() {
     let reply = pc.configure_capture(
         ConfigOp::Set,
         vec![
-            num(cp::XCLK_KHZ, TARGET_GLOBAL, 24_000),
+            num(cp::XCLK_KHZ, TARGET_GLOBAL, 23_000),
             num(cp::EXPOSURE_US, 2, 8000),
             num(cp::LED_DUTY, 0, 900),
         ],
     );
     let result = configure_result(reply, CAPTURE);
-    assert_eq!(numeric_values(&result), vec![24_615, 7963, 500]);
+    assert_eq!(numeric_values(&result), vec![22_857, 7963, 500]);
 
     // The rows follow the clock of the same request: 100 us per row at 20 MHz.
     let reply = pc.configure_capture(
@@ -141,6 +141,8 @@ fn invalid_entries_name_their_index_and_apply_nothing() {
         (vec![ConfigEntry::text(cp::GAIN, "x")], 0),
         // ANTI_BANDING allows only 0, 50 and 60.
         (vec![num(cp::ANTI_BANDING, 0, 55)], 0),
+        // FPS_TARGET allows 0 and 30 to 200 only.
+        (vec![num(cp::FPS_TARGET, 0, 20)], 0),
     ];
 
     for (entries, index) in bad_requests {
@@ -576,4 +578,130 @@ fn device_name_is_validated_and_shows_in_discovery() {
 
     let other = Pc::new(rig.addr);
     assert_eq!(other.probe().name, "renamed");
+}
+
+#[test]
+fn a_high_fps_target_needs_the_unlock_of_its_camera() {
+    // Property: a target above 60 is refused unless the camera's unlock is in
+    // effect after the request, naming the FPS_TARGET entry when the request
+    // has one for that camera and the FPS_UNLOCK entry otherwise.
+    let (_rig, mut pc) = connected(|_| {});
+
+    // The target alone, after an unrelated entry: the target is entry 1.
+    let locked = pc.configure_capture(
+        ConfigOp::Set,
+        vec![num(cp::GAIN, 1, 30), num(cp::FPS_TARGET, 1, 100)],
+    );
+    assert_eq!(nack_of(locked), (ReasonCode::InvalidParam, 1));
+
+    // The unlock of another camera does not help.
+    let other = pc.configure_capture(
+        ConfigOp::Set,
+        vec![num(cp::FPS_UNLOCK, 2, 1), num(cp::FPS_TARGET, 1, 100)],
+    );
+    assert_eq!(nack_of(other), (ReasonCode::InvalidParam, 1));
+
+    // Together they pass, in either order, and 60 never needs the unlock.
+    let both = pc.configure_capture(
+        ConfigOp::Set,
+        vec![num(cp::FPS_TARGET, 1, 100), num(cp::FPS_UNLOCK, 1, 1)],
+    );
+    assert_eq!(
+        numeric_values(&configure_result(both, CAPTURE)),
+        vec![100, 1]
+    );
+    let sixty = pc.configure_capture(ConfigOp::Set, vec![num(cp::FPS_TARGET, 0, 60)]);
+    configure_result(sixty, CAPTURE);
+
+    // Taking the unlock away from a target above 60 names the unlock entry,
+    // and the target entry when the request carries one.
+    let revoke = pc.configure_capture(
+        ConfigOp::Set,
+        vec![num(cp::GAIN, 1, 30), num(cp::FPS_UNLOCK, 1, 0)],
+    );
+    assert_eq!(nack_of(revoke), (ReasonCode::InvalidParam, 1));
+    let both = pc.configure_capture(
+        ConfigOp::Set,
+        vec![num(cp::FPS_TARGET, 1, 150), num(cp::FPS_UNLOCK, 1, 0)],
+    );
+    assert_eq!(nack_of(both), (ReasonCode::InvalidParam, 0));
+
+    // Nothing of the refused requests was applied.
+    assert_eq!(capture_value(&mut pc, cp::FPS_TARGET, 1), 100);
+    assert_eq!(capture_value(&mut pc, cp::FPS_UNLOCK, 1), 1);
+}
+
+#[test]
+fn frame_rates_come_from_the_timing_plan() {
+    // Property: FRAME_RATE, FRAME_RATE_MAX and READOUT_MODE follow the values
+    // in effect: Standard at the defaults, then turbo Wide at 60 frames.
+    let (_rig, mut pc) = connected(|_| {});
+
+    // Standard at XCLK 24,615 kHz: 12,307,500 Hz / (2000 / 2 x 500 rows).
+    assert_eq!(capture_value(&mut pc, cp::FRAME_RATE, 0), 2461);
+    assert_eq!(capture_value(&mut pc, cp::FRAME_RATE_MAX, 0), 7349);
+    assert_eq!(capture_value(&mut pc, cp::READOUT_MODE, 0), 0);
+
+    // Turbo with a target on camera 0 only (the vectors' Wide 60 case).
+    let reply = pc.configure_capture(
+        ConfigOp::Set,
+        vec![
+            num(cp::TURBO_ENABLE, TARGET_GLOBAL, 1),
+            num(cp::FPS_TARGET, 0, 60),
+        ],
+    );
+    configure_result(reply, CAPTURE);
+
+    assert_eq!(capture_value(&mut pc, cp::FRAME_RATE, 0), 6011);
+    assert_eq!(capture_value(&mut pc, cp::READOUT_MODE, 0), 2);
+    assert_eq!(capture_value(&mut pc, cp::FRAME_RATE_MAX, 0), 7349);
+
+    // A camera without a target keeps its Standard rate under the faster clock.
+    let kept = capture_value(&mut pc, cp::FRAME_RATE, 1);
+    assert!((2459..=2463).contains(&kept), "kept {kept}");
+    assert_eq!(capture_value(&mut pc, cp::READOUT_MODE, 1), 0);
+
+    // XCLK_KHZ is still stored and reported while turbo uses its own clock.
+    let reply = pc.configure_capture(
+        ConfigOp::Set,
+        vec![num(cp::XCLK_KHZ, TARGET_GLOBAL, 20_000)],
+    );
+    assert_eq!(
+        numeric_values(&configure_result(reply, CAPTURE)),
+        vec![20_000]
+    );
+    assert_eq!(capture_value(&mut pc, cp::FRAME_RATE, 0), 6011);
+}
+
+#[test]
+fn save_covers_the_turbo_parameters() {
+    // Property: a restart restores the saved TURBO_ENABLE, FPS_TARGET and
+    // FPS_UNLOCK, while unsaved changes of them are lost.
+    let (rig, mut pc) = connected(|_| {});
+
+    configure_result(
+        pc.configure_capture(
+            ConfigOp::Set,
+            vec![
+                num(cp::TURBO_ENABLE, TARGET_GLOBAL, 1),
+                num(cp::FPS_TARGET, 0, 90),
+                num(cp::FPS_UNLOCK, 0, 1),
+            ],
+        ),
+        CAPTURE,
+    );
+    configure_result(pc.configure_capture(ConfigOp::Save, Vec::new()), CAPTURE);
+
+    // Unsaved changes after the SAVE.
+    configure_result(
+        pc.configure_capture(ConfigOp::Set, vec![num(cp::FPS_TARGET, 1, 45)]),
+        CAPTURE,
+    );
+
+    let mut pc = reboot_and_reconnect(&rig, pc);
+
+    assert_eq!(capture_value(&mut pc, cp::TURBO_ENABLE, TARGET_GLOBAL), 1);
+    assert_eq!(capture_value(&mut pc, cp::FPS_TARGET, 0), 90);
+    assert_eq!(capture_value(&mut pc, cp::FPS_UNLOCK, 0), 1);
+    assert_eq!(capture_value(&mut pc, cp::FPS_TARGET, 1), 0);
 }

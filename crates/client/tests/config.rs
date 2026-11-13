@@ -45,6 +45,15 @@ async fn capture_value(client: &Client, param: u8, target: u8) -> i32 {
     }
 }
 
+/// The entries a crop change sends: scale and window of one camera.
+fn roi_entries(camera: u8, scale: i32, x: i32, y: i32) -> Vec<ConfigEntry> {
+    vec![
+        ConfigEntry::numeric(cp::ROI_SCALE, camera, scale),
+        ConfigEntry::numeric(cp::ROI_X, camera, x),
+        ConfigEntry::numeric(cp::ROI_Y, camera, y),
+    ]
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn scale_change_restarts_running_capture_and_applies_the_window() {
     // Property: running capture is stopped for the SET and comes back with a
@@ -53,7 +62,10 @@ async fn scale_change_restarts_running_capture_and_applies_the_window() {
     let (_sim, client) = connected_pair(&dir).await;
     let first = client.start_capture().await.expect("start");
 
-    let outcome = client.set_roi_scale(1, 1, 300, 100).await.expect("stop");
+    let outcome = client
+        .set_capture_restarting(roi_entries(1, 1, 300, 100))
+        .await
+        .expect("stop");
 
     let reply = outcome.set.expect("SET");
     assert_eq!(reply.entries.len(), 3);
@@ -75,7 +87,10 @@ async fn refused_scale_change_still_restarts_capture() {
     let (_sim, client) = connected_pair(&dir).await;
     client.start_capture().await.expect("start");
 
-    let outcome = client.set_roi_scale(0, 0, 400, 8).await.expect("stop");
+    let outcome = client
+        .set_capture_restarting(roi_entries(0, 0, 400, 8))
+        .await
+        .expect("stop");
 
     let refusal = outcome.set.expect_err("window out of range");
     assert_eq!(refusal.reason(), Some(ReasonCode::InvalidParam));
@@ -93,7 +108,10 @@ async fn scale_change_while_stopped_leaves_capture_stopped() {
     let dir = TempDir::new("roi-stopped");
     let (_sim, client) = connected_pair(&dir).await;
 
-    let outcome = client.set_roi_scale(2, 1, 208, 128).await.expect("no stop");
+    let outcome = client
+        .set_capture_restarting(roi_entries(2, 1, 208, 128))
+        .await
+        .expect("no stop");
 
     outcome.set.expect("SET");
     assert_eq!(outcome.restart, None);
@@ -103,7 +121,7 @@ async fn scale_change_while_stopped_leaves_capture_stopped() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn stopped_only_parameter_is_refused_while_running() {
     // Property: a plain SET of ROI_SCALE during capture names the entry, which
-    // is why the scale goes through set_roi_scale.
+    // is why it goes through set_capture_restarting.
     let dir = TempDir::new("roi-plain");
     let (_sim, client) = connected_pair(&dir).await;
     client.start_capture().await.expect("start");
@@ -179,6 +197,46 @@ async fn device_notices_become_client_events() {
             DeviceEvent::ConfigChanged { domain: 1 },
             DeviceEvent::Ag32Rebooted
         ]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn timing_margin_event_reaches_subscribers_for_a_real_camera_only() {
+    // Property: the widened blanking becomes a device event, and an event for
+    // a camera the device does not have is dropped.
+    let dir = TempDir::new("margin");
+    let (sim, client) = connected_pair(&dir).await;
+    let mut events = client.subscribe();
+
+    sim.send_event(Event::CameraTimingMargin {
+        camera: 7,
+        hblank: 1,
+        steps: 1,
+    });
+    sim.send_event(Event::CameraTimingMargin {
+        camera: 1,
+        hblank: 220,
+        steps: 2,
+    });
+
+    let seen = loop {
+        let event = tokio::time::timeout(LIMIT, events.recv())
+            .await
+            .expect("device event in time")
+            .expect("event channel open");
+
+        if let ClientEvent::Device(device) = event {
+            break device;
+        }
+    };
+
+    assert_eq!(
+        seen,
+        DeviceEvent::CameraTimingMargin {
+            camera: 1,
+            hblank: 220,
+            steps: 2
+        }
     );
 }
 

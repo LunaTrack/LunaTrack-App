@@ -67,7 +67,7 @@ async fn soak_with_low_isolated_faults() {
     let duration = soak_duration();
     let dir = TempDir::new("soak");
     let port = reserve_port();
-    let sim = start_sim(port, None, |c| c.fps = FPS);
+    let sim = start_sim(port, None, |c| c.fps = Some(FPS));
     let client = start_client(dir.path(), port, sim.control_addr(), |_| {}).await;
     wait_for(Duration::from_secs(8), "the simulator", || {
         sees_sim(&client)

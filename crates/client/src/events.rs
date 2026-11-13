@@ -46,6 +46,20 @@ pub enum DeviceEvent {
     /// The AG32 restarted and got the saved profile, so unsaved capture values
     /// are gone.
     Ag32Rebooted,
+
+    /// A camera's timing needed more margin than the frame rate allowed, so
+    /// the device widened its horizontal blanking and the camera may run
+    /// slower than asked.
+    CameraTimingMargin {
+        /// The camera, 0 to 2.
+        camera: u8,
+
+        /// Horizontal blanking now in use.
+        hblank: u16,
+
+        /// How many margin steps have been taken.
+        steps: u8,
+    },
 }
 
 /// A device as the UI sees it: discovered, paired or both.
@@ -766,6 +780,28 @@ mod tests {
         assert_eq!(json["data"]["state"]["epoch"], 2);
         assert_eq!(json["data"]["deviceId"], "53494dc500000001");
         assert_eq!(json["data"]["encrypted"], true);
+    }
+
+    #[test]
+    fn timing_margin_event_serializes_with_a_kind_tag() {
+        // Property: the UI contract: a flat object tagged by `kind`.
+        let event = DeviceEvent::CameraTimingMargin {
+            camera: 1,
+            hblank: 220,
+            steps: 2,
+        };
+
+        let json = serde_json::to_value(event).expect("serialize");
+
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "kind": "cameraTimingMargin",
+                "camera": 1,
+                "hblank": 220,
+                "steps": 2
+            })
+        );
     }
 
     #[test]

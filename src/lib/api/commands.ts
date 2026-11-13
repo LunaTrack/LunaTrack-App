@@ -28,7 +28,7 @@ import type {
     PolicyOutcome,
     Preset,
     Processor,
-    RoiScaleResult,
+    RestartResult,
     SessionEntryView,
     SessionView,
     SimFaults,
@@ -185,9 +185,11 @@ export const setConfig = (domain: ConfigDomain, items: ConfigItem[]) => configCa
 /** Persists the named values, or the whole domain when `keys` is empty. Rejects with a {@link ConfigError}. */
 export const saveConfig = (domain: ConfigDomain, keys: ConfigKey[]) => configCall<void>('save_config', { domain, keys })
 
-/** Changes a camera's crop scale and window, restarting capture if it runs. Rejects with a {@link ConfigError}. */
-export const setRoiScale = (camera: number, scale: number, x: number, y: number) =>
-    configCall<RoiScaleResult>('set_roi_scale', { camera, scale, x, y })
+/**
+ * Applies capture values that need capture stopped (crop scale, turbo mode, frame rate): stops capture, sends the values and
+ * starts capture again if it ran. Rejects with a {@link ConfigError} only when the request never got that far.
+ */
+export const setCaptureRestarting = (items: ConfigItem[]) => configCall<RestartResult>('set_capture_restarting', { items })
 
 /** Restarts the device into setup mode, which ends the connection. */
 export const enterSetup = () => call<void>('enter_setup')
