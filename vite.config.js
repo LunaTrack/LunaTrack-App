@@ -17,6 +17,13 @@ export default defineConfig(() => ({
         include: ['src/**/*.test.ts']
     },
 
+    // SvelteKit gives the dependency scan no entry points, so without these every
+    // package import is found only as the page loads, and each find re-bundles and
+    // reloads the page.
+    optimizeDeps: {
+        entries: ['src/**/*.{svelte,ts}', '!src/**/*.test.ts', '!src/lib/paraglide/**']
+    },
+
     // Vite options tailored for Tauri development and only applied in `tauri dev` or `tauri build`
     //
     // 1. prevent Vite from obscuring rust errors
