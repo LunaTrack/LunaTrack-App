@@ -120,9 +120,9 @@ frame-forwarder ──tap──► FrameSlots ──► tracking-eye thread  ─
   instead of falling behind.
 - **Each slot has its own thread,** so a face run can't delay the eyes. The thread blocks
   while no model is loaded, so an idle app costs nothing.
-- **Views:** models read each camera the way the Tracking page shows it, with the same
-  rotation and zoom as `src/lib/render.ts`. The pad color becomes gray with the Rec. 601
-  weights.
+- **Crops:** models read each camera the way the Tracking page shows it: the crop
+  rectangle is stretched onto the whole square, with the same transform as `src/lib/render.ts`.
+  Outside the frame is the frame's mean brightness.
 - **Resizing** is bilinear over the four nearest pixels, like OpenCV's `INTER_LINEAR`,
   because that's how the models' authors fed them.
 
@@ -139,8 +139,15 @@ frame-forwarder ──tap──► FrameSlots ──► tracking-eye thread  ─
   Only eyes with a new frame report values, because repeating a value under a new time would
   make a filter see a change that didn't happen.
 - **NaN:** non-finite outputs are dropped per axis, because one sticks in a filter for good.
-- **Gaze flips** apply after the adapter, because calibration swaps range ends that are the
-  wrong way round and can't turn an axis around.
+- **Gaze direction:** the camera flips are set so the picture shows the eye as someone facing
+  the user sees it (for the left eye the nose is on the left of the picture, for the right eye on
+  the right, brow at the top). Each adapter gives gaze with positive x = right and positive y = up
+  for such a picture: LEAP is `1 - 2·p6`, and NEXT is as the model gives it (to be checked on the
+  rig). There are no gaze flips. Because the LEAP sign changed with this rule, LEAP gaze
+  calibrations saved before were cleared once, on the first start after the change, as the NEXT
+  eyelid calibration was cleared for the squeeze change. The saved LEAP gaze is dropped, the live
+  one is reset when LEAP is the calibrated type, and the UI asks the user to set the flips and
+  calibrate gaze again.
 
 ### Timing and missing cameras
 

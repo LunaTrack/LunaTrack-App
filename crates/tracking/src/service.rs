@@ -5,10 +5,10 @@ use std::time::{Duration, Instant};
 
 use crate::adapter::{ModelKind, TrackingSlot};
 use crate::frames::{CameraRole, FrameSlots, Pixels};
-use crate::preprocess::View;
+use crate::preprocess::Crop;
 use crate::source::TrackingSource;
 use crate::stats::SlotStats;
-use crate::worker::{Flips, LoadRequest, SlotStatus, Worker};
+use crate::worker::{LoadRequest, SlotStatus, Worker};
 
 /// The frame slots and the two workers.
 pub struct Tracker {
@@ -48,9 +48,9 @@ impl Tracker {
         self.frames.publish(stream, pixels, Instant::now());
     }
 
-    /// Sets how a camera's frames are turned and zoomed before the model sees them.
-    pub fn set_view(&self, role: CameraRole, view: View) {
-        self.frames.set_view(role, view);
+    /// Sets the part of a camera's frames the model reads.
+    pub fn set_crop(&self, role: CameraRole, crop: Crop) {
+        self.frames.set_crop(role, crop);
     }
 
     /// The source for the calibration engine, on the clock that starts at `zero`.
@@ -70,11 +70,6 @@ impl Tracker {
     /// Closes a slot's model.
     pub fn unload(&self, slot: TrackingSlot) {
         self.worker(slot).unload();
-    }
-
-    /// Sets which gaze directions to turn around.
-    pub fn set_flips(&self, flips: Flips) {
-        self.eye.set_flips(flips);
     }
 
     /// Shows a slot as failed with `message`, and closes its model.

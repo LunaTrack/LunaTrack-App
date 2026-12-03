@@ -1,10 +1,10 @@
 <script lang="ts">
-    import type { GazeFlips, ModelInfo, ModelKind, Processor, SlotStats, SlotView, TrackingSlot } from '$lib/api/types'
+    import type { ModelInfo, ModelKind, Processor, SlotStats, SlotView, TrackingSlot } from '$lib/api/types'
     import { m } from '$lib/paraglide/messages'
     import { kindsOfSlot } from '$lib/state/tracking'
     import { tracking } from '$lib/state/tracking.svelte'
     import { settings } from '$lib/state/settings.svelte'
-    import { Button, ConfirmButton, Dialog, NumberStepper, Segmented, Select, Switch } from '$lib/ui'
+    import { Button, ConfirmButton, Dialog, NumberStepper, Segmented, Select } from '$lib/ui'
     import SettingBlock from './SettingBlock.svelte'
     import SettingGroup from './SettingGroup.svelte'
     import SettingRow from './SettingRow.svelte'
@@ -71,11 +71,6 @@
     function setThreads(cpuThreads: number) {
         if (view) void tracking.setSlotOptions(slot, view.processor, cpuThreads)
     }
-
-    // Each flip is sent with the other three as they are now
-    function setFlip(key: keyof GazeFlips, value: boolean) {
-        if (tracking.state) void tracking.setGazeFlips({ ...tracking.state.flips, [key]: value })
-    }
 </script>
 
 <SettingGroup {title}>
@@ -83,6 +78,12 @@
         {#if slot === 'eye' && tracking.state?.eyelidReset}
             <SettingBlock>
                 <p class="note">{m.track_eyelid_reset()}</p>
+            </SettingBlock>
+        {/if}
+
+        {#if slot === 'eye' && tracking.state?.gazeReset}
+            <SettingBlock>
+                <p class="note">{m.track_gaze_reset()}</p>
             </SettingBlock>
         {/if}
 
@@ -150,52 +151,6 @@
                     </SettingRow>
                 {/if}
             </SettingBlock>
-
-            {#if slot === 'eye' && tracking.state}
-                {@const flips = tracking.state.flips}
-
-                <SettingBlock label={m.track_flip()} hint={m.track_flip_hint()}>
-                    <SettingRow label={m.track_flip_left_x()}>
-                        {#snippet children({ labelId })}
-                            <Switch
-                                checked={flips.leftX}
-                                aria-labelledby={labelId}
-                                onCheckedChange={value => setFlip('leftX', value)}
-                            />
-                        {/snippet}
-                    </SettingRow>
-
-                    <SettingRow label={m.track_flip_left_y()}>
-                        {#snippet children({ labelId })}
-                            <Switch
-                                checked={flips.leftY}
-                                aria-labelledby={labelId}
-                                onCheckedChange={value => setFlip('leftY', value)}
-                            />
-                        {/snippet}
-                    </SettingRow>
-
-                    <SettingRow label={m.track_flip_right_x()}>
-                        {#snippet children({ labelId })}
-                            <Switch
-                                checked={flips.rightX}
-                                aria-labelledby={labelId}
-                                onCheckedChange={value => setFlip('rightX', value)}
-                            />
-                        {/snippet}
-                    </SettingRow>
-
-                    <SettingRow label={m.track_flip_right_y()}>
-                        {#snippet children({ labelId })}
-                            <Switch
-                                checked={flips.rightY}
-                                aria-labelledby={labelId}
-                                onCheckedChange={value => setFlip('rightY', value)}
-                            />
-                        {/snippet}
-                    </SettingRow>
-                </SettingBlock>
-            {/if}
 
             <SettingBlock>
                 <!-- Says what the slot is doing now; a model that is loading or stopped is worth a line of its own -->

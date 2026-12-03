@@ -1,4 +1,4 @@
-//! The app's side of tracking: camera views as models read them, and the model
+//! The app's side of tracking: camera crops as models read them, and the model
 //! commands' service: imports, selections, settings and failures.
 
 use std::collections::{BTreeSet, HashMap};
@@ -10,22 +10,14 @@ use std::time::{Duration, Instant};
 
 use calib::{AxisParams, Domain};
 use lunatrack_lib::calibration::{CalibrationEdit, CalibrationService};
-use lunatrack_lib::settings::CameraView;
-use lunatrack_lib::tracking::{TrackingService, view_of};
+use lunatrack_lib::settings::CameraCrop;
+use lunatrack_lib::tracking::{TrackingService, crop_of};
 use serde_json::{Value, json};
 use tracking::adapter::{ModelKind, TrackingSlot};
 use tracking::osc::OutputSettings;
 
-fn view(rotation_deg: i32, zoom_percent: i32, pad_color: &str) -> CameraView {
-    CameraView {
-        rotation_deg,
-        zoom_percent,
-        pad_color: pad_color.to_owned(),
-    }
-}
-
-fn default_views() -> [CameraView; 3] {
-    std::array::from_fn(|_| view(0, 100, "#000000"))
+fn default_crops() -> [CameraCrop; 3] {
+    Default::default()
 }
 
 /// Points the runtime at the DLLs that `build.rs` copies to `runtime/`. Test binaries
@@ -84,7 +76,7 @@ fn started(folders: &Folders) -> TrackingService {
 fn started_with(folders: &Folders, calibration: &CalibrationService) -> TrackingService {
     use_runtime_dlls();
 
-    let service = TrackingService::new(&default_views(), &folders.state());
+    let service = TrackingService::new(&default_crops(), &folders.state());
     service.start(folders.models(), calibration);
 
     service
@@ -108,6 +100,36 @@ fn saved_tracking(folders: &Folders) -> Value {
     serde_json::from_str(&text).expect("JSON")
 }
 
+/// Sets the live gaze's left x range, which a test uses to tell whether it was reset.
+fn set_gaze_range(calibration: &CalibrationService, range: [f32; 2]) {
+    let params = AxisParams {
+        range,
+        ..AxisParams::default_for(Domain::Signed)
+    };
+
+    calibration
+        .edit(
+            CalibrationEdit::Axis {
+                item: "gaze".to_owned(),
+                side: "left".to_owned(),
+                axis: "x".to_owned(),
+                params,
+            },
+            true,
+        )
+        .expect("edit");
+}
+
+/// The live left x range of gaze.
+fn gaze_range(calibration: &CalibrationService) -> [f32; 2] {
+    calibration.calibration().items["gaze"].sides["left"].axes["x"].range
+}
+
+/// The left x range of gaze when nothing was set.
+fn default_gaze_range() -> [f32; 2] {
+    AxisParams::default_for(Domain::Signed).range
+}
+
 /// Sets the live eyelid's L/R sync, which a test uses to tell whether it was reset.
 fn set_eyelid_sync(calibration: &CalibrationService, value: f32) {
     calibration
@@ -119,6 +141,19 @@ fn set_eyelid_sync(calibration: &CalibrationService, value: f32) {
             true,
         )
         .expect("edit");
+}
+
+/// A saved LEAP calibration with a gaze and an eyelid, in the stash of the type.
+fn stashed_leap_settings(calibrated_eye: &str) -> Value {
+    json!({
+        "calibrated": { "eye": calibrated_eye },
+        "calibrationStash": {
+            "etvrLeap": {
+                "gaze": { "lrSync": 0.5, "sides": {} },
+                "eyelid": { "lrSync": 0.25, "sides": {} }
+            }
+        }
+    })
 }
 
 /// A saved NEXT calibration with an eyelid and a brow, in the stash of the type.
@@ -209,6 +244,62 @@ fn a_fresh_install_records_the_change_without_reporting_it() {
     service.shutdown();
 }
 
+// The LEAP gaze calibration is cleared once for the sign change, and the live one with it
+// while LEAP is the calibrated type. A later start doesn't clear again.
+#[test]
+fn the_leap_gaze_calibration_is_cleared_once() {
+    let folders = Folders::new();
+    write_tracking_json(&folders, &stashed_leap_settings("etvrLeap"));
+
+    let calibration = calibration_at(&folders);
+    set_gaze_range(&calibration, [-0.5, 0.5]);
+
+    let first = started_with(&folders, &calibration);
+    assert_eq!(json(&first)["gazeReset"], true);
+    assert_eq!(gaze_range(&calibration), default_gaze_range());
+
+    // The stash loses its gaze, keeps its eyelid, and the flag is saved.
+    let saved = saved_tracking(&folders);
+    assert_eq!(saved["leapGazeSign"], true);
+    assert!(saved["calibrationStash"]["etvrLeap"].get("gaze").is_none());
+    assert_eq!(
+        saved["calibrationStash"]["etvrLeap"]["eyelid"]["lrSync"],
+        0.25
+    );
+    first.shutdown();
+
+    // A value set after the clearing survives the next start.
+    set_gaze_range(&calibration, [-0.9, 0.9]);
+    let second = started_with(&folders, &calibration);
+
+    assert_eq!(json(&second)["gazeReset"], false);
+    assert_eq!(gaze_range(&calibration), [-0.9, 0.9]);
+    second.shutdown();
+}
+
+// When another type is calibrated, the live gaze stays, but the saved LEAP gaze is still
+// dropped, and the run reports it.
+#[test]
+fn a_saved_leap_gaze_is_dropped_while_another_type_is_calibrated() {
+    let folders = Folders::new();
+    write_tracking_json(&folders, &stashed_leap_settings("etvrNext"));
+
+    let calibration = calibration_at(&folders);
+    set_gaze_range(&calibration, [-0.5, 0.5]);
+
+    let service = started_with(&folders, &calibration);
+
+    assert_eq!(json(&service)["gazeReset"], true);
+    assert_eq!(gaze_range(&calibration), [-0.5, 0.5]);
+    assert!(
+        saved_tracking(&folders)["calibrationStash"]["etvrLeap"]
+            .get("gaze")
+            .is_none()
+    );
+
+    service.shutdown();
+}
+
 /// The service's state as JSON, which is what the frontend receives.
 fn json(service: &TrackingService) -> Value {
     serde_json::to_value(service.state()).expect("the state as JSON")
@@ -262,31 +353,33 @@ fn names(list: &[&str]) -> BTreeSet<String> {
     list.iter().map(|name| (*name).to_owned()).collect()
 }
 
-// Golden values from the Rec. 601 weights, the same gray a canvas would give.
+// A crop reaches the model with the same five values the settings hold.
 #[test]
-fn pad_color_becomes_gray() {
-    let luma = |color| view_of(&view(0, 100, color)).pad_luma;
+fn crop_passes_through() {
+    let crop = crop_of(&CameraCrop {
+        center_x: 40.0,
+        center_y: 50.0,
+        width: 60.0,
+        height: 70.0,
+        angle_deg: -30.0,
+    });
 
-    assert_eq!(luma("#000000"), 0);
-    assert_eq!(luma("#ffffff"), 255);
-    assert_eq!(luma("#ff0000"), 76);
-    assert_eq!(luma("#00ff00"), 150);
-    assert_eq!(luma("#0000ff"), 29);
-}
-
-// Rotation and zoom pass through as the Tracking page shows them.
-#[test]
-fn view_keeps_rotation_and_zoom() {
-    let view = view_of(&view(90, 150, "#000000"));
-
-    assert_eq!(view.rotation_deg, 90);
-    assert_eq!(view.zoom_percent, 150);
+    assert_eq!(
+        (
+            crop.center_x,
+            crop.center_y,
+            crop.width,
+            crop.height,
+            crop.angle_deg
+        ),
+        (40.0, 50.0, 60.0, 70.0, -30.0)
+    );
 }
 
 // A service whose threads never started, as in the failed app state, ends at once.
 #[test]
 fn shutdown_without_threads_returns() {
-    let service = TrackingService::new(&default_views(), Path::new(""));
+    let service = TrackingService::new(&default_crops(), Path::new(""));
 
     service.shutdown();
 }
@@ -340,7 +433,7 @@ fn service_without_a_state_folder_is_unusable() {
 
     let folders = Folders::new();
     let calibration = calibration_at(&folders);
-    let service = TrackingService::new(&default_views(), Path::new(""));
+    let service = TrackingService::new(&default_crops(), Path::new(""));
     service.start(folders.models(), &calibration);
 
     assert_eq!(json(&service)["usable"], false);
@@ -446,12 +539,12 @@ fn state_json_has_the_contract_names() {
             "models",
             "eye",
             "face",
-            "flips",
             "axes",
             "calibrationSwap",
             "output",
             "outputStatus",
             "eyelidReset",
+            "gazeReset",
         ])
     );
     assert_eq!(
@@ -481,10 +574,6 @@ fn state_json_has_the_contract_names() {
     assert_eq!(
         keys(&state["models"][0]),
         names(&["id", "kind", "name", "fileName", "sizeBytes", "importedAt"])
-    );
-    assert_eq!(
-        keys(&state["flips"]),
-        names(&["leftX", "leftY", "rightX", "rightY"])
     );
     assert_eq!(
         keys(&state["axes"][0]),

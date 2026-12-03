@@ -218,17 +218,18 @@ fn leap_points_become_gaze_and_lid() {
         &eye_input(Some(&*frame), None, [true, false]),
     );
 
-    // Lid is the mean of the two distances, (0.4 + 0.2) / 2.
+    // Gaze is 1 - 2 * pupil, so the pupil at (0.8, 0.2) reads as (-0.6, 0.6). Lid is
+    // the mean of the two distances, (0.4 + 0.2) / 2.
     let tolerance = 1e-3;
     assert_close(
         value(&values, CameraRole::LeftEye, "gaze", "left", "x"),
-        0.6,
+        -0.6,
         tolerance,
         "gaze x",
     );
     assert_close(
         value(&values, CameraRole::LeftEye, "gaze", "left", "y"),
-        -0.6,
+        0.6,
         tolerance,
         "gaze y",
     );
@@ -246,7 +247,7 @@ fn leap_runs_once_per_updated_eye() {
     let left = leap_frame([0; 14]);
     let right = leap_frame([0; 14]);
 
-    // An all-zero pupil at the corner reads as gaze -1, -1 with lid 0.
+    // An all-zero pupil at the corner reads as gaze 1, 1 with lid 0.
     let both = run(
         ModelKind::EtvrLeap,
         "leap",
@@ -256,7 +257,7 @@ fn leap_runs_once_per_updated_eye() {
     assert_eq!(roles, [CameraRole::LeftEye, CameraRole::RightEye]);
     assert_close(
         value(&both, CameraRole::RightEye, "gaze", "right", "x"),
-        -1.0,
+        1.0,
         1e-3,
         "right gaze x",
     );

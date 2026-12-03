@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { grayToRgba, isPlainView } from './render'
+import { frameMean, grayToRgba, isFullCrop } from './render'
+import { FULL_CROP } from './state/settings'
 
 describe('grayToRgba', () => {
     // Property: each gray value is replicated into R, G and B with opaque alpha.
@@ -24,12 +25,21 @@ describe('grayToRgba', () => {
     })
 })
 
-describe('isPlainView', () => {
-    it('takes the direct path only when nothing turns or scales', () => {
-        const view = { rotationDeg: 0, zoomPercent: 100, padColor: '#000000' }
+describe('isFullCrop', () => {
+    // Property: only the exact whole-frame crop skips the resampling path; any one field off counts as cropped.
+    it('takes the direct path only for the whole frame', () => {
+        expect(isFullCrop(FULL_CROP)).toBe(true)
 
-        expect(isPlainView(view)).toBe(true)
-        expect(isPlainView({ ...view, rotationDeg: 82 })).toBe(false)
-        expect(isPlainView({ ...view, zoomPercent: 70 })).toBe(false)
+        for (const field of ['centerX', 'centerY', 'width', 'height', 'angleDeg'] as const) {
+            expect(isFullCrop({ ...FULL_CROP, [field]: FULL_CROP[field] + 1 })).toBe(false)
+        }
+    })
+})
+
+describe('frameMean', () => {
+    // Property: the mean of the pixels, rounded to the nearest value; an empty frame has mean 0.
+    it('averages the pixels and gives 0 for none', () => {
+        expect(frameMean(Uint8Array.of(0, 0, 200, 201))).toBe(100)
+        expect(frameMean(new Uint8Array(0))).toBe(0)
     })
 })

@@ -274,7 +274,6 @@ pub fn run() {
         commands::remove_model,
         commands::select_model,
         commands::set_slot_options,
-        commands::set_gaze_flips,
         commands::set_output_settings,
     ]);
 
@@ -335,7 +334,6 @@ pub fn run() {
         commands::remove_model,
         commands::select_model,
         commands::set_slot_options,
-        commands::set_gaze_flips,
         commands::set_output_settings,
         sim::start_embedded_sim,
         sim::stop_embedded_sim,

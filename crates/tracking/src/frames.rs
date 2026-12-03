@@ -7,7 +7,7 @@
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use crate::preprocess::View;
+use crate::preprocess::Crop;
 
 /// Side of a decoded camera frame.
 pub const FRAME_SIDE: usize = 224;
@@ -46,12 +46,13 @@ impl CameraRole {
 }
 
 /// A frame's details, without its pixels.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FrameInfo {
     /// Counts this camera's frames, from 1.
     pub seq: u64,
     pub arrived: Instant,
-    pub view: View,
+    /// The part of the frame the model reads.
+    pub crop: Crop,
 }
 
 /// Everything kept per camera.
@@ -59,7 +60,7 @@ struct Stream {
     pixels: Box<Pixels>,
     seq: u64,
     arrived: Option<Instant>,
-    view: View,
+    crop: Crop,
 
     /// Frames are only copied while a worker needs them.
     wanted: bool,
@@ -84,7 +85,7 @@ impl Default for FrameSlots {
             pixels: Box::new([0; FRAME_PIXELS]),
             seq: 0,
             arrived: None,
-            view: View::PLAIN,
+            crop: Crop::FULL,
             wanted: false,
         };
 
@@ -130,9 +131,9 @@ impl FrameSlots {
         }
     }
 
-    /// Sets how a camera's frames are turned and zoomed before the model sees them.
-    pub fn set_view(&self, role: CameraRole, view: View) {
-        self.lock().streams[role.index()].view = view;
+    /// Sets the part of a camera's frames the model reads.
+    pub fn set_crop(&self, role: CameraRole, crop: Crop) {
+        self.lock().streams[role.index()].crop = crop;
     }
 
     /// Blocks until a camera in `roles` has a frame newer than `seen`, up to
@@ -181,7 +182,7 @@ impl FrameSlots {
         Some(FrameInfo {
             seq: stream.seq,
             arrived: stream.arrived?,
-            view: stream.view,
+            crop: stream.crop,
         })
     }
 

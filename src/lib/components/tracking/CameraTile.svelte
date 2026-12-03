@@ -8,7 +8,9 @@
     import { cameraWarning, leftOutLabel } from '$lib/state/status'
     import { Badge, Button } from '$lib/ui'
     import CameraView from './CameraView.svelte'
-    import RoiPopup from './RoiPopup.svelte'
+    import CropPopup from './CropPopup.svelte'
+    import FlipButtons from './FlipButtons.svelte'
+    import LedButton from './LedButton.svelte'
 
     interface Props {
         /** Camera 0 to 2. */
@@ -67,15 +69,20 @@
         {/if}
     </dl>
 
-    <div class="crop">
-        <Button variant="secondary" disabled={!connected} onclick={() => (roiOpen = true)}>
-            {#snippet icon()}<Crop size="1em" aria-hidden="true" />{/snippet}
-            {m.config_crop()}
-        </Button>
+    <div class="toolbar">
+        <div class="crop">
+            <Button variant="secondary" disabled={!connected} onclick={() => (roiOpen = true)}>
+                {#snippet icon()}<Crop size="1em" aria-hidden="true" />{/snippet}
+                {m.config_crop()}
+            </Button>
+        </div>
+
+        <FlipButtons camera={stream} disabled={!connected} />
+        <LedButton camera={stream} disabled={!connected} />
     </div>
 
     {#if roiOpen}
-        <RoiPopup camera={stream} {title} bind:open={roiOpen} />
+        <CropPopup camera={stream} {title} bind:open={roiOpen} />
     {/if}
 </article>
 
@@ -158,10 +165,17 @@
         text-align: right;
     }
 
-    /* Above the stretched title, so a click lands on Crop and not on the tile */
-    .crop {
+    /* Above the stretched title, so a click lands on the toolbar and not on the tile */
+    .toolbar {
         position: relative;
         z-index: 1;
+        display: flex;
+        align-items: center;
+        gap: var(--s-2);
+    }
+
+    .crop {
+        flex: 1;
         display: grid;
     }
 </style>

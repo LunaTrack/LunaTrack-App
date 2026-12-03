@@ -17,11 +17,10 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use calib::{AxisKey, RawFrame};
-use serde::{Deserialize, Serialize};
 
 use crate::adapter::{self, Adapter, Input, ModelKind, TrackingSlot, provided};
 use crate::frames::{CameraRole, FRAME_PIXELS, FrameSlots, Pixels};
-use crate::preprocess::apply_view;
+use crate::preprocess::apply_crop;
 use crate::runtime::{ModelSession, Provider, RuntimeError, SessionOptions};
 use crate::stats::{SlotStats, StatsWindow};
 
@@ -42,17 +41,6 @@ pub struct LoadRequest {
     pub bytes: Arc<[u8]>,
     pub provider: Provider,
     pub cpu_threads: usize,
-}
-
-/// Gaze directions to turn around. Calibration can't do it: it swaps range ends
-/// that are the wrong way round, and mounting decides the direction.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-pub struct Flips {
-    pub left_x: bool,
-    pub left_y: bool,
-    pub right_x: bool,
-    pub right_y: bool,
 }
 
 /// What a slot is doing.
@@ -162,7 +150,6 @@ impl SlotShared {
 enum Command {
     Load(LoadRequest, u64),
     Unload,
-    SetFlips(Flips),
     Stop,
 }
 
@@ -214,7 +201,6 @@ impl Worker {
             frames: Arc::clone(&self.frames),
             shared: Arc::clone(&self.shared),
             commands,
-            flips: Flips::default(),
             buffers: Buffers::new(),
         };
 
@@ -281,11 +267,6 @@ impl Worker {
         self.send(Command::Unload);
     }
 
-    /// Sets which gaze directions to turn around. This applies from the next run.
-    pub fn set_flips(&self, flips: Flips) {
-        self.send(Command::SetFlips(flips));
-    }
-
     /// The slot's state.
     pub fn status(&self) -> SlotStatus {
         self.shared.lock().status.clone()
@@ -330,7 +311,7 @@ impl Worker {
 /// Frame buffers, allocated once.
 struct Buffers {
     raw: Box<Pixels>,
-    viewed: [Box<Pixels>; 3],
+    cropped: [Box<Pixels>; 3],
     values: Vec<adapter::CameraValues>,
 }
 
@@ -340,7 +321,7 @@ impl Buffers {
 
         Self {
             raw: frame(),
-            viewed: [frame(), frame(), frame()],
+            cropped: [frame(), frame(), frame()],
             values: Vec::new(),
         }
     }
@@ -366,7 +347,6 @@ struct Body {
     frames: Arc<FrameSlots>,
     shared: Arc<SlotShared>,
     commands: Receiver<Command>,
-    flips: Flips,
     buffers: Buffers,
 }
 
@@ -399,7 +379,6 @@ impl Body {
                     running = None;
                     self.frames.set_wanted(self.slot.roles(), false);
                 }
-                Some(Command::SetFlips(flips)) => self.flips = flips,
                 Some(Command::Stop) => break,
                 None => {
                     if let Some(active) = running.as_mut()
@@ -566,7 +545,7 @@ impl Body {
         false
     }
 
-    /// One pass: prepare the new frames, run, turn gaze around, publish.
+    /// One pass: prepare the new frames, run, publish.
     fn step(&mut self, active: &mut Running) -> Result<(), RuntimeError> {
         let started = Instant::now();
         let mut updated = [false; 3];
@@ -583,10 +562,10 @@ impl Body {
                 continue;
             };
 
-            apply_view(
+            apply_crop(
                 &self.buffers.raw,
-                info.view,
-                &mut self.buffers.viewed[index],
+                info.crop,
+                &mut self.buffers.cropped[index],
             );
 
             // The first frame after a load skips nothing that was meant for this model.
@@ -607,7 +586,7 @@ impl Body {
             let index = role.index();
 
             if active.arrived[index].is_some() && self.frames.is_fresh(*role, prepared) {
-                frames[index] = Some(&*self.buffers.viewed[index]);
+                frames[index] = Some(&*self.buffers.cropped[index]);
             }
         }
 
@@ -621,10 +600,6 @@ impl Body {
 
         let done = Instant::now();
         let run_time = active.session.take_run_time();
-
-        for (role, frame) in &mut self.buffers.values {
-            turn_gaze_around(frame, *role, self.flips);
-        }
 
         let arrived = active.arrived;
         let generation = active.generation;
@@ -655,22 +630,5 @@ impl Body {
         );
 
         Ok(())
-    }
-}
-
-/// Applies the flip settings to one camera's raw values.
-fn turn_gaze_around(frame: &mut RawFrame, role: CameraRole, flips: Flips) {
-    let (side, flip_x, flip_y) = match role {
-        CameraRole::LeftEye => ("left", flips.left_x, flips.left_y),
-        CameraRole::RightEye => ("right", flips.right_x, flips.right_y),
-        CameraRole::Face => return,
-    };
-
-    for (axis, flip) in [("x", flip_x), ("y", flip_y)] {
-        let key = AxisKey::new("gaze", side, axis);
-
-        if flip && let Some(value) = frame.get(&key) {
-            frame.set("gaze", side, axis, -value);
-        }
     }
 }

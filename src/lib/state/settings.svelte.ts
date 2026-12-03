@@ -1,5 +1,5 @@
 import { getUiSettings, setUiSettings, toError } from '../api/commands'
-import type { AdvancedSnapshot, CameraViewSettings, UiSettings } from '../api/types'
+import type { AdvancedSnapshot, CameraCrop, UiSettings } from '../api/types'
 import { applyLocale } from '../i18n'
 import { clampFontScale, DEFAULT_SETTINGS, normalizeLocale, withMember } from './settings'
 
@@ -46,16 +46,16 @@ class SettingsStore {
     }
 
     /**
-     * Change how one camera is shown.
+     * Change the part of one camera's frame that the Tracking page and the models show.
      *
      * @param camera Camera 0 to 2.
      * @param patch Fields to change.
      * @returns An error message if saving failed; the change stays applied for this session.
      */
-    setCameraView(camera: number, patch: Partial<CameraViewSettings>): Promise<string | null> {
-        const cameraViews = this.value.cameraViews.map((view, index) => (index === camera ? { ...view, ...patch } : view))
+    setCameraCrop(camera: number, patch: Partial<CameraCrop>): Promise<string | null> {
+        const cameraCrops = this.value.cameraCrops.map((crop, index) => (index === camera ? { ...crop, ...patch } : crop))
 
-        return this.update({ cameraViews })
+        return this.update({ cameraCrops })
     }
 
     /**

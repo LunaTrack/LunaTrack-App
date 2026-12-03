@@ -4,15 +4,13 @@
     import { CP, paramBlock, turboOptions } from '$lib/components/settings/params'
     import ParamRows from '$lib/components/settings/ParamRows.svelte'
     import RawRegForm from '$lib/components/settings/RawRegForm.svelte'
-    import SettingRow from '$lib/components/settings/SettingRow.svelte'
     import UnsavedDialog from '$lib/components/settings/UnsavedDialog.svelte'
     import { m } from '$lib/paraglide/messages'
     import { client } from '$lib/state/client.svelte'
     import { captureOf, PARAM_WILDCARD, TARGET_GLOBAL } from '$lib/state/config'
     import { config, ConfigDraft, paramSpecs } from '$lib/state/config.svelte'
-    import { ROTATION_RANGE, ZOOM_RANGE } from '$lib/state/settings'
     import { settings } from '$lib/state/settings.svelte'
-    import { Collapsible, ConfirmButton, NumberStepper, Segmented, Separator } from '$lib/ui'
+    import { ConfirmButton, Collapsible, Segmented, Separator } from '$lib/ui'
     import {
         CAMERA_DEV_APPLIED,
         CAMERA_DEV_READ_ONLY,
@@ -20,8 +18,7 @@
         captureParams,
         EXPOSURE_PARAMS,
         IMAGE_PARAMS,
-        resetItems,
-        SENSOR_PARAMS
+        resetItems
     } from './panelParams'
     import FrameRateGroup from './FrameRateGroup.svelte'
     import { selectionOf, targetKeyOf } from './targets'
@@ -55,7 +52,6 @@
     // Only read where a camera is selected; the fallback keeps the types simple for the All target.
     const camera = $derived(selected ?? 0)
     const aecOn = $derived(store.numeric(CP.AEC_ENABLE, camera, 1) !== 0)
-    const view = $derived(settings.value.cameraViews[camera])
 
     const heading = $derived(
         selected === null ? m.config_capture_title() : m.tracking_settings_title({ camera: titles[selected] })
@@ -68,12 +64,11 @@
         { value: 'lower', label: m.tracking_target_lower() }
     ])
 
-    // The frame rate, exposure and the view are what is worth a look first; the rest opens on demand.
+    // The frame rate and exposure are what is worth a look first; the rest opens on demand.
     let frameRateOpen = $state(true)
     let exposureOpen = $state(true)
     let imageOpen = $state(false)
     let sensorOpen = $state(false)
-    let viewOpen = $state(true)
 
     // The edits outlast a dropped connection, but they belong to one device. Untracked: only a new device counts.
     let draftDevice: string | null = null
@@ -233,24 +228,13 @@
                 </div>
             </Collapsible>
 
-            <Separator />
+            {#if developer}
+                <Separator />
 
-            <Collapsible chevron="end" bind:open={sensorOpen}>
-                {#snippet title()}{m.tracking_section_sensor()}{/snippet}
+                <Collapsible chevron="end" bind:open={sensorOpen}>
+                    {#snippet title()}{m.tracking_section_sensor()}{/snippet}
 
-                <div class="rows">
-                    <ParamRows
-                        domain="capture"
-                        {store}
-                        params={[...SENSOR_PARAMS]}
-                        target={() => camera}
-                        read={(param, target) => store.value(param, target)}
-                        write={(param, target, value) => store.setLive(target, [{ param, target, value }])}
-                        {capture}
-                        {aecOn}
-                    />
-
-                    {#if developer}
+                    <div class="rows">
                         <ParamRows
                             domain="capture"
                             {store}
@@ -276,69 +260,11 @@
                         {#key camera}
                             <RawRegForm {camera} />
                         {/key}
-                    {/if}
-                </div>
-            </Collapsible>
+                    </div>
+                </Collapsible>
 
-            <Separator />
-        {/if}
-
-        <!-- Local to this PC: it needs no device -->
-        {#if selected !== null}
-            <Collapsible chevron="end" bind:open={viewOpen}>
-                {#snippet title()}{m.config_group_view()}{/snippet}
-
-                <div class="rows">
-                    <p class="hint">{m.config_group_view_hint()}</p>
-
-                    <SettingRow label={m.config_view_rotation()}>
-                        {#snippet children()}
-                            <NumberStepper
-                                value={view.rotationDeg}
-                                min={ROTATION_RANGE.min}
-                                max={ROTATION_RANGE.max}
-                                step={1}
-                                suffix="°"
-                                aria-label={m.config_view_rotation()}
-                                decreaseLabel={m.config_decrease({ name: m.config_view_rotation() })}
-                                increaseLabel={m.config_increase({ name: m.config_view_rotation() })}
-                                onCommit={rotationDeg => void settings.setCameraView(camera, { rotationDeg })}
-                            />
-                        {/snippet}
-                    </SettingRow>
-
-                    <SettingRow label={m.config_view_zoom()}>
-                        {#snippet children()}
-                            <NumberStepper
-                                value={view.zoomPercent}
-                                min={ZOOM_RANGE.min}
-                                max={ZOOM_RANGE.max}
-                                step={5}
-                                suffix="%"
-                                aria-label={m.config_view_zoom()}
-                                decreaseLabel={m.config_decrease({ name: m.config_view_zoom() })}
-                                increaseLabel={m.config_increase({ name: m.config_view_zoom() })}
-                                onCommit={zoomPercent => void settings.setCameraView(camera, { zoomPercent })}
-                            />
-                        {/snippet}
-                    </SettingRow>
-
-                    <!-- Intended: the tracking models read the camera as this view shows it -->
-                    <p class="hint">{m.config_view_tracking_hint()}</p>
-
-                    <SettingRow label={m.config_view_pad()} hint={m.config_view_pad_hint()}>
-                        {#snippet children({ labelId })}
-                            <input
-                                type="color"
-                                class="color"
-                                value={view.padColor}
-                                aria-labelledby={labelId}
-                                onchange={event => void settings.setCameraView(camera, { padColor: event.currentTarget.value })}
-                            />
-                        {/snippet}
-                    </SettingRow>
-                </div>
-            </Collapsible>
+                <Separator />
+            {/if}
         {/if}
     </div>
 
@@ -430,18 +356,8 @@
         padding: var(--s-3) var(--s-4) var(--s-4);
     }
 
-    .note,
-    .hint {
+    .note {
         color: var(--ink-faint);
         font-size: var(--fs-sm);
-    }
-
-    .color {
-        width: 2.5rem;
-        height: 1.75rem;
-        padding: 0;
-        border: 0;
-        border-radius: var(--r-control);
-        background: none;
     }
 </style>

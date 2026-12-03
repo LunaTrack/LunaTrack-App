@@ -56,8 +56,8 @@ Update that document and `docs/frontend.md` as the last step.
 
 **Tracking.** Three selectable camera tiles (selected uses `--moon-soft`) with feed, warning badge, figures and Crop. Developer-only figures stay gated. A capture bar below: state, Start, Stop, Restart, epoch in developer mode, Pause tracking (later).
 - Right panel target switch: Global, Left, Right, Face. Global holds the capture settings.
-- Panel: title such as "Left eye settings", then collapsible sections split by separators: Exposure, Image, Sensor and IR LED, View on this PC. Save on device and Reset at the bottom. Developer rows (blanking, XCLK, sensor register) stay gated.
-- Crop stays a dialog (`RoiPopup`).
+- Panel: title such as "Left eye settings", then collapsible sections split by separators: Exposure, Image, Sensor and IR LED, Crop for tracking. Save on device and Reset at the bottom. Developer rows (blanking, XCLK, sensor register) stay gated.
+- Crop stays a dialog (`CropPopup`).
 
 **Devices.** List column of device cards, Search again at its bottom (moved from Settings > Connection). Detail header: name, badge, primary action (Connect, Pair or Disconnect; connect without encryption stays). Tabs: Overview, Status, Configuration, Wi-Fi and encryption, Firmware, Sessions. Notices sit under the tabs.
 - Overview: Connection facts (used by, address, ID, ping, last seen) and Pairing (auto-connect, pair again, forget).

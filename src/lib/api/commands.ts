@@ -16,7 +16,6 @@ import type {
     FilterParamSpecs,
     FilterTuning,
     FirmwareFile,
-    GazeFlips,
     InputSource,
     JobKind,
     LayoutInfo,
@@ -300,7 +299,7 @@ export async function watchCalibration(item: string, onSnapshot: (snapshot: Live
     }
 }
 
-/** The tracking state: models, slots, flips and axis availability. */
+/** The tracking state: models, slots, output settings and axis availability. */
 export const getTrackingState = () => call<TrackingState>('get_tracking_state')
 
 /** Timing and rates of both tracking slots. */
@@ -323,9 +322,6 @@ export const selectModel = (slot: TrackingSlot, id: string | null) => call<Track
 /** Set how a slot's model is processed. */
 export const setSlotOptions = (slot: TrackingSlot, processor: Processor, cpuThreads: number) =>
     call<TrackingState>('set_slot_options', { slot, processor, cpuThreads })
-
-/** Set which gaze axes are flipped. */
-export const setGazeFlips = (flips: GazeFlips) => call<TrackingState>('set_gaze_flips', { flips })
 
 /** Set where the tracking values are sent. Rejects with a message for a bad host, port or prefix. */
 export const setOutputSettings = (output: OutputSettings) => call<TrackingState>('set_output_settings', { output })

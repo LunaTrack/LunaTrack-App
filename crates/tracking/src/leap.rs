@@ -2,8 +2,9 @@
 //!
 //! Points 1 to 4 sit on the lids and point 6 is the pupil. The lid value is a raw
 //! distance, about 0 to 0.4, which is why it needs calibrating. Gaze is the pupil's
-//! place in the image, on -1..1, as the camera sees it; calibration sets its center
-//! and range, and the flip settings its direction.
+//! place in the image, on -1..1 with positive x to the right and positive y up for
+//! a picture that shows the eye as someone facing the user sees it. Calibration sets
+//! its center and range.
 
 use calib::RawFrame;
 
@@ -105,8 +106,11 @@ impl Adapter for LeapAdapter {
             let lid = (distance(point(1), point(3)) + distance(point(2), point(4))) / 2.0;
 
             let mut frame = RawFrame::new();
-            set_finite(&mut frame, eye.x, pupil_x * 2.0 - 1.0);
-            set_finite(&mut frame, eye.y, pupil_y * 2.0 - 1.0);
+            // In that picture the pupil moves left when the user looks right and up
+            // when they look up, so both axes are turned around to give positive right
+            // and up.
+            set_finite(&mut frame, eye.x, 1.0 - pupil_x * 2.0);
+            set_finite(&mut frame, eye.y, 1.0 - pupil_y * 2.0);
             set_finite(&mut frame, eye.lid, lid);
 
             out.push((eye.role, frame));

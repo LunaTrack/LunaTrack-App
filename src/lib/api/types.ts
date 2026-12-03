@@ -1,13 +1,17 @@
 // TypeScript mirrors of the Rust serde types. Keep in sync with crates/client/src/events.rs and src-tauri/src/{commands,sim}.rs.
 
-/** Display preferences, persisted by the backend (`UiSettings` in src-tauri/src/settings.rs). */
-export interface CameraViewSettings {
-    /** Clockwise, 0 to 359. */
-    rotationDeg: number
-    /** 100 is one frame pixel per canvas pixel. */
-    zoomPercent: number
-    /** Fills what the turned or shrunk frame leaves empty, as `#rrggbb`. */
-    padColor: string
+/** The part of one camera's frame the Tracking page shows and the models read, in frame pixels (`CameraCrop` in src-tauri/src/settings.rs). */
+export interface CameraCrop {
+    /** Center of the rectangle, x right, 0 to 224. */
+    centerX: number
+    /** Center of the rectangle, y down, 0 to 224. */
+    centerY: number
+    /** Width of the rectangle before its turn, 16 to 448. */
+    width: number
+    /** Height of the rectangle before its turn, 16 to 448. */
+    height: number
+    /** Clockwise turn of the rectangle, -180 to 180 degrees. */
+    angleDeg: number
 }
 
 export interface UiSettings {
@@ -19,8 +23,8 @@ export interface UiSettings {
     reduceMotion: boolean
     /** Show the tools and parameters meant for development. */
     developerMode: boolean
-    /** How each camera is shown on this PC. */
-    cameraViews: CameraViewSettings[]
+    /** The part of each camera's frame that the Tracking page shows and the models read. */
+    cameraCrops: CameraCrop[]
     /** Remembered size of each resizable pane in pixels, by pane id. */
     paneSizes: Record<string, number>
     /** Calibration items whose Simple/Advanced switch was left on Advanced. */
@@ -702,14 +706,6 @@ export interface SlotView {
     gpuError: string | null
 }
 
-/** Which gaze axes are flipped. */
-export interface GazeFlips {
-    leftX: boolean
-    leftY: boolean
-    rightX: boolean
-    rightY: boolean
-}
-
 /** Availability of one axis of one side of one calibration item. */
 export interface AxisAvailabilityView {
     item: string
@@ -735,12 +731,16 @@ export interface TrackingState {
     models: ModelInfo[]
     eye: SlotView
     face: SlotView
-    flips: GazeFlips
     /** One row per axis of the registry. */
     axes: AxisAvailabilityView[]
     calibrationSwap: CalibrationSwap
     /** True when this app run cleared the NEXT eyelid calibration, because NEXT counts a squeeze as closing. */
     eyelidReset: boolean
+    /**
+     * True when this app run cleared the LEAP gaze calibration for the sign change.
+     * The UI asks the user to set the camera flips and calibrate gaze again.
+     */
+    gazeReset: boolean
     output: OutputSettings
     outputStatus: OutputStatus
 }

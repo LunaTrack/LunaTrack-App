@@ -10,20 +10,21 @@ import {
     IMAGE_PARAMS,
     resetItems,
     roiItems,
-    SENSOR_PARAMS,
+    TILE_PARAMS,
     turboKeys
 } from './panelParams'
 
 describe('panelParams', () => {
-    it('places every ordinary camera parameter of the old popup in exactly one section', () => {
+    it('places every ordinary camera parameter in exactly one place, the panel or the tile', () => {
         const old = paramsOf('capture', 'camera', 'immediate', false)
+        const shown = [...CAMERA_IMMEDIATE_PARAMS, ...TILE_PARAMS]
 
-        expect([...CAMERA_IMMEDIATE_PARAMS].sort()).toEqual([...old].sort())
-        expect(new Set(CAMERA_IMMEDIATE_PARAMS).size).toBe(CAMERA_IMMEDIATE_PARAMS.length)
+        expect([...shown].sort()).toEqual([...old].sort())
+        expect(new Set(shown).size).toBe(shown.length)
     })
 
     it('keeps the sections apart', () => {
-        const overlap = EXPOSURE_PARAMS.filter(param => IMAGE_PARAMS.includes(param) || SENSOR_PARAMS.includes(param))
+        const overlap = EXPOSURE_PARAMS.filter(param => IMAGE_PARAMS.includes(param) || TILE_PARAMS.includes(param))
 
         expect(overlap).toEqual([])
     })

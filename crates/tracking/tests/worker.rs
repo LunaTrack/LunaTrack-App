@@ -1,6 +1,5 @@
-//! The tracker end to end: worker threads, loads, staleness, flips, views and shutdown.
+//! The tracker end to end: worker threads, loads, staleness, views and shutdown.
 
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::thread;
@@ -9,10 +8,10 @@ use std::time::{Duration, Instant};
 use calib::{AxisKey, RawSource};
 use tracking::adapter::{ModelKind, TrackingSlot};
 use tracking::frames::{CameraRole, FRAME_PIXELS, Pixels};
-use tracking::preprocess::View;
+use tracking::preprocess::Crop;
 use tracking::runtime::{self, Provider};
 use tracking::service::Tracker;
-use tracking::worker::{Flips, LoadRequest, SlotState};
+use tracking::worker::{LoadRequest, SlotState};
 
 /// How long any wait may last before the test fails.
 const LIMIT: Duration = Duration::from_secs(5);
@@ -345,52 +344,6 @@ fn stale_eye_leaves_active_axes() {
     assert!(tracker.shutdown(Duration::from_secs(2)));
 }
 
-// A flip turns only its own gaze axis around, and the other eye and axes stay as they were.
-#[test]
-fn flip_turns_one_gaze_axis() {
-    let tracker = spawned();
-    tracker.load(request(ModelKind::EtvrNext, "next_stereo"));
-    assert!(wait_until(
-        || tracker.status(TrackingSlot::Eye).state == SlotState::Running,
-        LIMIT
-    ));
-
-    tracker.set_flips(Flips {
-        left_x: true,
-        ..Flips::default()
-    });
-
-    let mut source = tracker.source(Instant::now());
-    let mut latest: BTreeMap<AxisKey, f32> = BTreeMap::new();
-
-    // Keep the newest value per axis. Runs before the flip took effect get overwritten.
-    let ready = wait_until(
-        || {
-            tracker.publish_frame(0, &uniform(150));
-            tracker.publish_frame(1, &uniform(50));
-
-            for (_, frame) in source.drain(0.0) {
-                for (key, value) in frame.iter() {
-                    latest.insert(key.clone(), value);
-                }
-            }
-
-            latest
-                .get(&gaze("left", "x"))
-                .is_some_and(|value| (value + 150.0).abs() < 0.1)
-                && latest.contains_key(&gaze("left", "y"))
-                && latest.contains_key(&gaze("right", "x"))
-        },
-        LIMIT,
-    );
-
-    assert!(ready, "flipped values not seen within 5 s: {latest:?}");
-    assert!((latest[&gaze("left", "y")] - 150.0).abs() < 0.1);
-    assert!((latest[&gaze("right", "x")] - 50.0).abs() < 0.1);
-
-    assert!(tracker.shutdown(Duration::from_secs(2)));
-}
-
 /// Loads a model whose every run fails, and waits for the slot to stop.
 fn assert_run_errors_stop_the_slot(provider: Provider) {
     let tracker = spawned();
@@ -478,17 +431,16 @@ fn refused_file_fails_at_load() {
     assert!(tracker.shutdown(Duration::from_secs(2)));
 }
 
-// A view turns the frame before the model reads it: a half turn moves the last pixel
+// A crop turns the frame before the model reads it: a half turn moves the last pixel
 // to the first, so the first output reads it.
 #[test]
-fn view_turns_the_frame_before_the_model() {
+fn crop_turns_the_frame_before_the_model() {
     let tracker = spawned();
-    tracker.set_view(
+    tracker.set_crop(
         CameraRole::Face,
-        View {
-            rotation_deg: 180,
-            zoom_percent: 100,
-            pad_luma: 0,
+        Crop {
+            angle_deg: 180.0,
+            ..Crop::FULL
         },
     );
 

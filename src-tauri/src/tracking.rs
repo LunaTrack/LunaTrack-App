@@ -1,4 +1,4 @@
-//! Connects the tracking crate to the app: frames in, camera views, the model
+//! Connects the tracking crate to the app: frames in, camera crops, the model
 //! store, and thread lifetime.
 //!
 //! Every method that touches the store or reads a file blocks, so the commands run
@@ -18,7 +18,7 @@ use serde::Serialize;
 use tracking::adapter::{self, Availability, ModelKind, TrackingSlot};
 use tracking::frames::CameraRole;
 use tracking::osc::{OscSender, OutputSettings, OutputStatus};
-use tracking::preprocess::View;
+use tracking::preprocess::Crop;
 use tracking::runtime::Provider;
 use tracking::service::Tracker;
 use tracking::source::TrackingSource;
@@ -26,10 +26,10 @@ use tracking::stats::SlotStats;
 use tracking::store::{
     ModelEntry, ModelStore, Processor, SlotSettings, TrackingSettings, read_model_file,
 };
-use tracking::worker::{Flips, LoadRequest, SlotState};
+use tracking::worker::{LoadRequest, SlotState};
 
 use crate::calibration::{CalibrationService, OutputSink};
-use crate::settings::CameraView;
+use crate::settings::CameraCrop;
 use crate::state::lock;
 
 // Both crates name this size, so a change in one must not go unnoticed.
@@ -42,27 +42,15 @@ const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
 const UNUSABLE: &str =
     "Tracking isn't available because the app couldn't open its settings folder.";
 
-/// How a camera view reads for a model: models are gray, so the pad color becomes
-/// the same gray the Tracking page's canvas would give it.
-pub fn view_of(view: &CameraView) -> View {
-    View {
-        rotation_deg: view.rotation_deg,
-        zoom_percent: view.zoom_percent,
-        pad_luma: pad_luma(&view.pad_color),
+/// How a camera crop reads for a model: the same rectangle the Tracking page shows.
+pub fn crop_of(crop: &CameraCrop) -> Crop {
+    Crop {
+        center_x: crop.center_x,
+        center_y: crop.center_y,
+        width: crop.width,
+        height: crop.height,
+        angle_deg: crop.angle_deg,
     }
-}
-
-/// The luma of a `#rrggbb` color, with the Rec. 601 weights. Settings normalize the
-/// color, so anything else reads as black.
-fn pad_luma(color: &str) -> u8 {
-    let channel = |range| {
-        color
-            .get(range)
-            .and_then(|hex| u8::from_str_radix(hex, 16).ok())
-            .map_or(0.0, f32::from)
-    };
-
-    (0.299 * channel(1..3) + 0.587 * channel(3..5) + 0.114 * channel(5..7) + 0.5) as u8
 }
 
 /// What a slot shows of its state. Serializes as `off`, `loading`, `running` or `failed`.
@@ -128,7 +116,6 @@ pub struct TrackingStateView {
     pub models: Vec<ModelEntry>,
     pub eye: SlotView,
     pub face: SlotView,
-    pub flips: Flips,
 
     /// One row per axis of the registry.
     pub axes: Vec<AxisAvailabilityView>,
@@ -145,6 +132,10 @@ pub struct TrackingStateView {
     /// True when this run cleared the NEXT eyelid calibration, because NEXT lids now
     /// count a squeeze. The UI asks the user to calibrate the eyelids again.
     pub eyelid_reset: bool,
+
+    /// True when this run cleared the LEAP gaze calibration for the sign change. The
+    /// UI asks the user to set the camera flips and calibrate gaze again.
+    pub gaze_reset: bool,
 }
 
 /// Timings of both slots.
@@ -170,6 +161,9 @@ struct Shared {
 
     /// Set by `start` when it cleared the NEXT eyelid calibration; not saved.
     eyelid_reset: AtomicBool,
+
+    /// Set by `start` when it cleared the LEAP gaze calibration; not saved.
+    gaze_reset: AtomicBool,
 }
 
 /// Owns the tracker and the model store for the app's lifetime.
@@ -182,7 +176,7 @@ pub struct TrackingService {
 
 impl TrackingService {
     /// Builds the service with no threads running yet and no store open.
-    pub fn new(views: &[CameraView; 3], state_dir: &Path) -> Self {
+    pub fn new(crops: &[CameraCrop; 3], state_dir: &Path) -> Self {
         let service = Self {
             shared: Arc::new(Shared {
                 tracker: Arc::default(),
@@ -190,10 +184,11 @@ impl TrackingService {
                 swap: Mutex::default(),
                 output: OscSender::new(),
                 eyelid_reset: AtomicBool::new(false),
+                gaze_reset: AtomicBool::new(false),
             }),
             state_dir: state_dir.to_path_buf(),
         };
-        service.set_views(views);
+        service.set_crops(crops);
 
         service
     }
@@ -211,7 +206,7 @@ impl TrackingService {
     /// unusable.
     ///
     /// `calibration` is the one the eye items live in, which the one-time NEXT eyelid
-    /// clearing may reset.
+    /// and LEAP gaze clearings may reset.
     pub fn start(&self, models_dir: PathBuf, calibration: &CalibrationService) {
         if self.state_dir.as_os_str().is_empty() {
             return;
@@ -228,7 +223,8 @@ impl TrackingService {
         let cleared = clear_next_eyelid(&mut store, calibration);
         self.shared.eyelid_reset.store(cleared, Ordering::Relaxed);
 
-        self.shared.tracker.set_flips(store.settings().flips);
+        let cleared = clear_leap_gaze(&mut store, calibration);
+        self.shared.gaze_reset.store(cleared, Ordering::Relaxed);
 
         if let Err(error) = self.shared.output.spawn() {
             tracing::error!("cannot start the OSC output thread: {error}");
@@ -249,10 +245,10 @@ impl TrackingService {
         }
     }
 
-    /// Applies the camera views. Tile zoom and rotation change what models read.
-    pub fn set_views(&self, views: &[CameraView; 3]) {
-        for (role, view) in CameraRole::ALL.into_iter().zip(views) {
-            self.shared.tracker.set_view(role, view_of(view));
+    /// Applies the camera crops. The crop changes what models read.
+    pub fn set_crops(&self, crops: &[CameraCrop; 3]) {
+        for (role, crop) in CameraRole::ALL.into_iter().zip(crops) {
+            self.shared.tracker.set_crop(role, crop_of(crop));
         }
     }
 
@@ -376,17 +372,6 @@ impl TrackingService {
         Ok(self.view_of(Some(&*store)))
     }
 
-    /// Sets which gaze directions to turn around. This applies from the next run.
-    pub fn set_flips(&self, flips: Flips) -> Result<TrackingStateView, String> {
-        let mut guard = lock(&self.shared.store);
-        let store = usable(&mut guard)?;
-
-        store.set_flips(flips).map_err(|error| error.to_string())?;
-        self.shared.tracker.set_flips(flips);
-
-        Ok(self.view_of(Some(&*store)))
-    }
-
     /// Checks, stores and applies the OSC output settings. Invalid settings change
     /// nothing.
     pub fn set_output(&self, output: OutputSettings) -> Result<TrackingStateView, String> {
@@ -421,6 +406,7 @@ impl TrackingService {
             swap,
             self.shared.output.status(),
             self.shared.eyelid_reset.load(Ordering::Relaxed),
+            self.shared.gaze_reset.load(Ordering::Relaxed),
         )
     }
 
@@ -522,6 +508,39 @@ fn clear_next_eyelid(store: &mut ModelStore, calibration: &CalibrationService) -
     live || saved
 }
 
+/// Clears the LEAP gaze calibration once, after the sign change. LEAP gaze now has one
+/// fixed sign for a picture that shows the eye as someone facing the user sees it, so
+/// saved LEAP gaze values were made on the other sign and no longer fit. The saved
+/// gaze is dropped in any case, and the live one is reset when LEAP is the calibrated
+/// type. Runs once: the store records it.
+///
+/// Returns whether a calibration was cleared in this run.
+fn clear_leap_gaze(store: &mut ModelStore, calibration: &CalibrationService) -> bool {
+    if store.settings().leap_gaze_sign {
+        return false;
+    }
+
+    let live = store.calibrated(TrackingSlot::Eye) == Some(ModelKind::EtvrLeap);
+    let saved = store
+        .stashed(ModelKind::EtvrLeap)
+        .is_some_and(|items| items.contains_key("gaze"));
+
+    if live {
+        // A failed reset leaves the flag unset, so the next start tries again.
+        if let Err(error) = calibration.swap_items(&["gaze"], &BTreeMap::new()) {
+            tracing::warn!("cannot clear the LEAP gaze calibration: {error}");
+
+            return false;
+        }
+    }
+
+    if let Err(error) = store.finish_leap_gaze_sign() {
+        tracing::warn!("cannot record the LEAP gaze clearing: {error}");
+    }
+
+    live || saved
+}
+
 /// Makes a slot's calibration match the type of its selected model. A slot's first
 /// model keeps the calibration as it is; a switch between types swaps the slot's
 /// items with the saved calibration of the new type, or with defaults when there is
@@ -598,6 +617,7 @@ fn view(
     calibration_swap: CalibrationSwapView,
     output_status: OutputStatus,
     eyelid_reset: bool,
+    gaze_reset: bool,
 ) -> TrackingStateView {
     let defaults = TrackingSettings::default();
     let settings = store.map_or(&defaults, ModelStore::settings);
@@ -623,12 +643,12 @@ fn view(
         models: settings.models.clone(),
         eye,
         face,
-        flips: settings.flips,
         axes,
         calibration_swap,
         output: settings.output.clone(),
         output_status,
         eyelid_reset,
+        gaze_reset,
     }
 }
 

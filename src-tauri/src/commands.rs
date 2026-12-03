@@ -38,7 +38,6 @@ use crate::tracking::{TrackingService, TrackingStateView, TrackingStatsView};
 use tracking::adapter::{ModelKind, TrackingSlot};
 use tracking::osc::OutputSettings;
 use tracking::store::Processor;
-use tracking::worker::Flips;
 
 /// A command failure. It serializes to its message so `invoke` rejects with a
 /// plain string.
@@ -679,7 +678,7 @@ where
     .map_err(CommandError)
 }
 
-/// The tracking models, their slots, and the gaze flips.
+/// The tracking models, their slots, and the output settings.
 #[tauri::command]
 pub async fn get_tracking_state(app: AppHandle) -> CommandResult<TrackingStateView> {
     tracking_task(app, |tracking, _| Ok(tracking.state())).await
@@ -756,12 +755,6 @@ pub async fn set_slot_options(
         tracking.set_options(slot, processor, cpu_threads)
     })
     .await
-}
-
-/// Sets which gaze directions to turn around.
-#[tauri::command]
-pub async fn set_gaze_flips(app: AppHandle, flips: Flips) -> CommandResult<TrackingStateView> {
-    tracking_task(app, move |tracking, _| tracking.set_flips(flips)).await
 }
 
 /// Sets where calibrated values are sent over OSC, and whether they are.

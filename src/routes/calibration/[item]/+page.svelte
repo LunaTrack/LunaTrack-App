@@ -160,6 +160,10 @@
             <p class="note" role="status">{m.track_eyelid_reset()}</p>
         {/if}
 
+        {#if item.id === 'gaze' && tracking.state?.gazeReset}
+            <p class="note" role="status">{m.track_gaze_reset()}</p>
+        {/if}
+
         <!-- Keyed by item: the panes are reused across items by the route, but their side and job state is not -->
         {#key item.id}
             <ItemActions bind:this={actions} {item} simple={mode === 'simple'} />
