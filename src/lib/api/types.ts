@@ -25,6 +25,8 @@ export interface UiSettings {
     developerMode: boolean
     /** The part of each camera's frame that the Tracking page shows and the models read. */
     cameraCrops: CameraCrop[]
+    /** Draw the points the eye model placed over the camera pictures. */
+    showLandmarks: boolean
     /** Remembered size of each resizable pane in pixels, by pane id. */
     paneSizes: Record<string, number>
     /** Calibration items whose Simple/Advanced switch was left on Advanced. */

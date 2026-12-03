@@ -34,7 +34,7 @@ use crate::config::{
 };
 use crate::settings::UiSettings;
 use crate::state::AppState;
-use crate::tracking::{TrackingService, TrackingStateView, TrackingStatsView};
+use crate::tracking::{LandmarksView, TrackingService, TrackingStateView, TrackingStatsView};
 use tracking::adapter::{ModelKind, TrackingSlot};
 use tracking::osc::OutputSettings;
 use tracking::store::Processor;
@@ -682,6 +682,26 @@ where
 #[tauri::command]
 pub async fn get_tracking_state(app: AppHandle) -> CommandResult<TrackingStateView> {
     tracking_task(app, |tracking, _| Ok(tracking.state())).await
+}
+
+/// Sends each camera's landmarks to `channel` as they change. A second call replaces
+/// the first subscriber.
+#[tauri::command]
+pub async fn subscribe_landmarks(
+    state: State<'_, AppState>,
+    channel: Channel<Vec<LandmarksView>>,
+) -> CommandResult<()> {
+    state.tracking().subscribe_landmarks(channel);
+
+    Ok(())
+}
+
+/// Stops sending landmarks. Succeeds when nobody is subscribed.
+#[tauri::command]
+pub async fn unsubscribe_landmarks(state: State<'_, AppState>) -> CommandResult<()> {
+    state.tracking().unsubscribe_landmarks();
+
+    Ok(())
 }
 
 /// Timings of both tracking slots.

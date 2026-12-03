@@ -3,6 +3,7 @@ import { mockIPC, mockWindows } from '@tauri-apps/api/mocks'
 import { version } from '../../../package.json'
 import { FRAME_HEADER_BYTES, FRAME_MESSAGE_BYTES, FRAME_SIDE } from '../api/frames'
 import { CLIENT_EVENT } from '../api/events'
+import type { LandmarksChange } from '../api/landmarks'
 import type {
     CaptureView,
     ClientEvent,
@@ -22,6 +23,11 @@ type Args = Record<string, unknown>
 /** What the page gives `subscribe_frames`: the Channel itself, since a mock never serializes it. */
 interface FrameChannel {
     onmessage: (buffer: ArrayBuffer) => void
+}
+
+/** What the page gives `subscribe_landmarks`. */
+interface LandmarkChannel {
+    onmessage: (changes: LandmarksChange[]) => void
 }
 
 const FRAME_INTERVAL_MS = 1000 / 30
@@ -82,6 +88,7 @@ export function installBackend(scenario: string | null): void {
     let settings: UiSettings = DEFAULT_SETTINGS
     let maximized = false
     let channel: FrameChannel | null = null
+    let landmarkChannel: LandmarkChannel | null = null
     let epoch = 7
     let frameIndex = 0
     let counter = 0
@@ -246,6 +253,12 @@ export function installBackend(scenario: string | null): void {
         unsubscribe_frames: () => {
             channel = null
         },
+        subscribe_landmarks: args => {
+            landmarkChannel = args.channel as LandmarkChannel
+        },
+        unsubscribe_landmarks: () => {
+            landmarkChannel = null
+        },
 
         ...createCalibrationHandlers(),
         ...createTrackingHandlers(),
@@ -276,11 +289,38 @@ export function installBackend(scenario: string | null): void {
 
         frameIndex += 1
         for (let stream = 0; stream < 3; stream++) channel.onmessage(renderFrame(stream, frameIndex, epoch))
+
+        // The eye cameras get an outline round their ellipse, as LEAP would place it on an uncropped picture
+        landmarkChannel?.onmessage([0, 1].map(camera => ({ camera, points: mockLandmarks(camera, frameIndex) })))
     }, FRAME_INTERVAL_MS)
 
     setInterval(() => {
         if (session.state.kind === 'connected') send({ type: 'stats', data: statsView() })
     }, STATS_INTERVAL_MS)
+}
+
+/** Where the synthetic ellipse of a camera is in a frame, in pixels. */
+function ellipseCentre(stream: number, index: number): { cx: number; cy: number } {
+    const t = index / 30 + stream * 1.7
+
+    return { cx: FRAME_SIDE / 2 + 50 * Math.sin(t), cy: FRAME_SIDE / 2 + 30 * Math.cos(t * 0.8) }
+}
+
+/**
+ * LEAP-like points round a camera's ellipse: six round the edge, from the left corner over the top, then the pupil.
+ *
+ * @param stream Camera 0 or 1.
+ * @param index Frame number.
+ */
+function mockLandmarks(stream: number, index: number): [number, number][] {
+    const { cx, cy } = ellipseCentre(stream, index)
+    const edge = [180, 120, 60, 0, 300, 240].map(deg => {
+        const angle = (deg * Math.PI) / 180
+
+        return [(cx + 38 * Math.cos(angle)) / FRAME_SIDE, (cy - 30 * Math.sin(angle)) / FRAME_SIDE] as [number, number]
+    })
+
+    return [...edge, [cx / FRAME_SIDE, cy / FRAME_SIDE]]
 }
 
 /**
@@ -299,9 +339,7 @@ function renderFrame(stream: number, index: number, epoch: number): ArrayBuffer 
     view.setBigUint64(4, BigInt(index), true)
 
     const pixels = new Uint8Array(buffer, FRAME_HEADER_BYTES)
-    const t = index / 30 + stream * 1.7
-    const cx = FRAME_SIDE / 2 + 50 * Math.sin(t)
-    const cy = FRAME_SIDE / 2 + 30 * Math.cos(t * 0.8)
+    const { cx, cy } = ellipseCentre(stream, index)
 
     for (let y = 0; y < FRAME_SIDE; y++) {
         for (let x = 0; x < FRAME_SIDE; x++) {

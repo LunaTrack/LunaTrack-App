@@ -721,6 +721,8 @@ Every command is registered in `lib.rs` through `tauri::generate_handler!`. The 
 | `get_network_info` | none | `{ discoveryAddr: string; controlAddr: string; dataPort: number }` | Addresses as bound, for example `0.0.0.0:47530`. |
 | `subscribe_frames` | `channel: Channel<ArrayBuffer>` | `void` | Replaces the earlier subscriber. Frame layout in 10.4. |
 | `unsubscribe_frames` | none | `void` | Drops the current channel; frames are discarded until the next `subscribe_frames`. Succeeds when nobody is subscribed. |
+| `subscribe_landmarks` | `channel: Channel<{ camera: number; points: [number, number][] \| null }[]>` | `void` | Replaces the earlier subscriber. A thread sends the cameras whose landmarks changed, at most every 33 ms, until `unsubscribe_landmarks`, a new subscription or a failed send. See `docs/tracking.md`. |
+| `unsubscribe_landmarks` | none | `void` | Ends the landmark thread. Succeeds when nobody is subscribed. |
 | `start_embedded_sim` | `key?: string \| null` | `{ key: string; controlAddr: string }` | `embedded-sim` only. Empty or missing key generates one. |
 | `stop_embedded_sim` | none | `void` | `embedded-sim` only. |
 | `set_sim_faults` | `faults: FaultsArg` | `void` | `embedded-sim` only. Rejects with `the embedded simulator is not running` if none runs. |

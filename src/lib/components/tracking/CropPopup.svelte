@@ -31,6 +31,7 @@
         type StageMode
     } from './cropEdit'
     import FlipButtons from './FlipButtons.svelte'
+    import LandmarkOverlay from './LandmarkOverlay.svelte'
     import { frameRateKeys, roiItems } from './panelParams'
 
     let { camera, title, open = $bindable() }: { camera: number; title: string; open: boolean } = $props()
@@ -750,8 +751,8 @@
                         ]}
                     />
 
-                    <Button variant="quiet" disabled={busy || opening === null} onclick={reset}>
-                        {m.config_crop_center_window()}
+                    <Button variant="secondary" disabled={busy || opening === null} onclick={reset}>
+                        {m.config_crop_reset_window()}
                     </Button>
 
                     <div class="view-switch">
@@ -781,14 +782,18 @@
             <div class="side-column">
                 <h3>{m.config_crop_model_input()}</h3>
 
-                <canvas
-                    bind:this={modelCanvas}
-                    class="model"
-                    width={FRAME_SIDE}
-                    height={FRAME_SIDE}
-                    class:hidden={!live}
-                    aria-label={m.config_crop_model_input()}
-                ></canvas>
+                <div class="model">
+                    <canvas
+                        bind:this={modelCanvas}
+                        width={FRAME_SIDE}
+                        height={FRAME_SIDE}
+                        class:hidden={!live}
+                        aria-label={m.config_crop_model_input()}
+                    ></canvas>
+
+                    <!-- What the model found in it, so a crop that cuts the eye shows at once -->
+                    <LandmarkOverlay {camera} visible={live && settings.value.showLandmarks} />
+                </div>
 
                 <p class="hint">{m.config_crop_model_hint()}</p>
 
@@ -879,8 +884,17 @@
         gap: var(--s-6);
     }
 
+    /*
+     * The stage takes the room the window has, both ways: across, what is left beside the side column (the dialog's
+     * margins and padding, 2 x 24 px each, the 300 px column and the 24 px gap: 420 px, and some for a scrollbar), and
+     * down, what is left under the title, the controls, the hints and the buttons. The dialog fits around it, so a wide
+     * window leaves no gap between the columns.
+     */
     .stage-column {
-        flex: 1 1 auto;
+        flex: 0 0 auto;
+        /* No percentage here: the dialog sizes itself from this width, and a percentage of it would leave the column
+           its content's width, too narrow for the side column to fit */
+        width: max(500px, min(calc(100vw - 440px), calc((100vh - 340px) * 4 / 3)));
         display: grid;
         gap: var(--s-3);
         align-content: start;
@@ -918,7 +932,7 @@
     /* The stage shows the sensor area at 4:3; its width follows the column, and the height of the window */
     .stage {
         position: relative;
-        width: min(100%, calc((100vh - 340px) * 4 / 3));
+        width: 100%;
         aspect-ratio: 4 / 3;
         overflow: hidden;
         border-radius: var(--r-control);
@@ -1075,11 +1089,12 @@
     }
 
     .model {
-        display: block;
+        position: relative;
         width: 224px;
         max-width: 100%;
         height: auto;
         aspect-ratio: 1;
+        overflow: hidden;
         border-radius: var(--r-control);
         background: var(--void);
     }

@@ -90,8 +90,8 @@ fn run(kind: ModelKind, name: &str, input: &Input<'_>) -> Vec<CameraValues> {
 fn frame_of(values: &[CameraValues], role: CameraRole) -> Option<&RawFrame> {
     values
         .iter()
-        .find(|(found, _)| *found == role)
-        .map(|(_, frame)| frame)
+        .find(|found| found.role == role)
+        .map(|found| &found.frame)
 }
 
 /// One value of a run, if it was reported.
@@ -239,6 +239,32 @@ fn leap_points_become_gaze_and_lid() {
         tolerance,
         "lid",
     );
+
+    // The points themselves go to the previews as they came.
+    let landmarks = values[0].landmarks.expect("LEAP gives its points");
+    let expected = [
+        [0.0, 0.0],
+        [0.2, 0.2],
+        [0.4, 0.2],
+        [0.2, 0.6],
+        [0.4, 0.4],
+        [0.0, 0.0],
+        [0.8, 0.2],
+    ];
+    for (index, (found, wanted)) in landmarks.iter().zip(expected).enumerate() {
+        assert_close(
+            Some(found[0]),
+            wanted[0],
+            tolerance,
+            &format!("point {index} x"),
+        );
+        assert_close(
+            Some(found[1]),
+            wanted[1],
+            tolerance,
+            &format!("point {index} y"),
+        );
+    }
 }
 
 // Each updated eye gets its own run and its own values, and a stale eye is skipped.
@@ -253,7 +279,7 @@ fn leap_runs_once_per_updated_eye() {
         "leap",
         &eye_input(Some(&*left), Some(&*right), [true, true]),
     );
-    let roles: Vec<CameraRole> = both.iter().map(|(role, _)| *role).collect();
+    let roles: Vec<CameraRole> = both.iter().map(|found| found.role).collect();
     assert_eq!(roles, [CameraRole::LeftEye, CameraRole::RightEye]);
     assert_close(
         value(&both, CameraRole::RightEye, "gaze", "right", "x"),
@@ -268,7 +294,7 @@ fn leap_runs_once_per_updated_eye() {
         &eye_input(Some(&*left), Some(&*right), [true, false]),
     );
     assert_eq!(only_left.len(), 1);
-    assert_eq!(only_left[0].0, CameraRole::LeftEye);
+    assert_eq!(only_left[0].role, CameraRole::LeftEye);
 }
 
 // Each model type provides the right axes, so a slot reports only what its model
@@ -386,7 +412,8 @@ fn next_reports_only_updated_eyes() {
     );
 
     assert_eq!(values.len(), 1);
-    assert_eq!(values[0].0, CameraRole::LeftEye);
+    assert_eq!(values[0].role, CameraRole::LeftEye);
+    assert!(values[0].landmarks.is_none(), "NEXT places no points");
 
     // Squeeze of the left eye reads plane 3, which is the right frame's, as the fixture defines.
     assert_close(
@@ -409,7 +436,8 @@ fn next_missing_eye_is_black() {
     );
 
     assert_eq!(values.len(), 1);
-    assert_eq!(values[0].0, CameraRole::LeftEye);
+    assert_eq!(values[0].role, CameraRole::LeftEye);
+    assert!(values[0].landmarks.is_none(), "NEXT places no points");
     assert_close(
         value(&values, CameraRole::LeftEye, "squeeze", "left", "amount"),
         0.0,

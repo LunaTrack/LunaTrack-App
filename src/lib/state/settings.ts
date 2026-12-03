@@ -26,6 +26,7 @@ export const DEFAULT_SETTINGS: UiSettings = {
     reduceMotion: false,
     developerMode: false,
     cameraCrops: [FULL_CROP, FULL_CROP, FULL_CROP],
+    showLandmarks: true,
     paneSizes: {},
     advancedItems: [],
     advancedSnapshots: {},

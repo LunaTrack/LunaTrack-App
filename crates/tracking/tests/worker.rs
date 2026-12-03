@@ -477,6 +477,71 @@ fn crop_turns_the_frame_before_the_model() {
     assert!(tracker.shutdown(Duration::from_secs(2)));
 }
 
+// LEAP's points reach the tracker per camera, count up with each run, go stale with
+// time, and go away with the model.
+#[test]
+fn landmarks_follow_the_model() {
+    let tracker = spawned();
+    assert!(
+        tracker
+            .landmarks(CameraRole::LeftEye, Instant::now())
+            .is_none()
+    );
+
+    tracker.load(request(ModelKind::EtvrLeap, "leap"));
+    assert!(wait_until(
+        || tracker.status(TrackingSlot::Eye).state == SlotState::Running,
+        LIMIT
+    ));
+
+    let mut first = None;
+    let found = wait_until(
+        || {
+            tracker.publish_frame(0, &uniform(0));
+            first = tracker.landmarks(CameraRole::LeftEye, Instant::now());
+
+            first.is_some()
+        },
+        LIMIT,
+    );
+    assert!(found, "no landmarks within 5 s");
+
+    let first = first.expect("landmarks");
+    assert_eq!(first.points, [[0.0; 2]; 7]);
+    assert!(
+        tracker
+            .landmarks(CameraRole::RightEye, Instant::now())
+            .is_none(),
+        "the right eye had no frame"
+    );
+    assert!(
+        tracker
+            .landmarks(CameraRole::LeftEye, first.arrived + Duration::from_secs(1))
+            .is_none(),
+        "old landmarks are not shown"
+    );
+
+    let newer = wait_until(
+        || {
+            tracker.publish_frame(0, &uniform(0));
+            tracker
+                .landmarks(CameraRole::LeftEye, Instant::now())
+                .is_some_and(|next| next.seq > first.seq)
+        },
+        LIMIT,
+    );
+    assert!(newer, "a later run gives a later set");
+
+    tracker.unload(TrackingSlot::Eye);
+    assert!(
+        tracker
+            .landmarks(CameraRole::LeftEye, Instant::now())
+            .is_none()
+    );
+
+    assert!(tracker.shutdown(Duration::from_secs(2)));
+}
+
 // Shutdown ends both threads, with or without a model, and a second call still says yes.
 #[test]
 fn shutdown_ends_both_threads() {

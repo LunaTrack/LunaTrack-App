@@ -149,8 +149,32 @@ impl Input<'_> {
     }
 }
 
-/// Raw values that all come from one camera's frame, so they share its time.
-pub type CameraValues = (CameraRole, RawFrame);
+/// LEAP's seven points in the picture it read, each (x, y) on 0..1 of the crop with x
+/// to the right and y down. Points 0 to 5 go round the eye, 0 and 3 at its corners
+/// and 1, 2 on the upper lid; point 6 is the pupil.
+pub type EyeLandmarks = [[f32; 2]; 7];
+
+/// What a run found in one camera's frame. Its values share the frame's time.
+#[derive(Debug, Clone)]
+pub struct CameraValues {
+    pub role: CameraRole,
+    pub frame: RawFrame,
+
+    /// The points the model placed, for the previews. Only LEAP gives them, and only
+    /// when every one is finite.
+    pub landmarks: Option<EyeLandmarks>,
+}
+
+impl CameraValues {
+    /// Values without landmarks.
+    pub fn new(role: CameraRole, frame: RawFrame) -> Self {
+        Self {
+            role,
+            frame,
+            landmarks: None,
+        }
+    }
+}
 
 /// One model type's input and output handling.
 pub trait Adapter: Send {

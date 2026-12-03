@@ -18,7 +18,9 @@ use std::time::{Duration, Instant};
 
 use calib::{AxisKey, RawFrame};
 
-use crate::adapter::{self, Adapter, Input, ModelKind, TrackingSlot, provided};
+use crate::adapter::{
+    self, Adapter, CameraValues, EyeLandmarks, Input, ModelKind, TrackingSlot, provided,
+};
 use crate::frames::{CameraRole, FRAME_PIXELS, FrameSlots, Pixels};
 use crate::preprocess::apply_crop;
 use crate::runtime::{ModelSession, Provider, RuntimeError, SessionOptions};
@@ -76,6 +78,17 @@ pub(crate) struct Published {
     pub frame: RawFrame,
 }
 
+/// The newest landmarks of one camera, for the previews.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Landmarks {
+    /// Counts up with every new set in the slot, so a reader can tell a new one.
+    pub seq: u64,
+
+    /// When the frame they came from arrived.
+    pub arrived: Instant,
+    pub points: EyeLandmarks,
+}
+
 /// What the worker and the source share.
 #[derive(Debug, Default)]
 struct Outbox {
@@ -83,6 +96,10 @@ struct Outbox {
     status: SlotStatus,
     provided: Arc<[(AxisKey, CameraRole)]>,
     stats: StatsWindow,
+
+    /// Per camera; cleared with the status, so an old model's points don't linger.
+    landmarks: [Option<Landmarks>; 3],
+    landmark_seq: u64,
 }
 
 /// The shared side of a worker.
@@ -117,6 +134,39 @@ impl SlotShared {
         }
     }
 
+    /// Keeps the landmarks of a run, unless a newer load or unload made them stale.
+    fn keep_landmarks(
+        &self,
+        generation: u64,
+        values: &[CameraValues],
+        arrived: &[Option<Instant>; 3],
+    ) {
+        let mut outbox = self.lock();
+
+        if self.generation() != generation {
+            return;
+        }
+
+        for found in values {
+            let index = found.role.index();
+            let (Some(points), Some(arrived)) = (found.landmarks, arrived[index]) else {
+                continue;
+            };
+
+            outbox.landmark_seq += 1;
+            outbox.landmarks[index] = Some(Landmarks {
+                seq: outbox.landmark_seq,
+                arrived,
+                points,
+            });
+        }
+    }
+
+    /// The newest landmarks of a camera this slot reads.
+    pub(crate) fn landmarks(&self, role: CameraRole) -> Option<Landmarks> {
+        self.lock().landmarks[role.index()]
+    }
+
     /// Takes the waiting results of the current model. Results of an older one mean
     /// nothing now, because their values are on another scale.
     pub(crate) fn take_results(&self, into: &mut Vec<Published>) {
@@ -144,6 +194,7 @@ impl SlotShared {
         outbox.status = status;
         outbox.provided = provided;
         outbox.stats = StatsWindow::default();
+        outbox.landmarks = [None; 3];
     }
 }
 
@@ -265,6 +316,11 @@ impl Worker {
         );
         // The thread only drops its session here. The status above is already set.
         self.send(Command::Unload);
+    }
+
+    /// The newest landmarks of a camera this slot reads.
+    pub fn landmarks(&self, role: CameraRole) -> Option<Landmarks> {
+        self.shared.landmarks(role)
     }
 
     /// The slot's state.
@@ -605,11 +661,13 @@ impl Body {
         let generation = active.generation;
 
         self.shared
-            .publish(self.buffers.values.drain(..).filter_map(|(role, frame)| {
+            .keep_landmarks(generation, &self.buffers.values, &arrived);
+        self.shared
+            .publish(self.buffers.values.drain(..).filter_map(|values| {
                 Some(Published {
                     generation,
-                    arrived: arrived[role.index()]?,
-                    frame,
+                    arrived: arrived[values.role.index()]?,
+                    frame: values.frame,
                 })
             }));
 

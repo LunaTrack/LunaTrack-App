@@ -8,7 +8,10 @@ use crate::frames::{CameraRole, FrameSlots, Pixels};
 use crate::preprocess::Crop;
 use crate::source::TrackingSource;
 use crate::stats::SlotStats;
-use crate::worker::{LoadRequest, SlotStatus, Worker};
+use crate::worker::{Landmarks, LoadRequest, SlotStatus, Worker};
+
+/// Landmarks older than this are not shown: the model stopped, or the camera did.
+const LANDMARK_MAX_AGE: Duration = Duration::from_millis(500);
 
 /// The frame slots and the two workers.
 pub struct Tracker {
@@ -51,6 +54,19 @@ impl Tracker {
     /// Sets the part of a camera's frames the model reads.
     pub fn set_crop(&self, role: CameraRole, crop: Crop) {
         self.frames.set_crop(role, crop);
+    }
+
+    /// The newest landmarks of a camera, unless they are older than [`LANDMARK_MAX_AGE`]
+    /// at `now`.
+    pub fn landmarks(&self, role: CameraRole, now: Instant) -> Option<Landmarks> {
+        let slot = match role {
+            CameraRole::Face => TrackingSlot::Face,
+            CameraRole::LeftEye | CameraRole::RightEye => TrackingSlot::Eye,
+        };
+
+        self.worker(slot)
+            .landmarks(role)
+            .filter(|found| now.saturating_duration_since(found.arrived) <= LANDMARK_MAX_AGE)
     }
 
     /// The source for the calibration engine, on the clock that starts at `zero`.

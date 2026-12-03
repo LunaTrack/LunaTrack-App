@@ -34,6 +34,7 @@ fn saved_settings_load_back_unchanged() {
         locale: "ko".to_owned(),
         reduce_motion: true,
         developer_mode: true,
+        show_landmarks: false,
         ..UiSettings::default()
     };
 

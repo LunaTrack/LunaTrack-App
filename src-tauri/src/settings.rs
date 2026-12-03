@@ -134,6 +134,9 @@ pub struct UiSettings {
     /// The part of each camera's frame that the Tracking page shows and the models read.
     pub camera_crops: [CameraCrop; 3],
 
+    /// Draws the points the eye model placed over the camera pictures.
+    pub show_landmarks: bool,
+
     /// Remembered size of each resizable pane in pixels, by pane id.
     pub pane_sizes: BTreeMap<String, f32>,
 
@@ -156,6 +159,7 @@ impl Default for UiSettings {
             reduce_motion: false,
             developer_mode: false,
             camera_crops: Default::default(),
+            show_landmarks: true,
             pane_sizes: BTreeMap::new(),
             advanced_items: Vec::new(),
             advanced_snapshots: BTreeMap::new(),

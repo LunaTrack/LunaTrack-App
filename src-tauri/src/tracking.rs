@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -15,6 +15,7 @@ use calib::Outputs;
 use client::FrameTap;
 use codec::FRAME_PIXELS;
 use serde::Serialize;
+use tauri::ipc::Channel;
 use tracking::adapter::{self, Availability, ModelKind, TrackingSlot};
 use tracking::frames::CameraRole;
 use tracking::osc::{OscSender, OutputSettings, OutputStatus};
@@ -26,7 +27,7 @@ use tracking::stats::SlotStats;
 use tracking::store::{
     ModelEntry, ModelStore, Processor, SlotSettings, TrackingSettings, read_model_file,
 };
-use tracking::worker::{LoadRequest, SlotState};
+use tracking::worker::{Landmarks, LoadRequest, SlotState};
 
 use crate::calibration::{CalibrationService, OutputSink};
 use crate::settings::CameraCrop;
@@ -37,6 +38,10 @@ const _: () = assert!(FRAME_PIXELS == tracking::frames::FRAME_PIXELS);
 
 /// How long each worker gets to end when the app exits.
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// How often the landmark thread looks for new points: the previews draw at most 30
+/// frames a second.
+const LANDMARK_INTERVAL: Duration = Duration::from_millis(33);
 
 /// What the UI shows when the app has no state folder to keep the models' settings in.
 const UNUSABLE: &str =
@@ -138,6 +143,41 @@ pub struct TrackingStateView {
     pub gaze_reset: bool,
 }
 
+/// A camera's landmarks changed: new points, or `None` once there are none to show.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LandmarksView {
+    /// Camera 0 to 2.
+    pub camera: u8,
+
+    /// The points as (x, y) on 0..1 of the crop the model read, x right and y down.
+    pub points: Option<Vec<[f32; 2]>>,
+}
+
+/// What changed since `last`, the sequence numbers already sent per camera, which
+/// this updates.
+pub fn landmark_changes(
+    last: &mut [Option<u64>; 3],
+    current: [Option<Landmarks>; 3],
+) -> Vec<LandmarksView> {
+    let mut changes = Vec::new();
+
+    for (camera, (sent, found)) in last.iter_mut().zip(current).enumerate() {
+        let seq = found.map(|found| found.seq);
+        if seq == *sent {
+            continue;
+        }
+
+        *sent = seq;
+        changes.push(LandmarksView {
+            camera: camera as u8,
+            points: found.map(|found| found.points.to_vec()),
+        });
+    }
+
+    changes
+}
+
 /// Timings of both slots.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -172,6 +212,10 @@ pub struct TrackingService {
 
     /// Where `tracking.json` lives. Empty when the app failed to start.
     state_dir: PathBuf,
+
+    /// Bumped by every landmark subscription and unsubscription; a landmark thread
+    /// ends once it no longer holds the current value.
+    landmark_subscription: Arc<AtomicU64>,
 }
 
 impl TrackingService {
@@ -187,6 +231,7 @@ impl TrackingService {
                 gaze_reset: AtomicBool::new(false),
             }),
             state_dir: state_dir.to_path_buf(),
+            landmark_subscription: Arc::default(),
         };
         service.set_crops(crops);
 
@@ -255,6 +300,43 @@ impl TrackingService {
     /// The source for the calibration engine, on the clock that starts at `zero`.
     pub fn source(&self, zero: Instant) -> TrackingSource {
         self.shared.tracker.source(zero)
+    }
+
+    /// Sends each camera's landmarks to `channel` as they change, at most every
+    /// [`LANDMARK_INTERVAL`]. A second call replaces the first subscriber. The thread
+    /// runs only while someone is subscribed.
+    pub fn subscribe_landmarks(&self, channel: Channel<Vec<LandmarksView>>) {
+        let subscription = Arc::clone(&self.landmark_subscription);
+        let mine = subscription.fetch_add(1, Ordering::AcqRel) + 1;
+        let tracker = Arc::clone(&self.shared.tracker);
+
+        let spawned = thread::Builder::new()
+            .name("tracking-landmarks".to_owned())
+            .spawn(move || {
+                let mut last = [None; 3];
+
+                while subscription.load(Ordering::Acquire) == mine {
+                    let now = Instant::now();
+                    let current = CameraRole::ALL.map(|role| tracker.landmarks(role, now));
+                    let changes = landmark_changes(&mut last, current);
+
+                    // A failed send means the webview went away; it subscribes again when it is back.
+                    if !changes.is_empty() && channel.send(changes).is_err() {
+                        break;
+                    }
+
+                    thread::sleep(LANDMARK_INTERVAL);
+                }
+            });
+
+        if let Err(error) = spawned {
+            tracing::error!("cannot start the landmark thread: {error}");
+        }
+    }
+
+    /// Stops sending landmarks. Succeeds when nobody is subscribed.
+    pub fn unsubscribe_landmarks(&self) {
+        self.landmark_subscription.fetch_add(1, Ordering::AcqRel);
     }
 
     /// What the Tracking page shows. Without a store, `usable` is false and every
@@ -432,6 +514,8 @@ impl TrackingService {
 
     /// Ends the threads and frees the sessions, then stops the OSC output.
     pub fn shutdown(&self) {
+        self.unsubscribe_landmarks();
+
         if !self.shared.tracker.shutdown(SHUTDOWN_TIMEOUT) {
             tracing::warn!("a tracking thread did not end in time");
         }

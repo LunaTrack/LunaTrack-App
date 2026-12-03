@@ -7,6 +7,7 @@
     import { client } from '$lib/state/client.svelte'
     import { FrameReader, viewHold } from '$lib/state/frames.svelte'
     import { settings } from '$lib/state/settings.svelte'
+    import LandmarkOverlay from './LandmarkOverlay.svelte'
 
     interface Props {
         stream: number
@@ -82,6 +83,9 @@
 
 <div class="view">
     <canvas bind:this={canvas} width={FRAME_SIDE} height={FRAME_SIDE} aria-label={label} class:hidden={!live}></canvas>
+
+    <!-- The canvas shows the crop the model reads, so the points land on it as they are -->
+    <LandmarkOverlay camera={stream} visible={live && settings.value.showLandmarks} />
 
     {#if live}
         <span class="fps num">{m.status_fps({ fps })}</span>

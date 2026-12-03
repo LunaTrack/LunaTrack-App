@@ -11,10 +11,11 @@ use std::time::{Duration, Instant};
 use calib::{AxisParams, Domain};
 use lunatrack_lib::calibration::{CalibrationEdit, CalibrationService};
 use lunatrack_lib::settings::CameraCrop;
-use lunatrack_lib::tracking::{TrackingService, crop_of};
+use lunatrack_lib::tracking::{LandmarksView, TrackingService, crop_of, landmark_changes};
 use serde_json::{Value, json};
 use tracking::adapter::{ModelKind, TrackingSlot};
 use tracking::osc::OutputSettings;
+use tracking::worker::Landmarks;
 
 fn default_crops() -> [CameraCrop; 3] {
     Default::default()
@@ -916,4 +917,42 @@ fn output_settings_survive_a_restart() {
 
     assert_eq!(again.state().output, settings);
     again.shutdown();
+}
+
+// Landmarks go out only when they change: a new set, or none once they are gone.
+// Cameras without points never send anything.
+#[test]
+fn landmarks_are_sent_when_they_change() {
+    let arrived = Instant::now();
+    let set = |seq: u64| Landmarks {
+        seq,
+        arrived,
+        points: [[0.5, 0.25]; 7],
+    };
+    let mut last = [None; 3];
+
+    let first = landmark_changes(&mut last, [Some(set(1)), None, None]);
+    assert_eq!(
+        first,
+        [LandmarksView {
+            camera: 0,
+            points: Some(vec![[0.5, 0.25]; 7]),
+        }]
+    );
+
+    // The same set again sends nothing.
+    assert!(landmark_changes(&mut last, [Some(set(1)), None, None]).is_empty());
+
+    let both = landmark_changes(&mut last, [Some(set(2)), Some(set(3)), None]);
+    let cameras: Vec<u8> = both.iter().map(|change| change.camera).collect();
+    assert_eq!(cameras, [0, 1]);
+
+    let gone = landmark_changes(&mut last, [None, Some(set(3)), None]);
+    assert_eq!(
+        gone,
+        [LandmarksView {
+            camera: 0,
+            points: None,
+        }]
+    );
 }

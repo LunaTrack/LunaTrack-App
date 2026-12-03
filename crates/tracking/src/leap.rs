@@ -9,7 +9,7 @@
 use calib::RawFrame;
 
 use crate::adapter::{
-    Adapter, CameraValues, Input, check_input, check_len, check_output, set_finite,
+    Adapter, CameraValues, EyeLandmarks, Input, check_input, check_len, check_output, set_finite,
 };
 use crate::axes::{AXES, AxisDef, AxisSource};
 use crate::frames::CameraRole;
@@ -113,7 +113,18 @@ impl Adapter for LeapAdapter {
             set_finite(&mut frame, eye.y, 1.0 - pupil_y * 2.0);
             set_finite(&mut frame, eye.lid, lid);
 
-            out.push((eye.role, frame));
+            let landmarks: EyeLandmarks = std::array::from_fn(|index| {
+                let (x, y) = point(index);
+
+                [x, y]
+            });
+            let finite = landmarks.iter().flatten().all(|value| value.is_finite());
+
+            out.push(CameraValues {
+                role: eye.role,
+                frame,
+                landmarks: finite.then_some(landmarks),
+            });
         }
 
         Ok(())

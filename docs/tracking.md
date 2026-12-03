@@ -149,6 +149,16 @@ frame-forwarder ──tap──► FrameSlots ──► tracking-eye thread  ─
   one is reset when LEAP is the calibrated type, and the UI asks the user to set the flips and
   calibrate gaze again.
 
+### Landmarks on the previews
+
+LEAP also returns its seven points (`EyeLandmarks`: 0 to 5 round the eye, 6 the pupil, on
+0..1 of the crop it read). The worker keeps each camera's newest set, numbered so a reader
+can tell a new one; a load or unload clears them. `Tracker::landmarks` hands out a set only
+while it is at most 500 ms old, so a stopped model or camera takes its outline away. The app's
+`subscribe_landmarks` runs a thread only while the frontend is subscribed: every 33 ms it sends
+the cameras whose set changed, with `null` once one has none. NEXT and the face model place no
+points.
+
 ### Timing and missing cameras
 
 Frames carry no capture time, so arrival time stands in for it. Values reach the engine with
