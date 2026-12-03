@@ -787,3 +787,39 @@ export interface TrackingStats {
     eye: SlotStats
     face: SlotStats
 }
+
+/** A recording of raw frames, running or ended (`RecorderStatus`). */
+export interface RecorderStatus {
+    path: string
+    /** Camera streams recorded, 0 to 2. */
+    cameras: number[]
+    elapsedMs: number
+    maxMs: number
+    /** Frames written per camera stream. */
+    frames: [number, number, number]
+    /** Frames the disk did not keep up with. */
+    dropped: number
+    bytes: number
+    /** Stopped, at its time limit, or by an error. */
+    done: boolean
+    error: string | null
+}
+
+/** A replay of a recording, running or ended (`ReplayStatus`). */
+export interface ReplayStatus {
+    path: string
+    positionMs: number
+    durationMs: number
+    looping: boolean
+    /** Times it reached the end. */
+    rounds: number
+    done: boolean
+    error: string | null
+}
+
+/** The last recording and replay, and where recordings go (`RecordingStateView`). */
+export interface RecordingState {
+    recording: RecorderStatus | null
+    replay: ReplayStatus | null
+    folder: string
+}

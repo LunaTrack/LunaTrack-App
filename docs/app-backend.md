@@ -723,6 +723,11 @@ Every command is registered in `lib.rs` through `tauri::generate_handler!`. The 
 | `unsubscribe_frames` | none | `void` | Drops the current channel; frames are discarded until the next `subscribe_frames`. Succeeds when nobody is subscribed. |
 | `subscribe_landmarks` | `channel: Channel<{ camera: number; points: [number, number][] \| null }[]>` | `void` | Replaces the earlier subscriber. A thread sends the cameras whose landmarks changed, at most every 33 ms, until `unsubscribe_landmarks`, a new subscription or a failed send. See `docs/tracking.md`. |
 | `unsubscribe_landmarks` | none | `void` | Ends the landmark thread. Succeeds when nobody is subscribed. |
+| `get_recording_state` | none | `RecordingStateView` | The last recording and replay (running or ended) and the recordings folder. |
+| `start_recording` | `name: string; cameras: number[]; maxSeconds: number; sensor: object` | `RecordingStateView` | Records raw frames of the streams to `recordings/<name>.ltrec` in the state folder (letters, digits, `-` and `_` kept; a number added rather than overwrite), for 1 to 600 s. `sensor` goes into the header as it is. Rejects without a camera or a state folder. See `docs/tracking.md`. |
+| `stop_recording` | none | `RecordingStateView` | Ends the recording once its file is written out. |
+| `start_replay` | `looping: boolean` | `RecordingStateView \| null` | Opens the file dialog on the recordings folder and plays the chosen file to the models and the page in place of the live frames. Null when the dialog was closed. |
+| `stop_replay` | none | `RecordingStateView` | Ends the replay; live frames come back. |
 | `start_embedded_sim` | `key?: string \| null` | `{ key: string; controlAddr: string }` | `embedded-sim` only. Empty or missing key generates one. |
 | `stop_embedded_sim` | none | `void` | `embedded-sim` only. |
 | `set_sim_faults` | `faults: FaultsArg` | `void` | `embedded-sim` only. Rejects with `the embedded simulator is not running` if none runs. |

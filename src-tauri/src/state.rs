@@ -77,6 +77,7 @@ impl AppState {
         if let Some(client) = &client {
             client.set_frame_tap(tracking.tap());
         }
+        frames.hold_live_while(tracking.replaying_flag());
 
         Self {
             client: Mutex::new(client),

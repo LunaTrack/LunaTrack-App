@@ -136,6 +136,11 @@ impl FrameSlots {
         self.lock().streams[role.index()].crop = crop;
     }
 
+    /// The part of a camera's frames the model reads.
+    pub fn crop(&self, role: CameraRole) -> Crop {
+        self.lock().streams[role.index()].crop
+    }
+
     /// Blocks until a camera in `roles` has a frame newer than `seen`, up to
     /// `timeout`, or until [`Self::wake`]. Returns whether there is one.
     pub fn wait_for_new(&self, roles: &[CameraRole], seen: &[u64; 3], timeout: Duration) -> bool {

@@ -4,6 +4,8 @@
 //! what that page shows, so [`apply_crop`] uses the same transform as
 //! `FramePainter.paint` in `src/lib/render.ts`.
 
+use serde::{Deserialize, Serialize};
+
 use crate::frames::{FRAME_PIXELS, FRAME_SIDE, Pixels};
 
 /// Side of a frame as a float, for the crop maths.
@@ -16,7 +18,8 @@ const HALF: f32 = SIDE / 2.0;
 /// [`FRAME_SIDE`]. The rectangle is turned clockwise by `angle_deg` about its center,
 /// and what it covers is stretched onto the whole output, so a crop that isn't square
 /// changes the picture's proportions.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Crop {
     pub center_x: f32,
     pub center_y: f32,

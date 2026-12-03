@@ -34,7 +34,9 @@ use crate::config::{
 };
 use crate::settings::UiSettings;
 use crate::state::AppState;
-use crate::tracking::{LandmarksView, TrackingService, TrackingStateView, TrackingStatsView};
+use crate::tracking::{
+    LandmarksView, RecordingStateView, TrackingService, TrackingStateView, TrackingStatsView,
+};
 use tracking::adapter::{ModelKind, TrackingSlot};
 use tracking::osc::OutputSettings;
 use tracking::store::Processor;
@@ -702,6 +704,81 @@ pub async fn unsubscribe_landmarks(state: State<'_, AppState>) -> CommandResult<
     state.tracking().unsubscribe_landmarks();
 
     Ok(())
+}
+
+/// The last recording and replay, and where recordings go.
+#[tauri::command]
+pub async fn get_recording_state(state: State<'_, AppState>) -> CommandResult<RecordingStateView> {
+    Ok(state.tracking().recording_state())
+}
+
+/// Starts recording raw frames of `cameras` (streams 0 to 2) to a new file named after
+/// `name`, for at most `max_seconds`. `sensor` is kept in the file as it is.
+#[tauri::command]
+pub async fn start_recording(
+    app: AppHandle,
+    name: String,
+    cameras: Vec<u8>,
+    max_seconds: u32,
+    sensor: serde_json::Value,
+) -> CommandResult<RecordingStateView> {
+    tracking_task(app, move |tracking, _| {
+        tracking.start_recording(&name, cameras, max_seconds, sensor)
+    })
+    .await
+}
+
+/// Ends the recording, once its file is written out.
+#[tauri::command]
+pub async fn stop_recording(app: AppHandle) -> CommandResult<RecordingStateView> {
+    tracking_task(app, |tracking, _| Ok(tracking.stop_recording())).await
+}
+
+/// Lets the user pick a recording and plays it to the models in place of the live
+/// frames. `None` when the dialog was closed.
+#[tauri::command]
+pub async fn start_replay(
+    app: AppHandle,
+    looping: bool,
+) -> CommandResult<Option<RecordingStateView>> {
+    let (picked, chosen) = oneshot::channel();
+    let mut dialog = app
+        .dialog()
+        .file()
+        .add_filter("LunaTrack recording", &[tracking::recording::EXTENSION]);
+
+    let folder = app.state::<AppState>().tracking().recordings_dir();
+    if folder.is_dir() {
+        dialog = dialog.set_directory(folder);
+    }
+    if let Some(window) = app.get_webview_window("main") {
+        dialog = dialog.set_parent(&window);
+    }
+
+    dialog.pick_file(move |path| {
+        let _ = picked.send(path);
+    });
+
+    let Some(path) = chosen.await.ok().flatten() else {
+        return Ok(None);
+    };
+    let path = path
+        .into_path()
+        .map_err(|error| CommandError(error.to_string()))?;
+
+    let preview = app.state::<AppState>().frames.replay_preview();
+    let state = tracking_task(app, move |tracking, _| {
+        tracking.start_replay(&path, looping, preview)
+    })
+    .await?;
+
+    Ok(Some(state))
+}
+
+/// Ends the replay; live frames reach the models and the page again.
+#[tauri::command]
+pub async fn stop_replay(app: AppHandle) -> CommandResult<RecordingStateView> {
+    tracking_task(app, |tracking, _| Ok(tracking.stop_replay())).await
 }
 
 /// Timings of both tracking slots.

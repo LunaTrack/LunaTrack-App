@@ -159,6 +159,33 @@ while it is at most 500 ms old, so a stopped model or camera takes its outline a
 the cameras whose set changed, with `null` once one has none. NEXT and the face model place no
 points.
 
+### Recording and replay
+
+For tuning, developer mode can record the raw 224 frames before the crop (`recording.rs`,
+`recorder.rs`) and play them back as the models' input (`player.rs`).
+
+- **File:** `LTREC` magic with a version byte, a JSON header (start time, cameras, each
+  camera's crop at the start, and the device's camera settings as the page knew them),
+  then frame records (stream, µs since the start, pixels) and crop-change records. A file
+  cut off by a crash reads up to its last whole record. Files go to `recordings/` in the
+  state folder, named after the local time; an existing one is never overwritten.
+- **Recording** copies each live frame of a chosen camera into a bounded queue that a
+  writer thread drains, so the decode threads never wait for the disk. A full queue drops
+  the frame and counts it. A recording ends at its time limit (10 s to 10 min) or when
+  stopped. Both eyes at full rate write about 6 MB a second.
+- **Replay** plays a file at its own pace, looping if asked. While it runs the live frames
+  reach neither the models nor the page: the replayed ones take their place (to the page
+  at most 30 a second per camera, with epoch 0), and calibration runs on them as on live
+  frames. The crops are the ones set now, not the recorded ones, so a crop can be tuned on
+  the same frames.
+- **`replay_eval`** runs an eye model over a file as fast as it goes, with the recorded
+  crops (or `--full`), and prints per eye the percentiles of gaze, lid and the eye aspect
+  ratio from the landmarks, and how often the model gave no usable points:
+
+  ```text
+  cargo run --release -p tracking --example replay_eval -- <recording.ltrec> <model.onnx> [--kind leap|next] [--full] [--dml]
+  ```
+
 ### Timing and missing cameras
 
 Frames carry no capture time, so arrival time stands in for it. Values reach the engine with

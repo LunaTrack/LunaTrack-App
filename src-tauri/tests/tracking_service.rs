@@ -956,3 +956,58 @@ fn landmarks_are_sent_when_they_change() {
         }]
     );
 }
+
+// Recordings go to the state folder's `recordings`, under a name the page can't use to
+// leave it, and never over an earlier one.
+#[test]
+fn recordings_get_safe_new_names() {
+    let folders = Folders::new();
+    let service = TrackingService::new(&default_crops(), &folders.state());
+
+    let record = |name: &str| {
+        let state = service
+            .start_recording(name, vec![0, 1], 5, json!({ "0": { "FLIP_X": 1 } }))
+            .expect("recording starts");
+
+        service.stop_recording();
+        state.recording.expect("a recording").path
+    };
+
+    let first = record("../../escape me");
+    let second = record("../../escape me");
+
+    let folder = folders.state().join("recordings");
+    assert_eq!(first, folder.join("escapeme.ltrec"));
+    assert_eq!(second, folder.join("escapeme-2.ltrec"));
+    assert!(first.exists() && second.exists());
+
+    let state = service.recording_state();
+    assert!(state.recording.expect("the last one").done);
+    assert_eq!(state.folder, folder);
+}
+
+// A recording needs a camera, and a service without a state folder has nowhere to put it.
+#[test]
+fn recordings_need_a_camera_and_a_folder() {
+    let folders = Folders::new();
+    let service = TrackingService::new(&default_crops(), &folders.state());
+
+    assert!(
+        service
+            .start_recording("x", vec![], 5, Value::Null)
+            .is_err()
+    );
+    assert!(
+        service
+            .start_recording("x", vec![3], 5, Value::Null)
+            .is_err()
+    );
+    assert!(service.recording_state().recording.is_none());
+
+    let homeless = TrackingService::new(&default_crops(), Path::new(""));
+    assert!(
+        homeless
+            .start_recording("x", vec![0], 5, Value::Null)
+            .is_err()
+    );
+}

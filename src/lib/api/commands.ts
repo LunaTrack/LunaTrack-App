@@ -27,6 +27,7 @@ import type {
     PolicyOutcome,
     Preset,
     Processor,
+    RecordingState,
     RestartResult,
     SessionEntryView,
     SessionView,
@@ -304,6 +305,37 @@ export const getTrackingState = () => call<TrackingState>('get_tracking_state')
 
 /** Timing and rates of both tracking slots. */
 export const getTrackingStats = () => call<TrackingStats>('get_tracking_stats')
+
+/** The last recording and replay, and where recordings go. */
+export const getRecordingState = () => call<RecordingState>('get_recording_state')
+
+/** What to record. */
+export interface RecordOptions {
+    /** The file name without folder or extension; the backend keeps letters, digits, - and _. */
+    name: string
+    /** Camera streams 0 to 2. */
+    cameras: number[]
+    maxSeconds: number
+    /** The device's camera settings, kept in the file. */
+    sensor: Record<string, Record<string, number>>
+}
+
+/** Start recording raw frames to a new file in the recordings folder. */
+export const startRecording = (options: RecordOptions) => call<RecordingState>('start_recording', { ...options })
+
+/** End the recording once its file is written out. */
+export const stopRecording = () => call<RecordingState>('stop_recording')
+
+/**
+ * Pick a recording in the file dialog on the backend and play it to the models in place of the live frames.
+ *
+ * @param looping Start again at the end.
+ * @returns The new state, or null when the user cancelled the dialog.
+ */
+export const startReplay = (looping: boolean) => call<RecordingState | null>('start_replay', { looping })
+
+/** End the replay; live frames reach the models again. */
+export const stopReplay = () => call<RecordingState>('stop_replay')
 
 /**
  * Import a model file, chosen in the file dialog on the backend.

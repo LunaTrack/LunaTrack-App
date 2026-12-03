@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use calib::Outputs;
 use client::FrameTap;
@@ -19,9 +19,12 @@ use tauri::ipc::Channel;
 use tracking::adapter::{self, Availability, ModelKind, TrackingSlot};
 use tracking::frames::CameraRole;
 use tracking::osc::{OscSender, OutputSettings, OutputStatus};
+use tracking::player::{ReplaySink, ReplayStatus};
 use tracking::preprocess::Crop;
+use tracking::recorder::RecorderStatus;
+use tracking::recording::EXTENSION;
 use tracking::runtime::Provider;
-use tracking::service::Tracker;
+use tracking::service::{RecordRequest, Tracker};
 use tracking::source::TrackingSource;
 use tracking::stats::SlotStats;
 use tracking::store::{
@@ -42,6 +45,9 @@ const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
 /// How often the landmark thread looks for new points: the previews draw at most 30
 /// frames a second.
 const LANDMARK_INTERVAL: Duration = Duration::from_millis(33);
+
+/// The longest recording, in seconds. Both eyes at full rate write about 6 MB a second.
+pub const MAX_RECORDING_SECONDS: u32 = 600;
 
 /// What the UI shows when the app has no state folder to keep the models' settings in.
 const UNUSABLE: &str =
@@ -178,6 +184,33 @@ pub fn landmark_changes(
     changes
 }
 
+/// The last recording and the last replay, running or ended, and where recordings go.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecordingStateView {
+    pub recording: Option<RecorderStatus>,
+    pub replay: Option<ReplayStatus>,
+
+    /// Where new recordings are saved; empty without a state folder.
+    pub folder: PathBuf,
+}
+
+/// A file name of letters, digits, `-` and `_` only, so the name the page gives can't
+/// reach outside the recordings folder.
+fn safe_name(name: &str) -> String {
+    let kept: String = name
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .take(64)
+        .collect();
+
+    if kept.is_empty() {
+        "recording".to_owned()
+    } else {
+        kept
+    }
+}
+
 /// Timings of both slots.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -288,6 +321,108 @@ impl TrackingService {
         if let Err(error) = loader {
             tracing::error!("cannot start the model loader: {error}");
         }
+    }
+
+    /// Where recordings are saved; empty without a state folder.
+    pub fn recordings_dir(&self) -> PathBuf {
+        if self.state_dir.as_os_str().is_empty() {
+            PathBuf::new()
+        } else {
+            self.state_dir.join("recordings")
+        }
+    }
+
+    /// The last recording and replay.
+    pub fn recording_state(&self) -> RecordingStateView {
+        RecordingStateView {
+            recording: self.shared.tracker.recording_status(),
+            replay: self.shared.tracker.replay_status(),
+            folder: self.recordings_dir(),
+        }
+    }
+
+    /// Starts recording `cameras` to a new file named after `name` in the recordings
+    /// folder, for at most `max_seconds`. `sensor` is the device's camera settings, kept
+    /// in the file's header.
+    pub fn start_recording(
+        &self,
+        name: &str,
+        cameras: Vec<u8>,
+        max_seconds: u32,
+        sensor: serde_json::Value,
+    ) -> Result<RecordingStateView, String> {
+        let folder = self.recordings_dir();
+        if folder.as_os_str().is_empty() {
+            return Err(UNUSABLE.to_owned());
+        }
+        if cameras.is_empty() || cameras.iter().any(|camera| *camera > 2) {
+            return Err("choose at least one camera to record".to_owned());
+        }
+
+        std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
+
+        // An existing file is never overwritten: the name gets a number instead.
+        let stem = safe_name(name);
+        let mut path = folder.join(format!("{stem}.{EXTENSION}"));
+        let mut number = 2;
+        while path.exists() {
+            path = folder.join(format!("{stem}-{number}.{EXTENSION}"));
+            number += 1;
+        }
+
+        let started_unix_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |since| {
+                u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+            });
+
+        let request = RecordRequest {
+            cameras,
+            max: Duration::from_secs(u64::from(max_seconds.clamp(1, MAX_RECORDING_SECONDS))),
+            started_unix_ms,
+            sensor,
+        };
+
+        self.shared
+            .tracker
+            .start_recording(&path, request)
+            .map_err(|error| error.to_string())?;
+
+        Ok(self.recording_state())
+    }
+
+    /// Ends the recording.
+    pub fn stop_recording(&self) -> RecordingStateView {
+        self.shared.tracker.stop_recording();
+
+        self.recording_state()
+    }
+
+    /// Plays `path` to the models in place of the live frames; `preview` gets them too.
+    pub fn start_replay(
+        &self,
+        path: &Path,
+        looping: bool,
+        preview: ReplaySink,
+    ) -> Result<RecordingStateView, String> {
+        self.shared
+            .tracker
+            .start_replay(path, looping, preview)
+            .map_err(|error| error.to_string())?;
+
+        Ok(self.recording_state())
+    }
+
+    /// Ends the replay; live frames reach the models again.
+    pub fn stop_replay(&self) -> RecordingStateView {
+        self.shared.tracker.stop_replay();
+
+        self.recording_state()
+    }
+
+    /// Set while a replay feeds the models.
+    pub fn replaying_flag(&self) -> Arc<AtomicBool> {
+        self.shared.tracker.replaying_flag()
     }
 
     /// Applies the camera crops. The crop changes what models read.
