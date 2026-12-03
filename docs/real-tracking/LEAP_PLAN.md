@@ -24,7 +24,7 @@ LEAP is the eye model we use. Comparing the app with ETVR showed these gaps:
 | VR | In the app: load `openvr_api.dll` and call its function tables directly. No other repository or process. |
 | Extras | VR recenter and calibration, a VR preview of target and gaze dots, a quality gate, validation error in degrees, recording and replay for developers. |
 
-Defaults for thresholds, dot angles and full scale are guesses until real captures. L4 exists to tune them.
+Defaults for thresholds, dot angles and full scale are estimates. L5 to L7 ship with them, and tuning on real recordings (L4) waits until the eye assembly is built.
 
 ## Milestones
 
@@ -101,5 +101,5 @@ L1 → L2 → L3 and L5 → L6 → L9 depend on each other. L8 is independent of
 
 - Each milestone: `cargo fmt`, `cargo clippy --workspace`, `cargo test --workspace`, `pnpm check`.
 - Unit tests: crop transform and migration; aspect ratio and lid model (looking down isn't closing, blinks dropped); 2D fit recovering a turned, sheared and mirrored grid, with RANSAC; filter order; quality gate.
-- Real data: `replay_eval` on LunaTrack eye recordings after L4.
+- Real data (deferred): `replay_eval` on LunaTrack eye recordings, once the eye assembly is built. It will need more measures then (jitter, lid by gaze height, eye width spread).
 - The user checks UI and VR by hand.
