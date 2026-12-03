@@ -318,6 +318,21 @@ export interface NetworkInfo {
     dataPort: number
 }
 
+/** The MJPEG bridge, which serves the cameras on localhost for other tracking apps. */
+export interface BridgeStatus {
+    running: boolean
+    /** The port in use while running, or the one the next start uses. */
+    port: number
+    /** One URL per camera: left eye, right eye, face. */
+    urls: string[]
+    /** How many streams are being read now. */
+    clients: number
+    /** Frames per second that reached the bridge from each camera. */
+    inputFps: number[]
+    /** Frames per second sent for each camera, summed over its readers. */
+    sentFps: number[]
+}
+
 /** Result of `start_embedded_sim`. */
 export interface SimStarted {
     key: string
@@ -741,6 +756,8 @@ export interface TrackingState {
     calibrationSwap: CalibrationSwap
     /** True when this app run cleared the NEXT eyelid calibration, because NEXT counts a squeeze as closing. */
     eyelidReset: boolean
+    /** True while the MJPEG bridge has stopped the models and the OSC output. */
+    paused: boolean
     output: OutputSettings
     outputStatus: OutputStatus
 }

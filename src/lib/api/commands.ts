@@ -1,5 +1,6 @@
 import { Channel, invoke } from '@tauri-apps/api/core'
 import type {
+    BridgeStatus,
     BuildInfo,
     Calibration,
     CalibrationEdit,
@@ -218,6 +219,15 @@ export const cancelUpdate = () => call<void>('cancel_update')
 
 /** Bound discovery and control addresses plus the data port. */
 export const getNetworkInfo = () => call<NetworkInfo>('get_network_info')
+
+/** Whether the MJPEG bridge serves, where, and to how many readers. */
+export const getMjpegBridge = () => call<BridgeStatus>('get_mjpeg_bridge')
+
+/**
+ * Start the MJPEG bridge on a localhost port, or stop it. While it runs, the models and the OSC output stop.
+ * Rejects with a message when the port is taken.
+ */
+export const setMjpegBridge = (enabled: boolean, port: number) => call<BridgeStatus>('set_mjpeg_bridge', { enabled, port })
 
 /** Stored display preferences. */
 export const getUiSettings = () => call<UiSettings>('get_ui_settings')

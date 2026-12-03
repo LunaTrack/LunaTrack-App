@@ -13,6 +13,10 @@
     <p class="note">{m.track_unavailable()}</p>
 {/if}
 
+{#if tracking.state?.paused}
+    <p class="note" role="status">{m.track_paused()}</p>
+{/if}
+
 <TrackingSlotGroup slot="eye" />
 <TrackingSlotGroup slot="face" />
 <TrackingOutputGroup />

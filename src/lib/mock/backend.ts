@@ -4,6 +4,7 @@ import { version } from '../../../package.json'
 import { FRAME_HEADER_BYTES, FRAME_MESSAGE_BYTES, FRAME_SIDE } from '../api/frames'
 import { CLIENT_EVENT } from '../api/events'
 import type {
+    BridgeStatus,
     CaptureView,
     ClientEvent,
     DeviceView,
@@ -153,6 +154,17 @@ export function installBackend(scenario: string | null): void {
         }
     }
 
+    // The MJPEG bridge serves nothing in the browser; only its switch is kept
+    const bridgeUrls = (port: number) => ['left', 'right', 'face'].map(path => `http://127.0.0.1:${port}/${path}`)
+    let bridge: BridgeStatus = {
+        running: false,
+        port: 8085,
+        urls: bridgeUrls(8085),
+        clients: 0,
+        inputFps: [0, 0, 0],
+        sentFps: [0, 0, 0]
+    }
+
     const handlers: Record<string, (args: Args) => unknown> = {
         get_build_info: () => ({
             embeddedSim: true,
@@ -163,6 +175,13 @@ export function installBackend(scenario: string | null): void {
         get_session: () => session,
         get_stats: statsView,
         get_network_info: () => ({ discoveryAddr: '0.0.0.0:4200', controlAddr: '0.0.0.0:4210', dataPort: 4220 }),
+        get_mjpeg_bridge: () => bridge,
+        set_mjpeg_bridge: args => {
+            const port = Number(args.port)
+            bridge = { ...bridge, running: Boolean(args.enabled), port, urls: bridgeUrls(port) }
+
+            return bridge
+        },
         get_status: () => ({
             capture: session.state.kind === 'connected' ? session.state.capture : 'stopped',
             epoch,

@@ -32,6 +32,7 @@ use crate::calibration::{
 use crate::config::{
     ConfigDomain, ConfigError, ConfigItem, ConfigKey, ConfigParamSpecs, RestartResult,
 };
+use crate::mjpeg::BridgeStatus;
 use crate::settings::UiSettings;
 use crate::state::AppState;
 use crate::tracking::{TrackingService, TrackingStateView, TrackingStatsView};
@@ -771,4 +772,39 @@ pub async fn set_output_settings(
     output: OutputSettings,
 ) -> CommandResult<TrackingStateView> {
     tracking_task(app, move |tracking, _| tracking.set_output(output)).await
+}
+
+/// Whether the MJPEG bridge serves, where, and to how many readers.
+#[tauri::command]
+pub async fn get_mjpeg_bridge(state: State<'_, AppState>) -> CommandResult<BridgeStatus> {
+    Ok(state.bridge().status())
+}
+
+/// Starts the MJPEG bridge on `port`, or stops it. While it runs the models and the
+/// OSC output stop, so the app reading the streams is the only tracker.
+#[tauri::command]
+pub async fn set_mjpeg_bridge(
+    app: AppHandle,
+    enabled: bool,
+    port: u16,
+) -> CommandResult<BridgeStatus> {
+    // Binding and unloading models block briefly, so they stay off the async runtime.
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+
+        if !enabled {
+            let status = state.bridge().stop();
+            state.tracking().set_paused(false);
+
+            return Ok(status);
+        }
+
+        let status = state.bridge().start(port)?;
+        state.tracking().set_paused(true);
+
+        Ok(status)
+    })
+    .await
+    .map_err(|error| CommandError(error.to_string()))?
+    .map_err(CommandError)
 }

@@ -7,6 +7,7 @@ use client::Client;
 
 use crate::calibration::CalibrationService;
 use crate::frames::FrameHub;
+use crate::mjpeg::MjpegBridge;
 use crate::settings::UiSettings;
 use crate::tracking::TrackingService;
 use crate::update::UpdateHub;
@@ -36,6 +37,9 @@ pub struct AppState {
 
     /// The tracking models and their threads.
     tracking: TrackingService,
+
+    /// Serves the cameras as MJPEG on localhost, for other tracking apps.
+    bridge: MjpegBridge,
 
     /// The chosen firmware image and the running update.
     pub update: Arc<UpdateHub>,
@@ -74,8 +78,17 @@ impl AppState {
         let calibration = CalibrationService::new(&state_dir);
 
         let tracking = TrackingService::new(&settings.camera_views, &state_dir);
+        let bridge = MjpegBridge::new(&settings.camera_views);
+
+        // The client has one tap, so the models and the bridge share it.
         if let Some(client) = &client {
-            client.set_frame_tap(tracking.tap());
+            let tracking_tap = tracking.tap();
+            let bridge_tap = bridge.tap();
+
+            client.set_frame_tap(Arc::new(move |frame| {
+                tracking_tap(frame);
+                bridge_tap(frame);
+            }));
         }
 
         Self {
@@ -86,6 +99,7 @@ impl AppState {
             settings: Mutex::new(settings),
             calibration,
             tracking,
+            bridge,
             update: Arc::default(),
             #[cfg(feature = "embedded-sim")]
             sim: Mutex::new(None),
@@ -116,6 +130,11 @@ impl AppState {
         &self.tracking
     }
 
+    /// The MJPEG bridge.
+    pub fn bridge(&self) -> &MjpegBridge {
+        &self.bridge
+    }
+
     /// The current display preferences.
     pub fn ui_settings(&self) -> UiSettings {
         lock(&self.settings).clone()
@@ -130,6 +149,7 @@ impl AppState {
 
         // Models see each camera the way the Tracking page shows it.
         self.tracking.set_views(&settings.camera_views);
+        self.bridge.set_views(&settings.camera_views);
 
         if !self.state_dir.as_os_str().is_empty() {
             settings

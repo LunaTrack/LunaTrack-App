@@ -789,5 +789,19 @@
     "window_close": "Close",
     "window_maximize": "Maximize",
     "window_minimize": "Minimize",
-    "window_restore": "Restore"
+    "window_restore": "Restore",
+    "bridge_heading": "MJPEG bridge",
+    "bridge_enable": "Serve cameras as MJPEG",
+    "bridge_enable_hint": "Streams each camera on this PC, so EyeTrackVR or Baballonia can read it. Tracking and sending to VRCFaceTracking stop while it runs; the preview, crop and capture settings keep working.",
+    "bridge_port": "Port",
+    "bridge_port_hint": "The local port the streams use. Readers on other PCs can't connect.",
+    "bridge_left": "Left eye",
+    "bridge_right": "Right eye",
+    "bridge_face": "Face",
+    "bridge_clients": "{count} streams being read",
+    "bridge_copy": "Copy the address",
+    "bridge_copied": "Copied",
+    "bridge_copy_failed": "Couldn't copy the address.",
+    "track_paused": "Tracking is stopped while the MJPEG bridge runs. Turn the bridge off in Developer to track again.",
+    "bridge_rates": "{input} fps in, {sent} fps sent"
 }

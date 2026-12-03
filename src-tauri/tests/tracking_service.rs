@@ -452,6 +452,7 @@ fn state_json_has_the_contract_names() {
             "output",
             "outputStatus",
             "eyelidReset",
+            "paused",
         ])
     );
     assert_eq!(
@@ -827,4 +828,112 @@ fn output_settings_survive_a_restart() {
 
     assert_eq!(again.state().output, settings);
     again.shutdown();
+}
+
+// Property: pausing for the MJPEG bridge closes the models and keeps them off, also for
+// a model chosen meanwhile, while the selections stay; resuming runs them again.
+#[test]
+fn pausing_stops_the_models_and_resuming_restarts_them() {
+    let folders = Folders::new();
+    let calibration = calibration_at(&folders);
+    let service = started(&folders);
+
+    service
+        .import(&fixture("face.onnx"), ModelKind::BabbleFace, &calibration)
+        .expect("import");
+    wait_for(&service, |state| state["face"]["state"] == "running");
+    let id = first_model_id(&json(&service));
+
+    service.set_paused(true);
+    let state = wait_for(&service, |state| state["face"]["state"] == "off");
+    assert_eq!(state["paused"], true);
+    assert_eq!(state["face"]["modelId"], id.as_str());
+
+    // Choosing the model again while paused must not start it.
+    service
+        .select(TrackingSlot::Face, None, &calibration)
+        .expect("clear the slot");
+    service
+        .select(TrackingSlot::Face, Some(&id), &calibration)
+        .expect("select again");
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(json(&service)["face"]["state"], "off");
+
+    service.set_paused(false);
+    let state = wait_for(&service, |state| state["face"]["state"] == "running");
+    assert_eq!(state["paused"], false);
+
+    service.shutdown();
+}
+
+// Property: while paused the OSC output sends nothing, but its stored settings keep the
+// user's choice, and resuming sends again.
+#[test]
+fn pausing_silences_the_output_but_keeps_its_settings() {
+    let folders = Folders::new();
+    let calibration = calibration_at(&folders);
+    let service = started(&folders);
+
+    let socket = UdpSocket::bind("127.0.0.1:0").expect("bind the receiver");
+    socket.set_nonblocking(true).expect("non-blocking");
+    let port = socket.local_addr().expect("address").port();
+
+    service
+        .set_output(OutputSettings {
+            enabled: true,
+            host: "127.0.0.1".to_owned(),
+            port,
+            prefix: String::new(),
+        })
+        .expect("output on");
+    calibration.set_output_sink(service.output_sink());
+
+    // Ticks the synthetic engine for `duration` and counts the packets that arrive.
+    let mut runtime = calibration.runtime(0x5EED);
+    let mut t = 0.0;
+    let mut packets_during = |duration: Duration| {
+        let started_at = Instant::now();
+        let mut count = 0;
+
+        while started_at.elapsed() < duration {
+            runtime.sample(t);
+            runtime.tick(t);
+            t += 1.0 / 60.0;
+
+            let mut buffer = [0; 512];
+            while socket.recv(&mut buffer).is_ok() {
+                count += 1;
+            }
+
+            std::thread::sleep(Duration::from_millis(8));
+        }
+
+        count
+    };
+
+    assert!(
+        packets_during(Duration::from_millis(500)) > 0,
+        "nothing sent before pausing"
+    );
+
+    service.set_paused(true);
+    let paused = json(&service);
+    assert_eq!(paused["paused"], true);
+    assert_eq!(paused["output"]["enabled"], true, "the stored choice stays");
+
+    // Packets already on their way may still arrive, so the first moment is skipped.
+    packets_during(Duration::from_millis(200));
+    assert_eq!(
+        packets_during(Duration::from_millis(500)),
+        0,
+        "sent while paused"
+    );
+
+    service.set_paused(false);
+    assert!(
+        packets_during(Duration::from_secs(1)) > 0,
+        "nothing sent after resuming"
+    );
+
+    service.shutdown();
 }

@@ -33,6 +33,7 @@ const state: TrackingState = {
     axes: [],
     calibrationSwap: { count: 0, slot: null, restored: false },
     eyelidReset: false,
+    paused: false,
     output: { enabled: false, host: '127.0.0.1', port: 8888, prefix: '' },
     outputStatus: { sending: false, rateHz: 0, error: null }
 }

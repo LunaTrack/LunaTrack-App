@@ -145,6 +145,9 @@ pub struct TrackingStateView {
     /// True when this run cleared the NEXT eyelid calibration, because NEXT lids now
     /// count a squeeze. The UI asks the user to calibrate the eyelids again.
     pub eyelid_reset: bool,
+
+    /// True while the MJPEG bridge has stopped the models and the OSC output.
+    pub paused: bool,
 }
 
 /// Timings of both slots.
@@ -170,6 +173,10 @@ struct Shared {
 
     /// Set by `start` when it cleared the NEXT eyelid calibration; not saved.
     eyelid_reset: AtomicBool,
+
+    /// Set while the MJPEG bridge feeds another app: no model runs and nothing is
+    /// sent over OSC, but the selections and settings stay. Not saved.
+    paused: AtomicBool,
 }
 
 /// Owns the tracker and the model store for the app's lifetime.
@@ -190,6 +197,7 @@ impl TrackingService {
                 swap: Mutex::default(),
                 output: OscSender::new(),
                 eyelid_reset: AtomicBool::new(false),
+                paused: AtomicBool::new(false),
             }),
             state_dir: state_dir.to_path_buf(),
         };
@@ -234,8 +242,7 @@ impl TrackingService {
             tracing::error!("cannot start the OSC output thread: {error}");
         }
         self.shared
-            .output
-            .configure(store.settings().output.clone());
+            .configure_output(store.settings().output.clone());
         *lock(&self.shared.store) = Some(store);
 
         // Reading and opening the models can take seconds, so setup doesn't wait for them.
@@ -306,7 +313,7 @@ impl TrackingService {
             .selected(kind.slot())
             .is_some_and(|selected| selected.id == entry.id)
         {
-            apply_slot(&self.shared.tracker, store, kind.slot());
+            apply(&self.shared, store, kind.slot());
             self.switch(store, kind.slot(), calibration)?;
         }
 
@@ -325,7 +332,7 @@ impl TrackingService {
         store.remove(id).map_err(|error| error.to_string())?;
 
         if let Some(slot) = selected_in {
-            apply_slot(&self.shared.tracker, store, slot);
+            apply(&self.shared, store, slot);
         }
 
         Ok(self.view_of(Some(&*store)))
@@ -346,7 +353,7 @@ impl TrackingService {
         store.select(slot, id).map_err(|error| error.to_string())?;
 
         if store.slot_settings(slot).model_id != before {
-            apply_slot(&self.shared.tracker, store, slot);
+            apply(&self.shared, store, slot);
             self.switch(store, slot, calibration)?;
         }
 
@@ -370,7 +377,7 @@ impl TrackingService {
 
         let after = store.slot_settings(slot).clone();
         if after != before && after.model_id.is_some() {
-            apply_slot(&self.shared.tracker, store, slot);
+            apply(&self.shared, store, slot);
         }
 
         Ok(self.view_of(Some(&*store)))
@@ -398,9 +405,26 @@ impl TrackingService {
         store
             .set_output(output.clone())
             .map_err(|error| error.to_string())?;
-        self.shared.output.configure(output);
+        self.shared.configure_output(output);
 
         Ok(self.view_of(Some(&*store)))
+    }
+
+    /// Stops or resumes the models and the OSC output, for the MJPEG bridge. The
+    /// selections stay, so resuming loads the same models again.
+    pub fn set_paused(&self, paused: bool) {
+        // Under the store's lock, so a selection made meanwhile sees the new flag.
+        let guard = lock(&self.shared.store);
+        if self.shared.paused.swap(paused, Ordering::AcqRel) == paused {
+            return;
+        }
+
+        if let Some(store) = guard.as_ref() {
+            apply(&self.shared, store, TrackingSlot::Eye);
+            apply(&self.shared, store, TrackingSlot::Face);
+            self.shared
+                .configure_output(store.settings().output.clone());
+        }
     }
 
     /// Where each engine tick's outputs go. The engine calls it under its own lock,
@@ -421,6 +445,7 @@ impl TrackingService {
             swap,
             self.shared.output.status(),
             self.shared.eyelid_reset.load(Ordering::Relaxed),
+            self.shared.paused.load(Ordering::Acquire),
         )
     }
 
@@ -456,6 +481,27 @@ impl TrackingService {
     }
 }
 
+impl Shared {
+    /// Gives the OSC sender the stored settings, switched off while paused.
+    fn configure_output(&self, mut output: OutputSettings) {
+        if self.paused.load(Ordering::Acquire) {
+            output.enabled = false;
+        }
+
+        self.output.configure(output);
+    }
+}
+
+/// Makes a slot run what the store selects for it, or nothing while paused.
+fn apply(shared: &Shared, store: &ModelStore, slot: TrackingSlot) {
+    if shared.paused.load(Ordering::Acquire) {
+        shared.tracker.unload(slot);
+        return;
+    }
+
+    apply_slot(&shared.tracker, store, slot);
+}
+
 /// The store, or the message for a service without one.
 fn usable(store: &mut Option<ModelStore>) -> Result<&mut ModelStore, String> {
     store.as_mut().ok_or_else(|| UNUSABLE.to_owned())
@@ -466,8 +512,8 @@ fn load_selected(shared: &Shared) {
     let guard = lock(&shared.store);
 
     if let Some(store) = guard.as_ref() {
-        apply_slot(&shared.tracker, store, TrackingSlot::Eye);
-        apply_slot(&shared.tracker, store, TrackingSlot::Face);
+        apply(shared, store, TrackingSlot::Eye);
+        apply(shared, store, TrackingSlot::Face);
     }
 }
 
@@ -598,6 +644,7 @@ fn view(
     calibration_swap: CalibrationSwapView,
     output_status: OutputStatus,
     eyelid_reset: bool,
+    paused: bool,
 ) -> TrackingStateView {
     let defaults = TrackingSettings::default();
     let settings = store.map_or(&defaults, ModelStore::settings);
@@ -629,6 +676,7 @@ fn view(
         output: settings.output.clone(),
         output_status,
         eyelid_reset,
+        paused,
     }
 }
 

@@ -10,6 +10,7 @@ pub mod calibration;
 pub mod commands;
 pub mod config;
 pub mod frames;
+pub mod mjpeg;
 #[cfg(feature = "runtime-selftest")]
 mod runtime_selftest;
 pub mod settings;
@@ -162,6 +163,7 @@ fn shutdown(app: &AppHandle) {
     #[cfg(feature = "embedded-sim")]
     drop(state::lock(&state.sim).take());
 
+    state.bridge().stop();
     state.tracking().shutdown();
 
     // Shutdown needs ownership; if a command still holds the client, dropping
@@ -276,6 +278,8 @@ pub fn run() {
         commands::set_slot_options,
         commands::set_gaze_flips,
         commands::set_output_settings,
+        commands::get_mjpeg_bridge,
+        commands::set_mjpeg_bridge,
     ]);
 
     #[cfg(feature = "embedded-sim")]
@@ -337,6 +341,8 @@ pub fn run() {
         commands::set_slot_options,
         commands::set_gaze_flips,
         commands::set_output_settings,
+        commands::get_mjpeg_bridge,
+        commands::set_mjpeg_bridge,
         sim::start_embedded_sim,
         sim::stop_embedded_sim,
         sim::set_sim_faults,

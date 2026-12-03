@@ -6,6 +6,7 @@
     import CalibrationEngineGroup from './CalibrationEngineGroup.svelte'
     import FaultsGroup from './FaultsGroup.svelte'
     import LogGroup from './LogGroup.svelte'
+    import MjpegBridgeGroup from './MjpegBridgeGroup.svelte'
     import SettingBlock from './SettingBlock.svelte'
     import SettingGroup from './SettingGroup.svelte'
     import SettingRow from './SettingRow.svelte'
@@ -63,6 +64,7 @@
         </SettingGroup>
     {/if}
 
+    <MjpegBridgeGroup />
     <StatsGroup />
     <CalibrationEngineGroup />
     <LogGroup />
