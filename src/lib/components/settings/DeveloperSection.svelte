@@ -11,6 +11,7 @@
     import SettingRow from './SettingRow.svelte'
     import SimulatorGroup from './SimulatorGroup.svelte'
     import StatsGroup from './StatsGroup.svelte'
+    import VrGroup from './VrGroup.svelte'
 </script>
 
 <SettingGroup title={m.settings_developer_mode_group()}>
@@ -65,6 +66,7 @@
 
     <StatsGroup />
     <CalibrationEngineGroup />
+    <VrGroup />
     <LogGroup />
 {/if}
 

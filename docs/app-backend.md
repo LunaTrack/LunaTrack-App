@@ -728,6 +728,10 @@ Every command is registered in `lib.rs` through `tauri::generate_handler!`. The 
 | `stop_recording` | none | `RecordingStateView` | Ends the recording once its file is written out. |
 | `start_replay` | `looping: boolean` | `RecordingStateView \| null` | Opens the file dialog on the recordings folder and plays the chosen file to the models and the page in place of the live frames. Null when the dialog was closed. |
 | `stop_replay` | none | `RecordingStateView` | Ends the replay; live frames come back. |
+| `get_vr_status` | none | `VrStatus` | `{ runtime: 'unsupported' \| 'missing' \| 'installed'; hmdPresent; connected; ipdMm: number \| null; test: 'off' \| 'center' \| 'grid'; error: string \| null }`. While disconnected it checks SteamVR again without starting it. See `docs/vr.md`. |
+| `connect_vr` | none | `VrStatus` | Connects as an overlay app, starting SteamVR if it isn't running. A failure lands in `error`, not a rejection. |
+| `disconnect_vr` | none | `VrStatus` | Removes the overlays and lets go of SteamVR. |
+| `set_vr_test` | `test: 'off' \| 'center' \| 'grid'` | `VrStatus` | Developer test overlay: nothing, a dot straight ahead, or the 13-dot grid's choreography on the backdrop, looping (see `docs/vr.md`). `ipdMm` follows eye distance changes within a second. |
 | `start_embedded_sim` | `key?: string \| null` | `{ key: string; controlAddr: string }` | `embedded-sim` only. Empty or missing key generates one. |
 | `stop_embedded_sim` | none | `void` | `embedded-sim` only. |
 | `set_sim_faults` | `faults: FaultsArg` | `void` | `embedded-sim` only. Rejects with `the embedded simulator is not running` if none runs. |

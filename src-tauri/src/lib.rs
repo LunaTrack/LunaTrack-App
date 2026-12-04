@@ -16,6 +16,7 @@ pub mod settings;
 #[cfg(feature = "embedded-sim")]
 pub mod sim;
 pub mod state;
+pub mod steamvr;
 pub mod tracking;
 pub mod update;
 
@@ -163,6 +164,7 @@ fn shutdown(app: &AppHandle) {
     drop(state::lock(&state.sim).take());
 
     state.tracking().shutdown();
+    app.state::<steamvr::VrService>().shutdown();
 
     // Shutdown needs ownership; if a command still holds the client, dropping
     // our reference lets the client's `Drop` stop its tasks instead.
@@ -209,6 +211,7 @@ pub fn run() {
             let source = state.tracking().source(state.calibration().epoch());
             state.calibration().spawn(Box::new(source));
             app.manage(state);
+            app.manage(steamvr::VrService::new());
 
             if let Some(window) = app.get_webview_window("main") {
                 show_window_fallback(window);
@@ -282,6 +285,10 @@ pub fn run() {
         commands::select_model,
         commands::set_slot_options,
         commands::set_output_settings,
+        commands::get_vr_status,
+        commands::connect_vr,
+        commands::disconnect_vr,
+        commands::set_vr_test,
     ]);
 
     #[cfg(feature = "embedded-sim")]
@@ -349,6 +356,10 @@ pub fn run() {
         commands::select_model,
         commands::set_slot_options,
         commands::set_output_settings,
+        commands::get_vr_status,
+        commands::connect_vr,
+        commands::disconnect_vr,
+        commands::set_vr_test,
         sim::start_embedded_sim,
         sim::stop_embedded_sim,
         sim::set_sim_faults,

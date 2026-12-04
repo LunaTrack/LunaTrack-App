@@ -80,6 +80,7 @@ Stop after each one for review. Commit only when asked. Write our own code from 
 - `VR_InitInternal2` as an overlay application, then function tables for IVROverlay (create, show, hide, raw image, width, transform relative to the headset, sort order) and IVRSystem (eye-to-head transforms, events for quit).
 - API: connect, dot at a yaw and pitch, hide, image. Dots sit 2 m away; each eye's target angle accounts for the eye's offset in the headset.
 - Done when a dot shows head-locked at given angles, SteamVR quitting is handled, and the app without SteamVR disables the VR buttons with a note.
+- Built on direct FFI after comparing libraries: the `openvr` crate builds Valve's C++ with CMake and bindgen, `ovr_overlay` is unmaintained, and SteamVR's OpenXR has no overlay extension. See `docs/vr.md`.
 
 ### L9. VR calibration (gaze)
 

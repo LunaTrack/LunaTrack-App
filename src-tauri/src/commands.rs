@@ -34,6 +34,7 @@ use crate::config::{
 };
 use crate::settings::UiSettings;
 use crate::state::AppState;
+use crate::steamvr::{VrService, VrStatus, VrTest};
 use crate::tracking::{
     LandmarksView, RecordingStateView, TrackingService, TrackingStateView, TrackingStatsView,
 };
@@ -862,4 +863,29 @@ pub async fn set_output_settings(
     output: OutputSettings,
 ) -> CommandResult<TrackingStateView> {
     tracking_task(app, move |tracking, _| tracking.set_output(output)).await
+}
+
+/// Whether SteamVR is there and connected.
+#[tauri::command]
+pub async fn get_vr_status(vr: State<'_, VrService>) -> CommandResult<VrStatus> {
+    Ok(vr.status())
+}
+
+/// Connects to SteamVR as an overlay app, starting it if needed. A failure is in
+/// the status's `error`.
+#[tauri::command]
+pub async fn connect_vr(vr: State<'_, VrService>) -> CommandResult<VrStatus> {
+    Ok(vr.connect().await)
+}
+
+/// Lets go of SteamVR and removes the overlays.
+#[tauri::command]
+pub async fn disconnect_vr(vr: State<'_, VrService>) -> CommandResult<VrStatus> {
+    Ok(vr.disconnect().await)
+}
+
+/// Switches the developer test overlay.
+#[tauri::command]
+pub async fn set_vr_test(vr: State<'_, VrService>, test: VrTest) -> CommandResult<VrStatus> {
+    Ok(vr.test(test).await)
 }

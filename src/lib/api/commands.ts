@@ -39,7 +39,9 @@ import type {
     TrackingState,
     TrackingStats,
     UiSettings,
-    UpdatePhase
+    UpdatePhase,
+    VrStatus,
+    VrTest
 } from './types'
 
 /**
@@ -336,6 +338,18 @@ export const startReplay = (looping: boolean) => call<RecordingState | null>('st
 
 /** End the replay; live frames reach the models again. */
 export const stopReplay = () => call<RecordingState>('stop_replay')
+
+/** Whether SteamVR is there and connected. */
+export const getVrStatus = () => call<VrStatus>('get_vr_status')
+
+/** Connect to SteamVR as an overlay app, starting it if needed. A failure is in the status's `error`. */
+export const connectVr = () => call<VrStatus>('connect_vr')
+
+/** Let go of SteamVR and remove the overlays. */
+export const disconnectVr = () => call<VrStatus>('disconnect_vr')
+
+/** Switch the developer test overlay. */
+export const setVrTest = (test: VrTest) => call<VrStatus>('set_vr_test', { test })
 
 /**
  * Import a model file, chosen in the file dialog on the backend.

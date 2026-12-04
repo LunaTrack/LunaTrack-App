@@ -18,6 +18,7 @@ import { DEFAULT_SETTINGS } from '../state/settings'
 import { createCalibrationHandlers } from './calibration'
 import { createRecordingHandlers } from './recording'
 import { createTrackingHandlers } from './tracking'
+import { createVrHandlers } from './vr'
 
 type Args = Record<string, unknown>
 
@@ -264,6 +265,7 @@ export function installBackend(scenario: string | null): void {
         ...createCalibrationHandlers(),
         ...createTrackingHandlers(),
         ...createRecordingHandlers(),
+        ...createVrHandlers(),
 
         'plugin:app|version': () => '0.1.0',
         'plugin:window|is_maximized': () => maximized,

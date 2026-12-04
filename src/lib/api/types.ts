@@ -837,3 +837,22 @@ export interface RecordingState {
     replay: ReplayStatus | null
     folder: string
 }
+
+/** Whether SteamVR can be used at all (`steamvr::VrRuntime`). */
+export type VrRuntime = 'unsupported' | 'missing' | 'installed'
+
+/** What the developer test overlay shows (`steamvr::VrTest`). */
+export type VrTest = 'off' | 'center' | 'grid'
+
+/** The SteamVR connection (`steamvr::VrStatus`). */
+export interface VrStatus {
+    runtime: VrRuntime
+    /** OpenVR's guess that a headset is plugged in, made without connecting. */
+    hmdPresent: boolean
+    connected: boolean
+    /** The distance between the eyes SteamVR reports, while connected. */
+    ipdMm: number | null
+    test: VrTest
+    /** Why the last connect or overlay call failed, until the next one succeeds. */
+    error: string | null
+}
