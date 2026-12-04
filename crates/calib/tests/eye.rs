@@ -318,7 +318,7 @@ fn a_layout_without_eyelids_leaves_the_stage_out() {
     let mut raw = RawFrame::new();
     raw.set("gaze", "left", "x", 0.2);
     raw.set("gaze", "right", "x", 0.6);
-    engine.ingest(&raw, 0.0);
+    engine.ingest(&raw, 0.0, &calibration);
 
     let out = engine.tick(0.0, &calibration);
 
@@ -349,7 +349,7 @@ fn gaze_ignores_lr_sync_even_when_the_layout_asks_for_it() {
     let mut raw = RawFrame::new();
     raw.set("gaze", "left", "x", 0.3);
     raw.set("gaze", "right", "x", 0.1);
-    engine.ingest(&raw, 0.0);
+    engine.ingest(&raw, 0.0, &calibration);
 
     let out = engine.tick(0.0, &calibration);
 
@@ -380,7 +380,7 @@ fn the_engine_reports_the_stage_in_final_and_keeps_value() {
     raw.set("gaze", "right", "x", 0.6);
     raw.set("eyelid", "left", "openness", 1.0);
     raw.set("eyelid", "right", "openness", 1.0);
-    engine.ingest(&raw, 0.0);
+    engine.ingest(&raw, 0.0, &calibration);
 
     let out = engine.tick(0.0, &calibration);
     let left = out.get(&AxisKey::new("gaze", "left", "x")).expect("l");
@@ -409,7 +409,7 @@ fn reset_item_forgets_the_learned_offset() {
     open.set("gaze", "right", "x", 0.2);
     open.set("eyelid", "left", "openness", 1.0);
     open.set("eyelid", "right", "openness", 1.0);
-    engine.ingest(&open, 0.0);
+    engine.ingest(&open, 0.0, &calibration);
     engine.tick(0.0, &calibration);
 
     engine.reset_item("gaze");
@@ -419,7 +419,7 @@ fn reset_item_forgets_the_learned_offset() {
     shut.set("gaze", "right", "x", 0.6);
     shut.set("eyelid", "left", "openness", 0.0);
     shut.set("eyelid", "right", "openness", 1.0);
-    engine.ingest(&shut, 0.1);
+    engine.ingest(&shut, 0.1, &calibration);
 
     let out = engine.tick(0.1, &calibration);
     let left = out.get(&AxisKey::new("gaze", "left", "x")).expect("l");

@@ -87,6 +87,9 @@ pub struct Landmarks {
     /// When the frame they came from arrived.
     pub arrived: Instant,
     pub points: EyeLandmarks,
+
+    /// The quality gate dropped the gaze of their frame.
+    pub refused: bool,
 }
 
 /// What the worker and the source share.
@@ -158,7 +161,9 @@ impl SlotShared {
                 seq: outbox.landmark_seq,
                 arrived,
                 points,
+                refused: found.gaze_refused,
             });
+            outbox.stats.record_gate(arrived, found.gaze_refused);
         }
     }
 

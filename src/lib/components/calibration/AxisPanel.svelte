@@ -34,7 +34,7 @@
     // What a section reset goes back to: the identity calibration of this axis.
     const defaults = $derived(defaultAxisParams(axis.domain))
     const live = $derived(liveAxis(calibration.live, item, side, axis.id))
-    const liveBar = $derived(live ? { filtered: live.filtered, final: live.final } : null)
+    const liveBar = $derived(live ? { raw: live.raw, final: live.final } : null)
 
     /** The edit that sends the whole axis with one field replaced. */
     function patchEdit(patch: Partial<AxisParams>): CalibrationEdit {
@@ -72,6 +72,7 @@
                 value={params.filter}
                 allowInherit
                 inherited={calibration.calibration?.global.filterDefaults}
+                fast={axis.fastFilter ?? false}
                 onChange={(filter: FilterSettings) => change({ filter })}
                 onPreview={(filter: FilterSettings) => preview({ filter })}
             />
@@ -86,7 +87,9 @@
                 <CurveEditor
                     domain={axis.domain}
                     points={params.curve}
-                    live={live ? { x: live.centered, y: live.clamped } : null}
+                    live={live
+                        ? { x: live.centered, y: Math.min(params.clamp[1], Math.max(params.clamp[0], live.mapped)) }
+                        : null}
                     onInput={(curve: Point[]) => preview({ curve })}
                     onCommit={(curve: Point[]) => change({ curve })}
                     clamp={params.clamp}

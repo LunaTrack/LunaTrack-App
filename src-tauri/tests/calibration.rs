@@ -557,7 +557,7 @@ fn the_developer_switch_changes_the_source_both_ways() {
                 .flat_map(|s| &s.axes)
                 .all(|a| a.output.active)
         );
-        assert!(last.sides[0].axes[0].output.filtered != 0.0);
+        assert!(last.sides[0].axes[0].output.raw != 0.0);
     }
 
     service.set_input_source(InputSource::Tracking);
@@ -573,7 +573,7 @@ fn the_developer_switch_changes_the_source_both_ways() {
             .flat_map(|s| &s.axes)
             .all(|a| !a.output.active)
     );
-    assert_eq!(last.sides[0].axes[0].output.filtered, 0.0);
+    assert_eq!(last.sides[0].axes[0].output.raw, 0.0);
 }
 
 #[test]
@@ -738,7 +738,7 @@ fn swapping_an_item_restarts_its_filter() {
         let snapshots = received.lock().expect("lock");
         let last = snapshots.last().expect("a snapshot");
 
-        last.sides[0].axes[0].output.filtered
+        last.sides[0].axes[0].output.value
     };
 
     // A change without a swap is smoothed, so the old value still shows in the result.

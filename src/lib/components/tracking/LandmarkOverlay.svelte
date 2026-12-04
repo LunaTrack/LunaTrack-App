@@ -13,6 +13,8 @@
 
     // Set only when the landmarks change, at most 30 times a second.
     let points = $state.raw<LandmarkPoint[] | null>(null)
+    // The quality gate dropped this frame's gaze, so the app holds the last good one.
+    let refused = $state(false)
 
     $effect(() => {
         if (!visible) return
@@ -29,6 +31,7 @@
 
             seen = version
             points = landmarks.points(camera)
+            refused = landmarks.refused(camera)
         }
         handle = requestAnimationFrame(watch)
 
@@ -53,7 +56,7 @@
 
 {#if visible && points !== null}
     <!-- The points are on 0..1 of the crop, which the picture under this fills -->
-    <svg class="landmarks" viewBox="0 0 1 1" preserveAspectRatio="none" aria-hidden="true">
+    <svg class="landmarks" class:refused viewBox="0 0 1 1" preserveAspectRatio="none" aria-hidden="true">
         <polygon class="outline" points={outline} />
         {#if pupil !== null}
             <line class="pupil" x1={pupil[0]} y1={pupil[1]} x2={pupil[0]} y2={pupil[1]} />
@@ -85,5 +88,9 @@
         stroke-width: 7px;
         stroke-linecap: round;
         vector-effect: non-scaling-stroke;
+    }
+
+    .refused :is(.outline, .pupil) {
+        stroke: var(--warn);
     }
 </style>

@@ -597,3 +597,36 @@ fn invalid_stored_output_becomes_the_default() {
 
     assert_eq!(store.settings().output, OutputSettings::default());
 }
+
+// The one-time LEAP eyelid clearing drops only the saved eyelid of LEAP and records
+// that it ran.
+#[test]
+fn leap_lid_ratio_clearing_drops_only_the_saved_eyelid() {
+    let dir = TempDir::new();
+    let mut store = store_in(&dir);
+    let leap_values = BTreeMap::from([
+        ("gaze".to_owned(), ItemCalib::default()),
+        ("eyelid".to_owned(), ItemCalib::default()),
+    ]);
+
+    store
+        .adopt_calibration(TrackingSlot::Eye, ModelKind::EtvrLeap)
+        .expect("the first model adopts the calibration");
+    store
+        .finish_switch(
+            TrackingSlot::Eye,
+            ModelKind::EtvrLeap,
+            leap_values,
+            ModelKind::EtvrNext,
+        )
+        .expect("switch to NEXT");
+
+    assert!(store.finish_leap_lid_ratio().expect("clearing"));
+    assert!(store.settings().leap_lid_ratio);
+    assert!(
+        store
+            .stashed(ModelKind::EtvrLeap)
+            .is_some_and(|items| { items.contains_key("gaze") && !items.contains_key("eyelid") })
+    );
+    assert!(!store.finish_leap_lid_ratio().expect("clearing"));
+}

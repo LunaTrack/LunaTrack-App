@@ -39,12 +39,13 @@ describe('landmarks', () => {
         const release = landmarks.hold()
         const before = landmarks.version(1)
 
-        landmarks.receive([{ camera: 1, points: [[0.5, 0.5]] }])
+        landmarks.receive([{ camera: 1, points: [[0.5, 0.5]], refused: true }])
         expect(landmarks.points(1)).toEqual([[0.5, 0.5]])
+        expect(landmarks.refused(1)).toBe(true)
         expect(landmarks.points(0)).toBeNull()
         expect(landmarks.version(1)).toBe(before + 1)
 
-        landmarks.receive([{ camera: 1, points: null }])
+        landmarks.receive([{ camera: 1, points: null, refused: false }])
         expect(landmarks.points(1)).toBeNull()
 
         release()
@@ -53,7 +54,7 @@ describe('landmarks', () => {
     // Property: once nobody holds the subscription, the last points are not kept as if current.
     it('forgets the points when released', () => {
         const release = landmarks.hold()
-        landmarks.receive([{ camera: 0, points: [[0.1, 0.2]] }])
+        landmarks.receive([{ camera: 0, points: [[0.1, 0.2]], refused: false }])
 
         release()
 

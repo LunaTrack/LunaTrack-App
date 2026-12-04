@@ -293,7 +293,10 @@ export function installBackend(scenario: string | null): void {
         for (let stream = 0; stream < 3; stream++) channel.onmessage(renderFrame(stream, frameIndex, epoch))
 
         // The eye cameras get an outline round their ellipse, as LEAP would place it on an uncropped picture
-        landmarkChannel?.onmessage([0, 1].map(camera => ({ camera, points: mockLandmarks(camera, frameIndex) })))
+        // Now and then a frame shows what the quality gate refusing its gaze looks like.
+        landmarkChannel?.onmessage(
+            [0, 1].map(camera => ({ camera, points: mockLandmarks(camera, frameIndex), refused: frameIndex % 90 < 6 }))
+        )
     }, FRAME_INTERVAL_MS)
 
     setInterval(() => {

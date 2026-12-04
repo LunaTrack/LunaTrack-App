@@ -131,7 +131,7 @@ frame-forwarder ──tap──► FrameSlots ──► tracking-eye thread  ─
 | Type | Runs | Values |
 |---|---|---|
 | Babble face | Per new face frame | The registry's output or difference |
-| ETVR LEAP | Per new frame, one eye per run | Gaze is the pupil on -1..1, lid is a raw distance. No brow or squeeze |
+| ETVR LEAP | Per new frame, one eye per run | Gaze is the pupil on -1..1, lid is the eye aspect ratio. A quality gate can drop a frame's gaze. No brow or squeeze |
 | ETVR NEXT | Per new frame of either eye, both in one run | Named by the file's metadata. Curves apply to brow, lid and squeeze |
 
 - **NEXT and the other eye:** the cameras aren't synchronized and a waiting pair would
@@ -148,6 +148,21 @@ frame-forwarder ──tap──► FrameSlots ──► tracking-eye thread  ─
   eyelid calibration was cleared for the squeeze change. The saved LEAP gaze is dropped, the live
   one is reset when LEAP is the calibrated type, and the UI asks the user to set the flips and
   calibrate gaze again.
+
+### LEAP lid and quality gate
+
+- **Lid:** the eye aspect ratio, `(|p1−p5| + |p2−p4|) / (2·|p0−p3|)`: the two lid openings
+  over the corner-to-corner width, so it doesn't change with the eye's size in the crop.
+  About 0.3 open and near 0 closed. It replaced a raw lid distance on another scale, so LEAP
+  eyelid calibrations were cleared once, like the gaze for its sign change, and the UI asks
+  for a new eyelid calibration.
+- **Quality gate:** a frame's gaze is dropped when a point is outside [−0.1, 1.1], the eye's
+  width is more than 25% off the median of its last 90 frames (once there are 15), or the
+  pupil is outside the eye outline grown by 50% around its middle. The lid still goes
+  through, since a closing eye is exactly when the pupil goes away. Without new gaze keys the
+  engine holds the last gaze. The tile's landmarks turn to the warning color on such a
+  frame, and the slot's developer stats show the share of refused frames over 2 s
+  (`gazeRefused`, null for models without a gate). The thresholds are estimates.
 
 ### Landmarks on the previews
 
@@ -179,8 +194,8 @@ For tuning, developer mode can record the raw 224 frames before the crop (`recor
   frames. The crops are the ones set now, not the recorded ones, so a crop can be tuned on
   the same frames.
 - **`replay_eval`** runs an eye model over a file as fast as it goes, with the recorded
-  crops (or `--full`), and prints per eye the percentiles of gaze, lid and the eye aspect
-  ratio from the landmarks, and how often the model gave no usable points:
+  crops (or `--full`), and prints per eye the percentiles of gaze and lid, and how often
+  the quality gate dropped the gaze:
 
   ```text
   cargo run --release -p tracking --example replay_eval -- <recording.ltrec> <model.onnx> [--kind leap|next] [--full] [--dml]

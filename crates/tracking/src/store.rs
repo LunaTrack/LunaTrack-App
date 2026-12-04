@@ -179,6 +179,10 @@ pub struct TrackingSettings {
     /// now has one fixed sign for a picture that shows the eye as someone facing the
     /// user sees it, so calibrations made before are mirrored.
     pub leap_gaze_sign: bool,
+
+    /// Whether LEAP eyelid calibrations were cleared for the lid ratio. LEAP lids are
+    /// now the eye aspect ratio instead of a distance, a scale old values don't fit.
+    pub leap_lid_ratio: bool,
 }
 
 /// Reads a model file and checks that its slot can run it. Refuses a file over
@@ -360,23 +364,9 @@ impl ModelStore {
     /// dropped. The caller clears the live eyelid first, so a failure here leaves the
     /// flag unset and the clearing runs again on the next start.
     pub fn finish_next_lid_squeeze(&mut self) -> Result<bool, StoreError> {
-        let mut next = self.settings.clone();
-
-        let stash = next
-            .calibration_stash
-            .entry(ModelKind::EtvrNext)
-            .or_default();
-        let dropped = stash.remove("eyelid").is_some();
-
-        if stash.is_empty() {
-            next.calibration_stash.remove(&ModelKind::EtvrNext);
-        }
-
-        next.next_lid_squeeze = true;
-
-        self.commit(next)?;
-
-        Ok(dropped)
+        self.finish_clearing(ModelKind::EtvrNext, "eyelid", |settings| {
+            settings.next_lid_squeeze = true;
+        })
     }
 
     /// Finishes the one-time LEAP gaze clearing: drops the saved gaze of the LEAP
@@ -384,19 +374,37 @@ impl ModelStore {
     /// dropped. The caller clears the live gaze first, so a failure here leaves the
     /// flag unset and the clearing runs again on the next start.
     pub fn finish_leap_gaze_sign(&mut self) -> Result<bool, StoreError> {
+        self.finish_clearing(ModelKind::EtvrLeap, "gaze", |settings| {
+            settings.leap_gaze_sign = true;
+        })
+    }
+
+    /// Finishes the one-time LEAP eyelid clearing: drops the saved eyelid of the LEAP
+    /// type and records that the clearing ran, like [`Self::finish_leap_gaze_sign`].
+    pub fn finish_leap_lid_ratio(&mut self) -> Result<bool, StoreError> {
+        self.finish_clearing(ModelKind::EtvrLeap, "eyelid", |settings| {
+            settings.leap_lid_ratio = true;
+        })
+    }
+
+    /// Drops `item` from the saved calibration of `kind`, sets the flag with `mark`,
+    /// and saves. Returns whether there was a saved item to drop.
+    fn finish_clearing(
+        &mut self,
+        kind: ModelKind,
+        item: &str,
+        mark: impl FnOnce(&mut TrackingSettings),
+    ) -> Result<bool, StoreError> {
         let mut next = self.settings.clone();
 
-        let stash = next
-            .calibration_stash
-            .entry(ModelKind::EtvrLeap)
-            .or_default();
-        let dropped = stash.remove("gaze").is_some();
+        let stash = next.calibration_stash.entry(kind).or_default();
+        let dropped = stash.remove(item).is_some();
 
         if stash.is_empty() {
-            next.calibration_stash.remove(&ModelKind::EtvrLeap);
+            next.calibration_stash.remove(&kind);
         }
 
-        next.leap_gaze_sign = true;
+        mark(&mut next);
 
         self.commit(next)?;
 

@@ -45,7 +45,8 @@ const slotStats: SlotStats = {
     frameAge: stage,
     inputHz: 30,
     processedHz: 24,
-    dropped: 0
+    dropped: 0,
+    gazeRefused: null
 }
 const stats: TrackingStats = { eye: slotStats, face: slotStats }
 

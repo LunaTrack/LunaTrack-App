@@ -157,15 +157,26 @@ pub struct ParamSpec {
 }
 
 /// Parameter values at strength `s`, for every parameter of every mode.
-fn strength_params(s: f32) -> BTreeMap<String, f32> {
+///
+/// The filter runs on output values (gaze in ±1, lids in 0..1), so speeds are
+/// in output units per second: a saccade or a blink moves at about 10 to 20.
+/// `fast` is the eyelid curve, which lets a blink through sooner. The values
+/// are estimates until they are tuned on recordings.
+fn strength_params(s: f32, fast: bool) -> BTreeMap<String, f32> {
     // Log-spaced cutoff: 10 Hz (barely smoothed) down to 0.3 Hz (heavy).
     let min_cutoff = 10.0 * (0.3_f32 / 10.0).powf(s);
 
+    // Heavier smoothing relies a little less on speed adaptation. At strength
+    // 0.5 a move of 10 per second raises the cutoff by about 6 Hz.
+    let beta = 1.0 * (1.0 - 0.7 * s);
+
+    // The lid's speed estimate reacts sooner, and its speed counts double.
+    let (beta, d_cutoff) = if fast { (2.0 * beta, 3.0) } else { (beta, 1.0) };
+
     BTreeMap::from([
         ("minCutoff".to_owned(), min_cutoff),
-        // Heavier smoothing relies a little less on speed adaptation.
-        ("beta".to_owned(), 0.3 * (1.0 - 0.5 * s)),
-        ("dCutoff".to_owned(), 1.0),
+        ("beta".to_owned(), beta),
+        ("dCutoff".to_owned(), d_cutoff),
         ("leadMs".to_owned(), s * 50.0),
         ("maxStep".to_owned(), 0.15),
     ])
@@ -173,7 +184,7 @@ fn strength_params(s: f32) -> BTreeMap<String, f32> {
 
 /// The tunable parameters of `mode`; empty for modes without any.
 pub fn param_specs(mode: FilterMode) -> Vec<ParamSpec> {
-    let defaults = strength_params(0.5);
+    let defaults = strength_params(0.5, false);
     let spec = |id: &str, label_key: &str, unit: &str, min: f32, max: f32, step: f32| ParamSpec {
         id: id.to_owned(),
         label_key: label_key.to_owned(),
@@ -193,7 +204,7 @@ pub fn param_specs(mode: FilterMode) -> Vec<ParamSpec> {
             20.0,
             0.05,
         ),
-        spec("beta", "filter_param_beta", "", 0.0, 2.0, 0.01),
+        spec("beta", "filter_param_beta", "", 0.0, 4.0, 0.01),
         spec("dCutoff", "filter_param_d_cutoff", "Hz", 0.1, 10.0, 0.1),
     ];
 
@@ -219,9 +230,14 @@ pub fn param_specs(mode: FilterMode) -> Vec<ParamSpec> {
 
 /// The concrete parameter values of `mode` under `tuning`.
 ///
-/// Strength tunings map along a fixed curve; custom values are clamped to
-/// their specs and missing ones fall back to the strength 0.5 defaults.
-pub fn resolve_params(mode: FilterMode, tuning: &FilterTuning) -> BTreeMap<String, f32> {
+/// Strength tunings map along a fixed curve (the eyelid one when `fast`);
+/// custom values are clamped to their specs and missing ones fall back to the
+/// strength 0.5 defaults.
+pub fn resolve_params(
+    mode: FilterMode,
+    tuning: &FilterTuning,
+    fast: bool,
+) -> BTreeMap<String, f32> {
     let specs = param_specs(mode);
 
     match tuning {
@@ -231,7 +247,7 @@ pub fn resolve_params(mode: FilterMode, tuning: &FilterTuning) -> BTreeMap<Strin
             } else {
                 0.5
             };
-            let mut params = strength_params(s);
+            let mut params = strength_params(s, fast);
 
             // Only the parameters the mode actually has.
             params.retain(|id, _| specs.iter().any(|spec| &spec.id == id));
@@ -252,13 +268,13 @@ pub fn resolve_params(mode: FilterMode, tuning: &FilterTuning) -> BTreeMap<Strin
     }
 }
 
-/// Builds the filter for `mode` and `tuning`.
+/// Builds the filter for `mode` and `tuning`, on the eyelid curve when `fast`.
 ///
 /// [`FilterMode::Inherit`] must be resolved to a concrete mode by the caller
 /// (the engine uses the global default); it is treated like
 /// [`FilterMode::None`] here to stay total.
-pub fn build(mode: FilterMode, tuning: &FilterTuning) -> Box<dyn AxisFilter> {
-    let p = resolve_params(mode, tuning);
+pub fn build(mode: FilterMode, tuning: &FilterTuning, fast: bool) -> Box<dyn AxisFilter> {
+    let p = resolve_params(mode, tuning, fast);
 
     match mode {
         FilterMode::Inherit | FilterMode::None => Box::new(Hold::default()),

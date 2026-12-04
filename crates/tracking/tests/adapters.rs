@@ -197,20 +197,25 @@ fn face_nan_outputs_are_left_out() {
     }
 }
 
+/// LEAP outputs of an open eye: corners at (0.2, 0.4) and (0.8, 0.4), the lids 0.4
+/// apart, and the pupil at `pupil` (as 0..255 steps, 51 being 0.2).
+fn leap_eye(pupil: [u8; 2]) -> Box<Pixels> {
+    leap_frame([
+        51, 102, // point 0, a corner: (0.2, 0.4)
+        102, 51, // point 1, upper lid: (0.4, 0.2)
+        153, 51, // point 2, upper lid: (0.6, 0.2)
+        204, 102, // point 3, a corner: (0.8, 0.4)
+        153, 153, // point 4, lower lid: (0.6, 0.6)
+        102, 153, // point 5, lower lid: (0.4, 0.6)
+        pupil[0], pupil[1], // point 6, the pupil
+    ])
+}
+
 // LEAP turns its seven points into gaze and lid. Points are (x, y) pairs in the
 // outputs, and the values are chosen so the expected results are exact.
 #[test]
 fn leap_points_become_gaze_and_lid() {
-    // Points 1 to 4 are the lids, point 6 the pupil; 51 is 0.2, 102 is 0.4, 153 is 0.6.
-    let frame = leap_frame([
-        0, 0, // point 0 (unused)
-        51, 51, // point 1: (0.2, 0.2)
-        102, 51, // point 2: (0.4, 0.2)
-        51, 153, // point 3: (0.2, 0.6)
-        102, 102, // point 4: (0.4, 0.4)
-        0, 0, // point 5 (unused)
-        204, 51, // point 6, the pupil: (0.8, 0.2)
-    ]);
+    let frame = leap_eye([102, 102]);
 
     let values = run(
         ModelKind::EtvrLeap,
@@ -218,38 +223,39 @@ fn leap_points_become_gaze_and_lid() {
         &eye_input(Some(&*frame), None, [true, false]),
     );
 
-    // Gaze is 1 - 2 * pupil, so the pupil at (0.8, 0.2) reads as (-0.6, 0.6). Lid is
-    // the mean of the two distances, (0.4 + 0.2) / 2.
+    // Gaze is 1 - 2 * pupil, so the pupil at (0.4, 0.4) reads as (0.2, 0.2). The lid
+    // is the eye aspect ratio: openings of 0.4 over a width of 0.6.
     let tolerance = 1e-3;
     assert_close(
         value(&values, CameraRole::LeftEye, "gaze", "left", "x"),
-        -0.6,
+        0.2,
         tolerance,
         "gaze x",
     );
     assert_close(
         value(&values, CameraRole::LeftEye, "gaze", "left", "y"),
-        0.6,
+        0.2,
         tolerance,
         "gaze y",
     );
     assert_close(
         value(&values, CameraRole::LeftEye, "eyelid", "left", "openness"),
-        0.3,
+        0.4 / 0.6,
         tolerance,
         "lid",
     );
+    assert!(!values[0].gaze_refused);
 
     // The points themselves go to the previews as they came.
     let landmarks = values[0].landmarks.expect("LEAP gives its points");
     let expected = [
-        [0.0, 0.0],
-        [0.2, 0.2],
+        [0.2, 0.4],
         [0.4, 0.2],
-        [0.2, 0.6],
+        [0.6, 0.2],
+        [0.8, 0.4],
+        [0.6, 0.6],
+        [0.4, 0.6],
         [0.4, 0.4],
-        [0.0, 0.0],
-        [0.8, 0.2],
     ];
     for (index, (found, wanted)) in landmarks.iter().zip(expected).enumerate() {
         assert_close(
@@ -267,13 +273,38 @@ fn leap_points_become_gaze_and_lid() {
     }
 }
 
+// A pupil outside the eye's outline is not a gaze: the frame keeps its lid and its
+// points, and says the gate dropped the gaze.
+#[test]
+fn leap_gate_drops_a_pupil_off_the_eye() {
+    let frame = leap_eye([255, 255]);
+
+    let values = run(
+        ModelKind::EtvrLeap,
+        "leap",
+        &eye_input(Some(&*frame), None, [true, false]),
+    );
+
+    assert!(values[0].gaze_refused);
+    assert_eq!(
+        value(&values, CameraRole::LeftEye, "gaze", "left", "x"),
+        None
+    );
+    assert_close(
+        value(&values, CameraRole::LeftEye, "eyelid", "left", "openness"),
+        0.4 / 0.6,
+        1e-3,
+        "lid",
+    );
+    assert!(values[0].landmarks.is_some());
+}
+
 // Each updated eye gets its own run and its own values, and a stale eye is skipped.
 #[test]
 fn leap_runs_once_per_updated_eye() {
-    let left = leap_frame([0; 14]);
-    let right = leap_frame([0; 14]);
+    let left = leap_eye([102, 102]);
+    let right = leap_eye([153, 102]);
 
-    // An all-zero pupil at the corner reads as gaze 1, 1 with lid 0.
     let both = run(
         ModelKind::EtvrLeap,
         "leap",
@@ -283,7 +314,7 @@ fn leap_runs_once_per_updated_eye() {
     assert_eq!(roles, [CameraRole::LeftEye, CameraRole::RightEye]);
     assert_close(
         value(&both, CameraRole::RightEye, "gaze", "right", "x"),
-        1.0,
+        -0.2,
         1e-3,
         "right gaze x",
     );

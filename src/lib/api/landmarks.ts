@@ -9,6 +9,8 @@ export interface LandmarksChange {
     camera: number
     /** LEAP's seven points: 0 to 5 round the eye, 6 the pupil. */
     points: LandmarkPoint[] | null
+    /** The quality gate dropped the gaze of the frame the points came from. */
+    refused: boolean
 }
 
 /**

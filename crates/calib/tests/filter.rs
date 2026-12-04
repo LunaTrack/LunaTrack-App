@@ -18,7 +18,7 @@ fn custom(pairs: &[(&str, f32)]) -> FilterTuning {
 #[test]
 fn hold_outputs_the_last_input() {
     // Property: the None filter returns the newest sample, 0 before any.
-    let mut filter = build(FilterMode::None, &strength(0.5));
+    let mut filter = build(FilterMode::None, &strength(0.5), false);
 
     assert_eq!(filter.output(0.0), 0.0);
     filter.ingest(0.3, 0.1);
@@ -33,7 +33,7 @@ fn hold_outputs_the_last_input() {
 #[test]
 fn inherit_builds_like_none() {
     // Property: an unresolved Inherit degrades to the hold filter.
-    let mut filter = build(FilterMode::Inherit, &strength(1.0));
+    let mut filter = build(FilterMode::Inherit, &strength(1.0), false);
 
     filter.ingest(0.9, 0.0);
     assert_eq!(filter.output(0.01), 0.9);
@@ -43,7 +43,7 @@ fn inherit_builds_like_none() {
 fn one_euro_starts_on_the_first_input_and_converges() {
     // Property: the first sample causes no jump and a constant input is
     // approached monotonically and reached.
-    let mut filter = build(FilterMode::Smooth, &strength(0.5));
+    let mut filter = build(FilterMode::Smooth, &strength(0.5), false);
 
     filter.ingest(0.4, 0.0);
     assert_eq!(filter.output(0.0), 0.4);
@@ -63,7 +63,7 @@ fn one_euro_starts_on_the_first_input_and_converges() {
 #[test]
 fn zero_or_negative_dt_returns_the_last_output() {
     // Property: evaluating twice at the same time (or earlier) changes nothing.
-    let mut filter = build(FilterMode::Smooth, &strength(0.5));
+    let mut filter = build(FilterMode::Smooth, &strength(0.5), false);
 
     filter.ingest(0.0, 0.0);
     filter.ingest(1.0, 0.01);
@@ -78,7 +78,7 @@ fn faster_ticks_than_inputs_give_no_step_pattern() {
     // Property: with 30 Hz input and 60 Hz evaluation on a ramp, consecutive
     // output deltas stay roughly uniform instead of alternating with zero.
     let tuning = custom(&[("minCutoff", 2.0), ("beta", 0.0)]);
-    let mut filter = build(FilterMode::Smooth, &tuning);
+    let mut filter = build(FilterMode::Smooth, &tuning, false);
 
     let mut outputs = Vec::new();
     for k in 0..240 {
@@ -105,6 +105,7 @@ fn speed_adaptation_reduces_lag() {
         let mut filter = build(
             FilterMode::Smooth,
             &custom(&[("minCutoff", 0.5), ("beta", beta)]),
+            false,
         );
         let mut last = (0.0, 0.0);
 
@@ -136,7 +137,7 @@ fn predict_leads_a_ramp_and_respects_max_step() {
     };
 
     let drive = |mode, tuning: &FilterTuning, slope: f32| {
-        let mut filter = build(mode, tuning);
+        let mut filter = build(mode, tuning, false);
         let mut out = 0.0;
 
         for k in 0..120 {
@@ -176,7 +177,7 @@ fn predict_leads_a_ramp_and_respects_max_step() {
 fn predict_lead_vanishes_when_input_stops() {
     // Property: after the input stalls the extrapolation fades out.
     let tuning = custom(&[("leadMs", 100.0), ("maxStep", 1.0)]);
-    let mut filter = build(FilterMode::Predict, &tuning);
+    let mut filter = build(FilterMode::Predict, &tuning, false);
 
     for k in 0..30 {
         let t = f64::from(k) / 30.0;
@@ -185,7 +186,7 @@ fn predict_lead_vanishes_when_input_stops() {
     }
 
     let held = 29.0 / 30.0;
-    let mut smooth = build(FilterMode::Smooth, &tuning);
+    let mut smooth = build(FilterMode::Smooth, &tuning, false);
     for k in 0..30 {
         let t = f64::from(k) / 30.0;
         smooth.ingest(t as f32, t);
@@ -204,7 +205,7 @@ fn strength_params_lie_within_specs() {
         let specs = param_specs(mode);
 
         for step in 0..=20 {
-            let params = resolve_params(mode, &strength(step as f32 / 20.0));
+            let params = resolve_params(mode, &strength(step as f32 / 20.0), false);
 
             assert_eq!(params.len(), specs.len());
             for spec in &specs {
@@ -216,19 +217,19 @@ fn strength_params_lie_within_specs() {
     }
 
     assert!(param_specs(FilterMode::None).is_empty());
-    assert!(resolve_params(FilterMode::None, &strength(0.5)).is_empty());
+    assert!(resolve_params(FilterMode::None, &strength(0.5), false).is_empty());
 }
 
 #[test]
 fn heavier_strength_smooths_more() {
     // Property: the min cutoff falls as strength grows, from ~10 Hz to ~0.3 Hz.
-    let low = resolve_params(FilterMode::Smooth, &strength(0.0))["minCutoff"];
-    let high = resolve_params(FilterMode::Smooth, &strength(1.0))["minCutoff"];
+    let low = resolve_params(FilterMode::Smooth, &strength(0.0), false)["minCutoff"];
+    let high = resolve_params(FilterMode::Smooth, &strength(1.0), false)["minCutoff"];
 
     assert!((low - 10.0).abs() < 1e-3 && (high - 0.3).abs() < 1e-3);
-    assert!(resolve_params(FilterMode::Smooth, &strength(0.5))["minCutoff"] < low);
+    assert!(resolve_params(FilterMode::Smooth, &strength(0.5), false)["minCutoff"] < low);
     assert_eq!(
-        resolve_params(FilterMode::Predict, &strength(1.0))["leadMs"],
+        resolve_params(FilterMode::Predict, &strength(1.0), false)["leadMs"],
         50.0
     );
 }
@@ -240,8 +241,9 @@ fn custom_tuning_wins_and_is_clamped() {
     let params = resolve_params(
         FilterMode::Predict,
         &custom(&[("minCutoff", 99.0), ("beta", -1.0), ("leadMs", f32::NAN)]),
+        false,
     );
-    let middle = resolve_params(FilterMode::Predict, &strength(0.5));
+    let middle = resolve_params(FilterMode::Predict, &strength(0.5), false);
 
     assert_eq!(params["minCutoff"], 20.0);
     assert_eq!(params["beta"], 0.0);
@@ -277,7 +279,7 @@ fn settings_normalize_and_serialize() {
         },
     }
     .normalized();
-    assert_eq!(wild.tuning, custom(&[("beta", 2.0)]));
+    assert_eq!(wild.tuning, custom(&[("beta", 4.0)]));
 
     let json = serde_json::to_value(FilterSettings::default()).expect("serialize");
     assert_eq!(
@@ -314,4 +316,16 @@ fn custom_tuning_keeps_a_valid_source_strength() {
     assert_eq!(kept(normalize(Some(3.0))), Some(1.0));
     assert_eq!(kept(normalize(Some(f32::NAN))), None);
     assert_eq!(kept(normalize(None)), None);
+}
+
+#[test]
+fn the_fast_curve_reacts_sooner() {
+    // Property: at one strength the eyelid curve has more speed adaptation and a
+    // quicker speed estimate, and leaves the rest smoothing as much.
+    let standard = resolve_params(FilterMode::Smooth, &strength(0.5), false);
+    let fast = resolve_params(FilterMode::Smooth, &strength(0.5), true);
+
+    assert!(fast["beta"] > standard["beta"]);
+    assert!(fast["dCutoff"] > standard["dCutoff"]);
+    assert_eq!(fast["minCutoff"], standard["minCutoff"]);
 }

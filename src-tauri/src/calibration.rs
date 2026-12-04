@@ -252,7 +252,7 @@ pub struct AxisSnapshot {
     /// Axis id.
     pub axis: String,
 
-    /// The stages: `filtered`, `centered`, `value` and `final`.
+    /// The stages: `raw`, `centered`, `mapped`, `value` and `final`.
     #[serde(flatten)]
     pub output: calib::AxisOutput,
 }
@@ -929,8 +929,11 @@ impl Runtime {
 
         // The mask comes first, so a sample of an axis that just came back counts.
         self.engine.set_active(source.active());
+
+        // The engine maps samples as they come in, so it needs the calibration here.
+        let inner = lock(&self.shared.inner);
         for (time, frame) in &samples {
-            self.engine.ingest(frame, *time);
+            self.engine.ingest(frame, *time, &inner.calibration);
         }
     }
 

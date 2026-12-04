@@ -64,7 +64,7 @@ impl Rig {
                     frame.set(id, &side.id, &axis.id, signal(t));
                 }
             }
-            self.engine.ingest(&frame, t);
+            self.engine.ingest(&frame, t, &self.calibration);
 
             let outputs = self.engine.tick(t, &self.calibration);
             let step = job.advance(t, &outputs);
@@ -113,7 +113,7 @@ fn recenter_zeroes_the_centered_value() {
     rig.calibration.items.insert("gaze".to_owned(), calib);
     let mut frame = RawFrame::new();
     frame.set("gaze", "left", "x", 0.13);
-    rig.engine.ingest(&frame, 100.0);
+    rig.engine.ingest(&frame, 100.0, &rig.calibration);
     let out = rig.engine.tick(100.0, &rig.calibration);
     let centered = out
         .get(&calib::AxisKey::new("gaze", "left", "x"))

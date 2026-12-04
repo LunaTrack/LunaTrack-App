@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::curve::{MonotoneCubic, Point, normalize_points_in, symmetrize_points};
 use crate::filter::{FilterMode, FilterSettings, FilterTuning};
 use crate::layout::{Domain, Layout};
+use crate::lid::LidByGaze;
 
 /// Current format version of the persisted calibration.
 pub const CALIBRATION_VERSION: u32 = 1;
@@ -242,6 +243,11 @@ pub struct SideCalib {
 
     /// Parameters per axis id.
     pub axes: BTreeMap<String, AxisParams>,
+
+    /// On a gaze side: how that eye's lid open level changes with its gaze, learned by
+    /// the look-around. It lives with the gaze because it is in the gaze's units.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lid_by_gaze: Option<LidByGaze>,
 }
 
 /// Allowed range of the max divergence value, in the item's own units.
@@ -394,6 +400,7 @@ impl ItemCalib {
             for axis in side.axes.values_mut() {
                 *axis = std::mem::take(axis).normalized();
             }
+            side.lid_by_gaze = side.lid_by_gaze.map(LidByGaze::normalized);
         }
 
         self

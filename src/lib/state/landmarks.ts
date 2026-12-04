@@ -7,6 +7,7 @@ import { STREAM_COUNT } from './frames.svelte'
  */
 class LandmarkStore {
     private readonly latest: (LandmarkPoint[] | null)[] = Array.from({ length: STREAM_COUNT }, () => null)
+    private readonly refusal: boolean[] = Array.from({ length: STREAM_COUNT }, () => false)
     private readonly sequence: number[] = Array.from({ length: STREAM_COUNT }, () => 0)
     private holders = 0
 
@@ -19,10 +20,11 @@ class LandmarkStore {
      * @param changes The cameras whose landmarks changed.
      */
     receive(changes: LandmarksChange[]): void {
-        for (const { camera, points } of changes) {
+        for (const { camera, points, refused } of changes) {
             if (camera >= STREAM_COUNT) continue
 
             this.latest[camera] = points
+            this.refusal[camera] = refused
             this.sequence[camera]++
         }
     }
@@ -35,6 +37,15 @@ class LandmarkStore {
      */
     points(camera: number): LandmarkPoint[] | null {
         return this.latest[camera] ?? null
+    }
+
+    /**
+     * Whether the quality gate dropped the gaze of the frame a camera's newest landmarks came from.
+     *
+     * @param camera Camera 0 to 2.
+     */
+    refused(camera: number): boolean {
+        return this.refusal[camera] ?? false
     }
 
     /**
@@ -64,7 +75,7 @@ class LandmarkStore {
                 this.enqueue(unsubscribeLandmarks)
 
                 // What was last shown is not current once nobody keeps it up to date.
-                this.receive(this.latest.map((_, camera) => ({ camera, points: null })))
+                this.receive(this.latest.map((_, camera) => ({ camera, points: null, refused: false })))
             }
         }
     }

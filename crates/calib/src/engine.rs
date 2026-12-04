@@ -1,8 +1,10 @@
 //! The calibration engine: raw samples in, calibrated values out.
 //!
-//! Per axis: raw -> filter -> minus center -> map -> clamp, then the two
+//! Per axis: raw -> minus center -> map -> filter -> clamp, then the two
 //! sides of an item may be blended. Raw samples arrive through [`Engine::ingest`]
-//! at the input rate; [`Engine::tick`] evaluates everything at the engine rate.
+//! at the input rate and are mapped there, so the filter sees each sample at the
+//! time it arrived, in output units; [`Engine::tick`] evaluates everything at the
+//! engine rate.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
@@ -14,11 +16,24 @@ use crate::curve::{MonotoneCubic, Point};
 use crate::eye::{EyeFrame, EyeSlots, EyeStage, smoothstep};
 use crate::filter::{AxisFilter, FilterMode, FilterSettings, build};
 use crate::layout::{Domain, Layout};
+use crate::lid;
 use crate::params::{AxisParams, Calibration, Global, MapMode, MaxDivergence};
 
 /// The item the eye post stage reads its gaze from. It never gets left/right sync,
 /// because the stage already blends the two eyes in a way sync would undo.
-const GAZE_ITEM: &str = "gaze";
+pub(crate) const GAZE_ITEM: &str = "gaze";
+
+/// The item of the eyelids.
+pub(crate) const EYELID_ITEM: &str = "eyelid";
+
+/// The eye sides, in the order of [`EyeSlots`].
+pub(crate) const EYE_SIDES: [&str; 2] = ["left", "right"];
+
+/// A lid at least this open lets its eye's gaze update the gaze the lid stage holds.
+const LID_OPEN_ENOUGH: f32 = 0.6;
+
+/// How far each new gaze sample moves the held gaze, 0 to 1.
+const HELD_GAZE_STEP: f32 = 0.3;
 
 /// How long a left/right weight takes to rise back to 1, in seconds. A drop is at
 /// once, so a wink isn't delayed. The rise keeps the weight from flickering at the edge.
@@ -90,18 +105,18 @@ impl RawFrame {
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AxisOutput {
-    /// After the filter.
-    pub filtered: f32,
+    /// The newest raw sample.
+    pub raw: f32,
 
-    /// After subtracting the center (equals `filtered` if not centerable).
+    /// After subtracting the center (equals `raw` if not centerable).
     pub centered: f32,
 
-    /// After the map (sensitivity range or curve), before the blend and the clamp.
-    pub value: f32,
+    /// After the map (sensitivity range or curve), before the filter. The
+    /// graph editor marks this on its curve.
+    pub mapped: f32,
 
-    /// `value` after this side's clamp, without the blend: what this side
-    /// alone outputs, which the graph editor marks on its curve.
-    pub clamped: f32,
+    /// After the filter, before the blend and the clamp.
+    pub value: f32,
 
     /// After the left/right blend and then the clamp; this is what drives the
     /// avatar. The clamp comes last so nothing, the blend included, can push
@@ -123,10 +138,10 @@ fn active_default() -> bool {
 impl Default for AxisOutput {
     fn default() -> Self {
         Self {
-            filtered: 0.0,
+            raw: 0.0,
             centered: 0.0,
+            mapped: 0.0,
             value: 0.0,
-            clamped: 0.0,
             final_value: 0.0,
             active: active_default(),
         }
@@ -201,22 +216,31 @@ impl Outputs {
 struct Slot {
     domain: Domain,
     centerable: bool,
+
+    /// Whether the filter uses the fast strength curve (eyelids).
+    fast: bool,
+
     filter: Box<dyn AxisFilter>,
 
     /// Settings the current filter was built from; `None` before the first tick.
     applied: Option<FilterSettings>,
 
-    /// The newest raw sample, replayed into a rebuilt filter.
+    /// The newest raw sample, mapped and replayed into a rebuilt filter.
     last_raw: Option<(f32, f64)>,
 
-    /// Used when the calibration has no entry for this axis.
-    fallback: AxisParams,
+    /// Used when the calibration has no entry for this axis. Shared, so a slot
+    /// can lend it to itself without a copy.
+    fallback: Arc<AxisParams>,
 
     /// Graph-mode curve built from the points it was cached for.
     curve: Option<(Vec<Point>, MonotoneCubic)>,
 
     /// Output bounds of the latest tick, applied after the blend.
     clamp: [f32; 2],
+
+    /// Eyelids only: the open level at the eye's gaze, as a share of the open level
+    /// straight ahead (see [`crate::lid`]). 1 everywhere else.
+    open_factor: f32,
 
     /// Whether the source provides this axis right now.
     active: bool,
@@ -230,17 +254,9 @@ impl Slot {
         self.last_raw = None;
     }
 
-    /// Runs the pipeline up to (not including) the left/right blend and the
-    /// clamp; `final_value` is the clamped value, which the blend may redo.
-    fn compute(
-        &mut self,
-        t: f64,
-        global: &Global,
-        params: Option<&AxisParams>,
-        mode: MapMode,
-    ) -> AxisOutput {
-        let params = params.unwrap_or(&self.fallback);
-
+    /// Builds the filter again when its settings changed, from the newest
+    /// sample mapped with `params`, so it doesn't start from 0.
+    fn sync_filter(&mut self, global: &Global, params: &AxisParams, mode: MapMode) {
         // `inherit` follows the global default, which may change any time.
         let effective = if params.filter.mode == FilterMode::Inherit {
             &global.filter_defaults
@@ -248,26 +264,37 @@ impl Slot {
             &params.filter
         };
 
-        // Rebuilding is rare (settings edits), so the allocation is fine; the
-        // replay keeps the new filter from starting at 0.
+        // Rebuilding is rare (settings edits), so the allocation is fine.
         if self.applied.as_ref() != Some(effective) {
-            let mode = match effective.mode {
+            let filter_mode = match effective.mode {
                 FilterMode::Inherit => FilterMode::Smooth,
                 other => other,
             };
 
-            self.filter = build(mode, &effective.tuning);
-            if let Some((x, t_in)) = self.last_raw {
-                self.filter.ingest(x, t_in);
-            }
+            self.filter = build(filter_mode, &effective.tuning, self.fast);
             self.applied = Some(effective.clone());
-        }
 
-        let filtered = self.filter.output(t);
-        let centered = if self.centerable {
-            filtered - params.center
+            if let Some((x, t)) = self.last_raw {
+                let (_, mapped) = self.map(x, params, mode);
+
+                self.filter.ingest(mapped, t);
+            }
+        }
+    }
+
+    /// The centered and the mapped value of raw sample `x`. An eyelid's sample is
+    /// first moved for the open level at its eye's gaze, and `centered` shows that.
+    fn map(&mut self, x: f32, params: &AxisParams, mode: MapMode) -> (f32, f32) {
+        let x = if self.open_factor == 1.0 {
+            x
         } else {
-            filtered
+            lid::rescale(x, params.range, self.open_factor)
+        };
+
+        let centered = if self.centerable {
+            x - params.center
+        } else {
+            x
         };
 
         let mapped = match mode {
@@ -283,14 +310,66 @@ impl Slot {
                     .map_or(centered, |(_, c)| c.eval(centered))
             }
         };
+
+        (centered, mapped)
+    }
+
+    /// Maps raw sample `x` that arrived at time `t`, feeds it to the filter and
+    /// returns the mapped value.
+    ///
+    /// A later calibration edit doesn't redo the samples already in the filter;
+    /// the next samples carry it, and the filter glides over.
+    fn ingest(
+        &mut self,
+        x: f32,
+        t: f64,
+        global: &Global,
+        params: Option<&AxisParams>,
+        mode: MapMode,
+    ) -> f32 {
+        let fallback = Arc::clone(&self.fallback);
+        let params = params.unwrap_or(&fallback);
+
+        self.sync_filter(global, params, mode);
+
+        let (_, mapped) = self.map(x, params, mode);
+
+        self.filter.ingest(mapped, t);
+        self.last_raw = Some((x, t));
+
+        mapped
+    }
+
+    /// Runs the pipeline up to (not including) the left/right blend and the
+    /// clamp; `final_value` is the clamped value, which the blend may redo.
+    fn compute(
+        &mut self,
+        t: f64,
+        global: &Global,
+        params: Option<&AxisParams>,
+        mode: MapMode,
+    ) -> AxisOutput {
+        let fallback = Arc::clone(&self.fallback);
+        let params = params.unwrap_or(&fallback);
+
+        self.sync_filter(global, params, mode);
+
+        // Before the first sample the stages show what a raw 0 would give.
+        let raw = self.last_raw.map_or(0.0, |(x, _)| x);
+        let (centered, mapped) = self.map(raw, params, mode);
+        let value = if self.last_raw.is_some() {
+            self.filter.output(t)
+        } else {
+            mapped
+        };
         self.clamp = params.clamp;
 
         AxisOutput {
-            filtered,
+            raw,
             centered,
-            value: mapped,
-            clamped: params.clamp_output(mapped),
-            final_value: params.clamp_output(mapped),
+            mapped,
+            value,
+            final_value: params.clamp_output(value),
             active: self.active,
         }
     }
@@ -322,6 +401,20 @@ pub struct Engine {
 
     /// Time of the previous tick, for the steps that depend on elapsed time.
     last_tick: Option<f64>,
+
+    /// What the lid stage knows of each eye, in the order of [`EYE_SIDES`].
+    lids: [LidSide; 2],
+}
+
+/// What the lid stage keeps of one eye.
+#[derive(Debug, Clone, Copy, Default)]
+struct LidSide {
+    /// The eye's mapped gaze while its lid was clearly open, smoothed a little. A
+    /// closing lid hides the pupil, so its gaze then means little.
+    held_gaze: Option<[f32; 2]>,
+
+    /// The lid's newest mapped openness, before the filter.
+    openness: Option<f32>,
 }
 
 impl Engine {
@@ -340,12 +433,14 @@ impl Engine {
                     slots.push(Slot {
                         domain: axis.domain,
                         centerable: axis.centerable,
-                        filter: build(FilterMode::None, &FilterSettings::default().tuning),
+                        fast: axis.fast_filter,
+                        filter: build(FilterMode::None, &FilterSettings::default().tuning, false),
                         applied: None,
                         last_raw: None,
-                        fallback: AxisParams::default_for(axis.domain),
+                        fallback: Arc::new(AxisParams::default_for(axis.domain)),
                         curve: None,
                         clamp: axis.domain.range().into(),
+                        open_factor: 1.0,
                         active: true,
                     });
                 }
@@ -376,6 +471,7 @@ impl Engine {
             eye_slots,
             eye: EyeStage::default(),
             last_tick: None,
+            lids: [LidSide::default(); 2],
         }
     }
 
@@ -408,6 +504,10 @@ impl Engine {
         if id == GAZE_ITEM {
             self.eye.reset();
         }
+
+        if id == GAZE_ITEM || id == EYELID_ITEM {
+            self.lids = [LidSide::default(); 2];
+        }
     }
 
     /// Clears the filter state of every axis, after switching to another source.
@@ -419,11 +519,18 @@ impl Engine {
         }
 
         self.eye.reset();
+        self.lids = [LidSide::default(); 2];
     }
 
-    /// Feeds raw samples that arrived at time `t` (seconds). Keys the layout
-    /// does not have, and axes that are inactive, are ignored.
-    pub fn ingest(&mut self, frame: &RawFrame, t: f64) {
+    /// Feeds raw samples that arrived at time `t` (seconds), mapped with
+    /// `calibration`. Keys the layout does not have, and axes that are inactive,
+    /// are ignored.
+    pub fn ingest(&mut self, frame: &RawFrame, t: f64, calibration: &Calibration) {
+        // The lids' open levels come from this frame's gaze, so the gaze goes first.
+        if let Some(eye) = self.eye_slots {
+            self.update_lid_stage(&eye, frame, calibration);
+        }
+
         for (key, x) in frame.iter() {
             if let Some(&i) = self.index.get(key) {
                 let slot = &mut self.slots[i];
@@ -432,9 +539,94 @@ impl Engine {
                     continue;
                 }
 
-                slot.filter.ingest(x, t);
-                slot.last_raw = Some((x, t));
+                let (params, mode) = params_of(calibration, key);
+                let mapped = slot.ingest(x, t, &calibration.global, params, mode);
+
+                if let Some(side) = self
+                    .eye_slots
+                    .and_then(|eye| eye.lid.iter().position(|&lid| lid == i))
+                {
+                    self.lids[side].openness = Some(mapped);
+                }
             }
+        }
+    }
+
+    /// Updates each eye's held gaze from `frame` and sets its lid's open level.
+    fn update_lid_stage(&mut self, eye: &EyeSlots, frame: &RawFrame, calibration: &Calibration) {
+        // Whether a lid is open enough is judged on this frame's lid when it has one,
+        // so the frame in which the eye closes doesn't move the held gaze either.
+        for (side, &lid_index) in eye.lid.iter().enumerate() {
+            let key = &self.keys[lid_index];
+
+            if let Some(raw) = frame.get(key)
+                && self.slots[lid_index].active
+            {
+                let (params, mode) = params_of(calibration, key);
+
+                self.lids[side].openness =
+                    Some(map_with(&mut self.slots[lid_index], raw, params, mode));
+            }
+        }
+
+        for (side, [x_index, y_index]) in eye.gaze.iter().copied().enumerate() {
+            let x_key = &self.keys[x_index];
+            let y_key = &self.keys[y_index];
+
+            let (Some(x), Some(y)) = (frame.get(x_key), frame.get(y_key)) else {
+                continue;
+            };
+            if !self.slots[x_index].active || !self.slots[y_index].active {
+                continue;
+            }
+
+            if self.lids[side]
+                .openness
+                .is_some_and(|openness| openness < LID_OPEN_ENOUGH)
+            {
+                continue;
+            }
+
+            let (x_params, x_mode) = params_of(calibration, x_key);
+            let (y_params, y_mode) = params_of(calibration, y_key);
+            let gaze = [
+                map_with(&mut self.slots[x_index], x, x_params, x_mode),
+                map_with(&mut self.slots[y_index], y, y_params, y_mode),
+            ];
+
+            let lid = &mut self.lids[side];
+            lid.held_gaze = Some(match lid.held_gaze {
+                Some(held) => [0, 1].map(|a| held[a] + (gaze[a] - held[a]) * HELD_GAZE_STEP),
+                None => gaze,
+            });
+        }
+
+        for (side, &lid_index) in eye.lid.iter().enumerate() {
+            let model = calibration
+                .items
+                .get(GAZE_ITEM)
+                .and_then(|item| item.sides.get(EYE_SIDES[side]))
+                .and_then(|side| side.lid_by_gaze);
+            let own = self.lids[side];
+            let other = self.lids[1 - side];
+
+            let factor = match (model, own.held_gaze) {
+                (Some(model), Some(gaze)) => {
+                    // Both eyes look up and down together, and the more open one sees
+                    // its pupil better, so the vertical gaze comes from that one.
+                    let vertical = match (other.held_gaze, other.openness, own.openness) {
+                        (Some(other_gaze), Some(theirs), Some(mine)) if theirs > mine => {
+                            other_gaze[1]
+                        }
+                        _ => gaze[1],
+                    };
+
+                    model.factor([gaze[0], vertical])
+                }
+                _ => 1.0,
+            };
+
+            self.slots[lid_index].open_factor = factor;
         }
     }
 
@@ -447,12 +639,7 @@ impl Engine {
         let mut values = Vec::with_capacity(self.slots.len());
 
         for (key, slot) in self.keys.iter().zip(self.slots.iter_mut()) {
-            let side = calibration
-                .items
-                .get(&key.item)
-                .and_then(|item| item.sides.get(&key.side));
-            let params = side.and_then(|side| side.axes.get(&key.axis));
-            let mode = side.map_or(MapMode::Simple, |side| side.mode);
+            let (params, mode) = params_of(calibration, key);
 
             values.push(slot.compute(t, &calibration.global, params, mode));
         }
@@ -518,6 +705,26 @@ impl Engine {
     }
 }
 
+/// The mapped value of `x` through `slot` with its axis' calibration.
+fn map_with(slot: &mut Slot, x: f32, params: Option<&AxisParams>, mode: MapMode) -> f32 {
+    let fallback = Arc::clone(&slot.fallback);
+
+    slot.map(x, params.unwrap_or(&fallback), mode).1
+}
+
+/// The calibration of one axis, if it has one, and its side's map mode.
+fn params_of<'a>(calibration: &'a Calibration, key: &AxisKey) -> (Option<&'a AxisParams>, MapMode) {
+    let side = calibration
+        .items
+        .get(&key.item)
+        .and_then(|item| item.sides.get(&key.side));
+
+    (
+        side.and_then(|side| side.axes.get(&key.axis)),
+        side.map_or(MapMode::Simple, |side| side.mode),
+    )
+}
+
 /// Where the eye stage's gaze and lid axes are, if the layout has all of them.
 fn eye_slots(index: &HashMap<AxisKey, usize>) -> Option<EyeSlots> {
     let at =
@@ -529,8 +736,8 @@ fn eye_slots(index: &HashMap<AxisKey, usize>) -> Option<EyeSlots> {
             [at(GAZE_ITEM, "right", "x")?, at(GAZE_ITEM, "right", "y")?],
         ],
         lid: [
-            at("eyelid", "left", "openness")?,
-            at("eyelid", "right", "openness")?,
+            at(EYELID_ITEM, "left", "openness")?,
+            at(EYELID_ITEM, "right", "openness")?,
         ],
     })
 }

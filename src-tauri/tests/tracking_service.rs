@@ -213,7 +213,10 @@ fn the_next_eyelid_calibration_is_cleared_once() {
 #[test]
 fn a_leap_calibration_keeps_its_live_eyelid() {
     let folders = Folders::new();
-    write_tracking_json(&folders, &stashed_next_settings("etvrLeap"));
+    let mut settings = stashed_next_settings("etvrLeap");
+    // The LEAP eyelid clearing would reset the live eyelid; this is about NEXT's.
+    settings["leapLidRatio"] = json!(true);
+    write_tracking_json(&folders, &settings);
 
     let calibration = calibration_at(&folders);
     set_eyelid_sync(&calibration, 0.7);
@@ -250,7 +253,10 @@ fn a_fresh_install_records_the_change_without_reporting_it() {
 #[test]
 fn the_leap_gaze_calibration_is_cleared_once() {
     let folders = Folders::new();
-    write_tracking_json(&folders, &stashed_leap_settings("etvrLeap"));
+    let mut settings = stashed_leap_settings("etvrLeap");
+    // The LEAP eyelid clearing has its own test.
+    settings["leapLidRatio"] = json!(true);
+    write_tracking_json(&folders, &settings);
 
     let calibration = calibration_at(&folders);
     set_gaze_range(&calibration, [-0.5, 0.5]);
@@ -275,6 +281,41 @@ fn the_leap_gaze_calibration_is_cleared_once() {
 
     assert_eq!(json(&second)["gazeReset"], false);
     assert_eq!(gaze_range(&calibration), [-0.9, 0.9]);
+    second.shutdown();
+}
+
+// The LEAP eyelid calibration is cleared once for the lid ratio, and the live one with
+// it while LEAP is the calibrated type. The saved LEAP gaze stays.
+#[test]
+fn the_leap_eyelid_calibration_is_cleared_once() {
+    let folders = Folders::new();
+    let mut settings = stashed_leap_settings("etvrLeap");
+    settings["leapGazeSign"] = json!(true);
+    write_tracking_json(&folders, &settings);
+
+    let calibration = calibration_at(&folders);
+    set_eyelid_sync(&calibration, 0.7);
+
+    let first = started_with(&folders, &calibration);
+    assert_eq!(json(&first)["eyelidReset"], true);
+    assert_eq!(calibration.calibration().items["eyelid"].lr_sync, 0.0);
+
+    let saved = saved_tracking(&folders);
+    assert_eq!(saved["leapLidRatio"], true);
+    assert!(
+        saved["calibrationStash"]["etvrLeap"]
+            .get("eyelid")
+            .is_none()
+    );
+    assert_eq!(saved["calibrationStash"]["etvrLeap"]["gaze"]["lrSync"], 0.5);
+    first.shutdown();
+
+    // A value set after the clearing survives the next start.
+    set_eyelid_sync(&calibration, 0.9);
+    let second = started_with(&folders, &calibration);
+
+    assert_eq!(json(&second)["eyelidReset"], false);
+    assert_eq!(calibration.calibration().items["eyelid"].lr_sync, 0.9);
     second.shutdown();
 }
 
@@ -928,6 +969,7 @@ fn landmarks_are_sent_when_they_change() {
         seq,
         arrived,
         points: [[0.5, 0.25]; 7],
+        refused: seq == 3,
     };
     let mut last = [None; 3];
 
@@ -937,6 +979,7 @@ fn landmarks_are_sent_when_they_change() {
         [LandmarksView {
             camera: 0,
             points: Some(vec![[0.5, 0.25]; 7]),
+            refused: false,
         }]
     );
 
@@ -946,6 +989,7 @@ fn landmarks_are_sent_when_they_change() {
     let both = landmark_changes(&mut last, [Some(set(2)), Some(set(3)), None]);
     let cameras: Vec<u8> = both.iter().map(|change| change.camera).collect();
     assert_eq!(cameras, [0, 1]);
+    assert!(both[1].refused && !both[0].refused);
 
     let gone = landmark_changes(&mut last, [None, Some(set(3)), None]);
     assert_eq!(
@@ -953,6 +997,7 @@ fn landmarks_are_sent_when_they_change() {
         [LandmarksView {
             camera: 0,
             points: None,
+            refused: false,
         }]
     );
 }

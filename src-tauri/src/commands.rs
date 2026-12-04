@@ -574,8 +574,9 @@ pub async fn filter_param_specs() -> CommandResult<FilterParamSpecs> {
 pub async fn resolve_filter_params(
     mode: FilterMode,
     tuning: FilterTuning,
+    fast: Option<bool>,
 ) -> CommandResult<BTreeMap<String, f32>> {
-    Ok(resolve_params(mode, &tuning))
+    Ok(resolve_params(mode, &tuning, fast.unwrap_or(false)))
 }
 
 /// Samples the monotone curve through `points` (normalized for `domain`

@@ -379,6 +379,8 @@ export interface Axis {
     domain: Domain
     /** Has a center offset. */
     centerable: boolean
+    /** The filter follows fast moves sooner (eyelids). */
+    fastFilter?: boolean
 }
 
 /** A calibratable thing: sides that each carry the same axes. */
@@ -494,6 +496,15 @@ export type AdvancedSnapshot = Record<
 export interface SideCalib {
     mode: MapMode
     axes: Record<string, AxisParams>
+    /** Gaze sides only: how that eye's lid open level follows its gaze, learned by the look-around. */
+    lidByGaze?: LidByGaze | null
+}
+
+/** How an eye's lid open level changes with its gaze, as shares of the level straight ahead. */
+export interface LidByGaze {
+    up: number
+    upSquared: number
+    side: number
 }
 
 /**
@@ -612,12 +623,13 @@ export interface JobResultView {
 /** One axis in every stage of the pipeline. */
 export interface AxisOutput {
     axis: string
-    filtered: number
+    /** The newest raw sample. */
+    raw: number
     centered: number
-    /** After the map (sensitivity or curve), before the blend and the clamp. */
+    /** After the map (sensitivity or curve), before the filter. */
+    mapped: number
+    /** After the filter, before the blend and the clamp. */
     value: number
-    /** `value` after this side's clamp, without the blend. */
-    clamped: number
     /** After the L/R blend and then the clamp, which comes last. Serialized as `final` (a reserved word in Rust). */
     final: number
     /** Whether the source provides this axis right now; otherwise the values above are old or never fed. */
@@ -780,6 +792,8 @@ export interface SlotStats {
     inputHz: number
     processedHz: number
     dropped: number
+    /** Share of eye frames whose gaze the quality gate dropped, 0 to 1; null without a gate (models other than LEAP). */
+    gazeRefused: number | null
 }
 
 /** Statistics of both slots. */

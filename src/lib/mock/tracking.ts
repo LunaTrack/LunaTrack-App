@@ -191,10 +191,11 @@ export function createTrackingHandlers(): Record<string, (args: Args) => unknown
                 frameAge: { meanMs: 22, p95Ms: 41 },
                 inputHz: 30,
                 processedHz: 24.6,
-                dropped: 3
+                dropped: 3,
+                gazeRefused: 0.04
             }
 
-            return { eye: slotStats, face: { ...slotStats, processedHz: 18.2, dropped: 0 } }
+            return { eye: slotStats, face: { ...slotStats, processedHz: 18.2, dropped: 0, gazeRefused: null } }
         },
         import_model: args => {
             const kind = args.kind as ModelKind

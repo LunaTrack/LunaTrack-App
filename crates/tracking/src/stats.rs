@@ -40,6 +40,10 @@ pub struct SlotStats {
 
     /// Frames replaced before a run could read them, since the model was loaded.
     pub dropped: u64,
+
+    /// The share of eye frames whose gaze the quality gate dropped, 0 to 1. `None`
+    /// when no frame in the window went through a gate (models without one).
+    pub gaze_refused: Option<f32>,
 }
 
 /// One processed run.
@@ -58,6 +62,9 @@ pub struct StatsWindow {
     samples: VecDeque<Sample>,
     inputs: VecDeque<Instant>,
     dropped: u64,
+
+    /// Each gated frame and whether its gaze was dropped.
+    gates: VecDeque<(Instant, bool)>,
 }
 
 impl StatsWindow {
@@ -65,6 +72,12 @@ impl StatsWindow {
     pub fn record_input(&mut self, at: Instant, skipped: u64) {
         self.inputs.push_back(at);
         self.dropped += skipped;
+        self.trim(at);
+    }
+
+    /// Counts a frame that went through the quality gate.
+    pub fn record_gate(&mut self, at: Instant, refused: bool) {
+        self.gates.push_back((at, refused));
         self.trim(at);
     }
 
@@ -96,6 +109,9 @@ impl StatsWindow {
         }
         while self.inputs.front().is_some_and(|at| old(*at)) {
             self.inputs.pop_front();
+        }
+        while self.gates.front().is_some_and(|(at, _)| old(*at)) {
+            self.gates.pop_front();
         }
     }
 
@@ -131,6 +147,11 @@ impl StatsWindow {
             input_hz: per_second(self.inputs.len()),
             processed_hz: per_second(self.samples.len()),
             dropped: self.dropped,
+            gaze_refused: (!self.gates.is_empty()).then(|| {
+                let refused = self.gates.iter().filter(|(_, refused)| *refused).count();
+
+                refused as f32 / self.gates.len() as f32
+            }),
         }
     }
 }
@@ -171,6 +192,22 @@ mod tests {
 
         assert_eq!(snapshot.dropped, 3);
         assert_eq!(snapshot.input_hz, 1.0);
+    }
+
+    // The refused share counts gated frames only, and is absent without any.
+    #[test]
+    fn gate_share_counts_gated_frames() {
+        let start = Instant::now();
+        let mut stats = StatsWindow::default();
+
+        assert_eq!(stats.snapshot(start).gaze_refused, None);
+
+        stats.record_gate(start, true);
+        for _ in 0..3 {
+            stats.record_gate(start, false);
+        }
+
+        assert_eq!(stats.snapshot(start).gaze_refused, Some(0.25));
     }
 
     // With nothing recorded the figures are zero, without dividing by zero.

@@ -113,6 +113,7 @@ fn resolve_keeps_unknown_entries() {
             SideCalib {
                 mode: MapMode::Graph,
                 axes: [("legacy".to_owned(), old)].into(),
+                lid_by_gaze: None,
             },
         );
 
@@ -356,4 +357,30 @@ fn eye_settings_serialize_in_camel_case() {
         .expect("number");
 
     assert!((value - 0.3).abs() < 1e-6);
+}
+
+#[test]
+fn lid_by_gaze_is_repaired_and_left_out_when_absent() {
+    // Property: a saved lid model is forced into its limits, and a side without one
+    // writes no field, so older files stay as they were.
+    let json = serde_json::json!({
+        "items": {
+            "gaze": {
+                "sides": {
+                    "left": { "lidByGaze": { "up": 9.0, "upSquared": 0.1, "side": 0.0 } },
+                    "right": {}
+                }
+            }
+        }
+    });
+
+    let calibration: Calibration = serde_json::from_value(json).expect("parse");
+    let calibration = calibration.normalized();
+    let sides = &calibration.items["gaze"].sides;
+
+    assert_eq!(sides["left"].lid_by_gaze.expect("model").up, 0.6);
+    assert!(sides["right"].lid_by_gaze.is_none());
+
+    let written = serde_json::to_value(&sides["right"]).expect("write");
+    assert!(written.get("lidByGaze").is_none());
 }

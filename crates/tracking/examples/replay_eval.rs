@@ -1,5 +1,6 @@
 //! Runs an eye model over a recording, as fast as it goes, and prints what it saw:
-//! gaze, lid and the eye aspect ratio per eye, for tuning the lid and gaze stages.
+//! gaze and lid per eye, and how often LEAP's quality gate dropped the gaze, for
+//! tuning the lid and gaze stages.
 //!
 //! ```text
 //! cargo run --release -p tracking --example replay_eval -- <recording.ltrec> <model.onnx> [--kind leap|next] [--full] [--dml]
@@ -15,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use calib::AxisKey;
 use clap::{Parser, ValueEnum};
-use tracking::adapter::{self, CameraValues, EyeLandmarks, Input, ModelKind};
+use tracking::adapter::{self, CameraValues, Input, ModelKind};
 use tracking::frames::{CameraRole, FRAME_PIXELS, Pixels};
 use tracking::preprocess::{Crop, apply_crop};
 use tracking::recording::{Record, RecordingReader};
@@ -51,20 +52,9 @@ struct EyeSeries {
     gaze_x: Vec<f32>,
     gaze_y: Vec<f32>,
     lid: Vec<f32>,
-    ear: Vec<f32>,
 
-    /// Frames whose model gave no usable points.
-    no_points: usize,
-}
-
-/// The eye aspect ratio: the lid gaps between points 1 and 5 and between 2 and 4, over
-/// the width between the corners 0 and 3.
-fn eye_aspect_ratio(points: &EyeLandmarks) -> Option<f32> {
-    let distance =
-        |a: usize, b: usize| (points[a][0] - points[b][0]).hypot(points[a][1] - points[b][1]);
-    let width = distance(0, 3);
-
-    (width > 1e-4).then(|| (distance(1, 5) + distance(2, 4)) / (2.0 * width))
+    /// Frames whose gaze the quality gate dropped.
+    refused: usize,
 }
 
 /// The value at fraction `at` of the sorted values, by nearest rank.
@@ -181,9 +171,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             eye.gaze_y.extend(get("gaze", "y"));
             eye.lid.extend(get("eyelid", "openness"));
 
-            match values.landmarks.as_ref().and_then(eye_aspect_ratio) {
-                Some(ear) => eye.ear.push(ear),
-                None => eye.no_points += 1,
+            if values.gaze_refused {
+                eye.refused += 1;
             }
         }
     }
@@ -201,10 +190,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
 
         println!(
-            "\n{name}: {} frames, no points in {} ({:.1}%)",
+            "\n{name}: {} frames, gaze refused in {} ({:.1}%)",
             eye.frames,
-            eye.no_points,
-            eye.no_points as f64 * 100.0 / eye.frames as f64
+            eye.refused,
+            eye.refused as f64 * 100.0 / eye.frames as f64
         );
         println!(
             "  {:<8} {:>8} {:>8} {:>8} {:>8} {:>8} {:>8}",
@@ -213,7 +202,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         print_row("gaze x", &eye.gaze_x);
         print_row("gaze y", &eye.gaze_y);
         print_row("lid", &eye.lid);
-        print_row("EAR", &eye.ear);
     }
 
     Ok(())

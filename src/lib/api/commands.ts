@@ -249,9 +249,9 @@ export const editCalibration = (edit: CalibrationEdit, persist = true) => call<C
 /** Descriptions of the tunable filter parameters. */
 export const filterParamSpecs = () => call<FilterParamSpecs>('filter_param_specs')
 
-/** The concrete parameter values a tuning means for a mode. */
-export const resolveFilterParams = (mode: FilterMode, tuning: FilterTuning) =>
-    call<Record<string, number>>('resolve_filter_params', { mode, tuning })
+/** The concrete parameter values a tuning means for a mode; `fast` is the eyelid curve. */
+export const resolveFilterParams = (mode: FilterMode, tuning: FilterTuning, fast = false) =>
+    call<Record<string, number>>('resolve_filter_params', { mode, tuning, fast })
 
 /** Sample the monotone curve through points at n evenly spaced inputs (2 to 1024). */
 export const sampleCurve = (points: Point[], domain: Domain, n: number) => call<Point[]>('sample_curve', { points, domain, n })

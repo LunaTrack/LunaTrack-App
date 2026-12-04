@@ -3,8 +3,9 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::engine::Outputs;
+use crate::engine::{AxisKey, EYE_SIDES, EYELID_ITEM, GAZE_ITEM, Outputs};
 use crate::layout::{Axis, Domain, Item};
+use crate::lid;
 use crate::params::{AxisParams, Global, ItemCalib};
 
 /// Window the recenter job averages over at the end of its countdown.
@@ -32,7 +33,7 @@ pub const EYELID_OPEN_SEC: f64 = 3.0;
 /// Length of the eyelid job's closed window, settle time included.
 pub const EYELID_CLOSED_SEC: f64 = 3.0;
 
-/// Start of the closed window that is skipped: the lid still moves and the filter lags.
+/// Start of the closed window that is skipped: the lid still moves.
 pub const EYELID_SETTLE_SEC: f64 = 0.75;
 
 /// Fewest samples each eyelid window needs.
@@ -152,7 +153,8 @@ struct Target {
     axis: String,
     domain: Domain,
 
-    /// Filtered values with the time they were taken.
+    /// Raw values with the time they were taken. The fits use medians and
+    /// percentiles, which the noise doesn't move much.
     samples: Vec<(f64, f32)>,
 }
 
@@ -164,6 +166,10 @@ pub struct Job {
     duration: f64,
     base: ItemCalib,
     targets: Vec<Target>,
+
+    /// A gaze look-around only: per eye, (raw lid, raw gaze x and y) of each tick,
+    /// for learning how the lid's open level follows the gaze.
+    lid_samples: [Vec<(f32, [f32; 2])>; 2],
 }
 
 impl Job {
@@ -202,6 +208,7 @@ impl Job {
             duration: seconds,
             base: base.clone(),
             targets,
+            lid_samples: [Vec::new(), Vec::new()],
         })
     }
 
@@ -223,8 +230,12 @@ impl Job {
                 .find(|target| target.side == key.side && target.axis == key.axis);
 
             if let Some(target) = target {
-                target.samples.push((t, out.filtered));
+                target.samples.push((t, out.raw));
             }
+        }
+
+        if self.kind == JobKind::LookAround && self.item == GAZE_ITEM {
+            self.collect_lid_samples(outputs);
         }
 
         // Recenter only needs the newest window, so older samples go. This covers
@@ -331,7 +342,7 @@ impl Job {
                         return Err("no samples received".to_owned());
                     }
 
-                    // Centering on the mean of the raw filtered value makes
+                    // Centering on the mean of the raw value makes
                     // the centered value zero, whatever the old center was.
                     let sum: f32 = timed.iter().map(|&(_, v)| v).sum();
                     params.center = sum / timed.len() as f32;
@@ -362,7 +373,64 @@ impl Job {
             *params = std::mem::take(params).normalized_for(target.domain);
         }
 
+        if self.kind == JobKind::LookAround && self.item == GAZE_ITEM {
+            self.fit_lid_by_gaze(&mut calib);
+        }
+
         Ok(calib)
+    }
+
+    /// Keeps each eye's raw lid with its raw gaze, when all three are live.
+    fn collect_lid_samples(&mut self, outputs: &Outputs) {
+        for (side, samples) in EYE_SIDES.iter().zip(&mut self.lid_samples) {
+            let live = |item: &str, axis: &str| {
+                outputs
+                    .get(&AxisKey::new(item, side, axis))
+                    .filter(|out| out.active)
+                    .map(|out| out.raw)
+            };
+
+            if let (Some(lid), Some(x), Some(y)) = (
+                live(EYELID_ITEM, "openness"),
+                live(GAZE_ITEM, "x"),
+                live(GAZE_ITEM, "y"),
+            ) {
+                samples.push((lid, [x, y]));
+            }
+        }
+    }
+
+    /// Learns each eye's lid open level by gaze, with the gaze mapped by the new
+    /// calibration in `calib`. An eye with samples gets a new model, or none when
+    /// they don't fit, since an old one would be in the old gaze units.
+    fn fit_lid_by_gaze(&self, calib: &mut ItemCalib) {
+        for (side, samples) in EYE_SIDES.iter().zip(&self.lid_samples) {
+            if samples.is_empty() {
+                continue;
+            }
+
+            let Some(side_calib) = calib.sides.get_mut(*side) else {
+                continue;
+            };
+            let mode = side_calib.mode;
+            let (Some(x), Some(y)) = (side_calib.axes.get("x"), side_calib.axes.get("y")) else {
+                continue;
+            };
+
+            let mapped: Vec<(f32, [f32; 2])> = samples
+                .iter()
+                .map(|&(lid, [raw_x, raw_y])| {
+                    let gaze = [
+                        x.evaluate(Domain::Signed, mode, raw_x - x.center),
+                        y.evaluate(Domain::Signed, mode, raw_y - y.center),
+                    ];
+
+                    (lid, gaze)
+                })
+                .collect();
+
+            side_calib.lid_by_gaze = lid::fit(&mapped);
+        }
     }
 
     /// The closed and open values of an eyelid, as the `[closed, open]` range.

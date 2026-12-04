@@ -21,13 +21,15 @@
         allowInherit: boolean
         /** The global defaults, shown while the value inherits them. */
         inherited?: FilterSettings
+        /** The axis uses the eyelid strength curve, which follows fast moves sooner. */
+        fast?: boolean
         /** Called with the whole new settings after each committed change. */
         onChange: (next: FilterSettings) => void
         /** Called with the whole new settings on every step of a drag, before it is committed. */
         onPreview?: (next: FilterSettings) => void
     }
 
-    let { id, value, allowInherit, inherited, onChange, onPreview }: Props = $props()
+    let { id, value, allowInherit, inherited, fast = false, onChange, onPreview }: Props = $props()
 
     /** Strength shown for a custom tuning that does not remember one (older files). */
     const DEFAULT_STRENGTH = 0.5
@@ -82,7 +84,7 @@
         let stale = false
         const timer = setTimeout(async () => {
             try {
-                const params = await resolveFilterParams(current.mode, tuning)
+                const params = await resolveFilterParams(current.mode, tuning, fast)
                 if (!stale) resolved = params
             } catch {
                 // The steppers keep their last values.

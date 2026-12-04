@@ -140,8 +140,9 @@ pub struct TrackingStateView {
     /// What the OSC output is doing.
     pub output_status: OutputStatus,
 
-    /// True when this run cleared the NEXT eyelid calibration, because NEXT lids now
-    /// count a squeeze. The UI asks the user to calibrate the eyelids again.
+    /// True when this run cleared the eyelid calibration, because the NEXT or the LEAP
+    /// lid is now measured differently. The UI asks the user to calibrate the eyelids
+    /// again.
     pub eyelid_reset: bool,
 
     /// True when this run cleared the LEAP gaze calibration for the sign change. The
@@ -158,6 +159,9 @@ pub struct LandmarksView {
 
     /// The points as (x, y) on 0..1 of the crop the model read, x right and y down.
     pub points: Option<Vec<[f32; 2]>>,
+
+    /// The quality gate dropped the gaze of the frame the points came from.
+    pub refused: bool,
 }
 
 /// What changed since `last`, the sequence numbers already sent per camera, which
@@ -178,6 +182,7 @@ pub fn landmark_changes(
         changes.push(LandmarksView {
             camera: camera as u8,
             points: found.map(|found| found.points.to_vec()),
+            refused: found.is_some_and(|found| found.refused),
         });
     }
 
@@ -298,8 +303,11 @@ impl TrackingService {
         let mut store = ModelStore::load(&self.state_dir, &models_dir);
         adopt_selected_kinds(&mut store);
 
-        let cleared = clear_next_eyelid(&mut store, calibration);
-        self.shared.eyelid_reset.store(cleared, Ordering::Relaxed);
+        let next = clear_next_eyelid(&mut store, calibration);
+        let leap = clear_leap_eyelid(&mut store, calibration);
+        self.shared
+            .eyelid_reset
+            .store(next || leap, Ordering::Relaxed);
 
         let cleared = clear_leap_gaze(&mut store, calibration);
         self.shared.gaze_reset.store(cleared, Ordering::Relaxed);
@@ -755,6 +763,38 @@ fn clear_leap_gaze(store: &mut ModelStore, calibration: &CalibrationService) -> 
 
     if let Err(error) = store.finish_leap_gaze_sign() {
         tracing::warn!("cannot record the LEAP gaze clearing: {error}");
+    }
+
+    live || saved
+}
+
+/// Clears the LEAP eyelid calibration once, after the lid became the eye aspect
+/// ratio. Saved LEAP eyelid values were distances on another scale, so they no longer
+/// fit. The saved eyelid is dropped in any case, and the live one is reset when LEAP
+/// is the calibrated type. Runs once: the store records it.
+///
+/// Returns whether a calibration was cleared in this run.
+fn clear_leap_eyelid(store: &mut ModelStore, calibration: &CalibrationService) -> bool {
+    if store.settings().leap_lid_ratio {
+        return false;
+    }
+
+    let live = store.calibrated(TrackingSlot::Eye) == Some(ModelKind::EtvrLeap);
+    let saved = store
+        .stashed(ModelKind::EtvrLeap)
+        .is_some_and(|items| items.contains_key("eyelid"));
+
+    if live {
+        // A failed reset leaves the flag unset, so the next start tries again.
+        if let Err(error) = calibration.swap_items(&["eyelid"], &BTreeMap::new()) {
+            tracing::warn!("cannot clear the LEAP eyelid calibration: {error}");
+
+            return false;
+        }
+    }
+
+    if let Err(error) = store.finish_leap_lid_ratio() {
+        tracing::warn!("cannot record the LEAP eyelid clearing: {error}");
     }
 
     live || saved

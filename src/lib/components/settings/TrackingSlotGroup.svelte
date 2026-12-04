@@ -202,6 +202,11 @@
                         <dt>{m.track_dev_dropped()}</dt>
                         <dd class="num">{stats.dropped}</dd>
 
+                        {#if stats.gazeRefused !== null}
+                            <dt>{m.track_dev_gaze_refused()}</dt>
+                            <dd class="num">{m.track_dev_share({ percent: (stats.gazeRefused * 100).toFixed(0) })}</dd>
+                        {/if}
+
                         {#if view.provider}
                             <dt>{m.track_dev_provider()}</dt>
                             <dd>{view.provider === 'directMl' ? m.track_provider_directml() : m.track_provider_cpu()}</dd>

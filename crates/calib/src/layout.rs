@@ -113,6 +113,11 @@ pub struct Axis {
     /// Whether the axis has a center offset (e.g. the gaze, not the eyelid).
     #[serde(default)]
     pub centerable: bool,
+
+    /// Whether the filter follows fast moves sooner (eyelids, so a blink isn't
+    /// smoothed away).
+    #[serde(default)]
+    pub fast_filter: bool,
 }
 
 /// A calibratable thing: a set of sides that each carry the same axes.
