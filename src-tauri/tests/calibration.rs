@@ -863,3 +863,19 @@ fn after_eyelid_job() -> CalibrationService {
 
     service
 }
+
+#[test]
+fn the_gaze_tap_shows_each_tracked_eye() {
+    // Property: after ticks, the tap holds each eye's final gaze inside the output
+    // range, with the gaze full scale.
+    let service = in_memory();
+    let mut runtime = service.runtime(7);
+    drive(&mut runtime, 0.0, 0.5);
+
+    let (gaze, full_scale) = service.gaze();
+    assert_eq!(full_scale, 30.0);
+    for eye in gaze {
+        let [x, y] = eye.expect("the simulation tracks both eyes");
+        assert!((-1.0..=1.0).contains(&x) && (-1.0..=1.0).contains(&y));
+    }
+}

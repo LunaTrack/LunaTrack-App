@@ -319,7 +319,8 @@ One job runs at a time. A job is started on an item for a kind, and the item mus
 | `recenter` | `recenterDelaySec`. The phase is `countdown`, then `recording` for the last 0.25 s. | `center` becomes the mean of the raw value over the last 0.25 s. Skips inactive axes. Fails with "no samples received" if there were none on any axis. |
 | `lookAround` | `autoCalibrateSec`, always `recording`. | `center` is the median. `range` is the 2nd and 98th percentile minus the center. Fails with "not enough samples" below 10 samples, or "not enough movement on side/axis" when the spread is under 0.05. On the gaze item it also learns each eye's lid model (section 5.3, eyelid open level by gaze), and drops a side's dot fit, putting that side back in Simple mode, since it measured the raw gaze. |
 | `gazeDots` | Until the last dot's capture ends; `recording` inside a capture window, `countdown` between. VR only. | Per eye, a gaze fit and a graph map (section 5.3, VR dot calibration). An eye without samples keeps its calibration; the job fails only when no eye could be fitted, saying why per eye. |
-| `gazeAuto` | The gaze's Auto calibrate, VR only: recenter (2 s), look-around (`autoCalibrateSec`), dots, recenter (2 s), back to back. The status carries `stage: { kind, index, count }` and the phase of the running step; `remainingMs` counts to the end of the whole sequence. | Each step starts from what the one before found; the result is applied once, at the end, with one undo snapshot. A failing step fails the whole sequence and changes nothing. The look-around's lid samples join the dots' when the lid model is fitted; its center and range, and the first recenter's center, are replaced by the dots and the last recenter. |
+| `gazeCheck` | Like `gazeDots`; VR only, the last step of `gazeAuto`. | Changes nothing but each eye's `gazeCheck` (section 5.3, VR dot calibration). Never fails. |
+| `gazeAuto` | The gaze's Auto calibrate, VR only: a 10 s countdown, then recenter (2 s), look-around (`autoCalibrateSec`), dots, recenter (2 s) and check, back to back. The status carries `stage: { kind, index, count }` and the phase of the running step; `remainingMs` counts to the end of the whole sequence. Before a step starts (the countdown) the phase is `countdown`, `phaseRemainingMs` counts to the step, and there is no `stage`; the page then says to get ready and counts down the same 10 s as the headset. | Each step starts from what the one before found; the result is applied once, at the end, with one undo snapshot. A failing step fails the whole sequence and changes nothing. The look-around's lid samples join the dots' when the lid model is fitted; its center and range, and the first recenter's center, are replaced by the dots and the last recenter. |
 
 When a job succeeds:
 
@@ -358,6 +359,8 @@ The look-around maps the range it saw to ±1, which can't undo a camera that see
 
 Without a fit the gaze is as before. Changing the full scale doesn't refit; run Auto calibrate again.
 
+- **Check** (`gazeCheck`). After the last recenter, five dots at random places measure the finished calibration. Each dot's median raw gaze, taken as for the fit, goes through the side's whole calibration: the correction, the center, the map and the clamp, without the filter. Its miss is the distance to the target times the full scale. Each eye stores `medianDeg`, `maxDeg` and the `dots` (`target`, `got`, in output units). An eye with fewer than 3 usable dots gets no check. A new dot fit or a gaze look-around drops the check, since it measured another calibration. The calibration page shows it under the fit line, and the headset shows it after the run (`docs/vr.md`).
+
 The gaze's Auto calibrate is this sequence and needs SteamVR; it runs in either page mode and switches the item to Advanced when it succeeds, since the graph fit is only shown there. The other items' Auto calibrate stays a Simple-mode action. The gaze's Recenter button runs the quick VR recenter (1 s) when SteamVR is connected, and the desktop countdown otherwise.
 
 ### 5.4 Stats
@@ -392,6 +395,8 @@ All are registered in [`src-tauri/src/lib.rs`](../src-tauri/src/lib.rs) and wrap
 | `start_calibration_job` | `item`, `kind` | Nothing. Fails if another job runs, the item does not offer it, or the engine cannot run it. |
 | `cancel_calibration_job` | none | Nothing. Also takes down a VR calibration's show. |
 | `start_vr_calibration` | `kind`: `recenter` or `auto` | Nothing. Starts the gaze's quick recenter or its `gazeAuto` sequence, with the show in the headset. Fails if SteamVR isn't connected or another job runs. |
+| `show_vr_check` | none | Nothing. Shows the stored check of each eye in the headset for 6 s. Fails without a check or without SteamVR. |
+| `set_vr_preview` | `on` | `VrStatus`. Turns the VR preview of the live gaze on or off (`docs/vr.md`). |
 | `undo_calibration_job` | `item` | The restored `Calibration`. |
 | `set_sim_tracker_rate` | `hz` | Nothing. Clamped to 5..120. |
 | `set_input_source` | `source` | Nothing. `tracking` or `simulated`, not saved. |

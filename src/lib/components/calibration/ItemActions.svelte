@@ -1,6 +1,6 @@
 <script lang="ts">
     import { onMount } from 'svelte'
-    import { startVrCalibration, toError } from '$lib/api/commands'
+    import { showVrCheck, startVrCalibration, toError } from '$lib/api/commands'
     import type { Action, Item, JobKind } from '$lib/api/types'
     import { layoutLabel } from '$lib/calibration/labels'
     import { m } from '$lib/paraglide/messages'
@@ -47,16 +47,17 @@
 
     onMount(() => vr.use())
 
-    /** Each side's dot fit, for the line that says how well it landed. */
+    /** Each side's dot fit and check, for the lines that say how well it landed. */
     const fits = $derived(
         inVr
             ? item.sides.flatMap(side => {
-                  const fit = itemCalib?.sides[side.id]?.gazeFit
+                  const calib = itemCalib?.sides[side.id]
 
-                  return fit ? [{ side, fit }] : []
+                  return calib?.gazeFit ? [{ side, fit: calib.gazeFit, check: calib.gazeCheck ?? null }] : []
               })
             : []
     )
+    const hasCheck = $derived(fits.some(({ check }) => check))
 
     // What the last job did, kept after the snapshot stops carrying it, until the user changes something.
     let lastJob = $state<{ kind: JobKind; ok: boolean; message: string | null } | null>(null)
@@ -75,8 +76,13 @@
         seen = true
         lastJob = result
 
+        if (result.kind !== 'gazeAuto' || !result.ok) return
+
+        // The check's result shows in the headset too, where the user is looking
+        void showCheck()
+
         // What the headset's calibration made is a graph fit, which only Advanced shows
-        if (result.kind === 'gazeAuto' && result.ok && !settings.isAdvanced(item.id)) {
+        if (!settings.isAdvanced(item.id)) {
             void settings.setAdvanced(item.id, true).then(error => {
                 if (error) toasts.error(error)
             })
@@ -151,6 +157,20 @@
         }
     }
 
+    async function showCheck() {
+        try {
+            await showVrCheck()
+        } catch (error) {
+            toasts.error(toError(error).message)
+        }
+    }
+
+    async function togglePreview() {
+        const error = await vr.setPreview(!vr.status?.preview)
+
+        if (error) toasts.error(error)
+    }
+
     async function undo() {
         const error = await calibration.undoJob(item.id)
 
@@ -199,6 +219,18 @@
                         </Button>
                     {/each}
 
+                    <!-- The live gaze over the dot grid in the headset; a calibration that starts ends it -->
+                    {#if inVr}
+                        <Button
+                            variant="secondary"
+                            disabled={!vr.connected || busy}
+                            aria-pressed={vr.status?.preview ?? false}
+                            onclick={togglePreview}
+                        >
+                            {vr.status?.preview ? m.calib_vr_preview_stop() : m.calib_vr_preview()}
+                        </Button>
+                    {/if}
+
                     <!-- Offered only while the last job can be taken back -->
                     <Button variant="quiet" disabled={!lastJob?.ok} onclick={undo}>{m.calib_undo()}</Button>
 
@@ -223,7 +255,7 @@
                 </p>
             {/if}
 
-            {#each fits as { side, fit } (side.id)}
+            {#each fits as { side, fit, check } (side.id)}
                 <p class="note">
                     {m.calib_vr_fit({
                         side: layoutLabel(side.label),
@@ -231,8 +263,24 @@
                         used: fit.dotsUsed,
                         total: fit.dotsTotal
                     })}
+                    {#if check}
+                        <br />
+                        {m.calib_vr_check({
+                            median: check.medianDeg.toFixed(1),
+                            max: check.maxDeg.toFixed(1),
+                            count: check.dots.length
+                        })}
+                    {/if}
                 </p>
             {/each}
+
+            {#if hasCheck}
+                <div>
+                    <Button variant="quiet" size="sm" disabled={!vr.connected || busy} onclick={showCheck}>
+                        {m.calib_vr_check_show()}
+                    </Button>
+                </div>
+            {/if}
 
             <!-- A failed job leaves its reason here, since it is still true after the toast is gone -->
             <!-- Every automatic job reports here; a recenter reports as a toast instead -->

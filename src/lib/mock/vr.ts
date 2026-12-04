@@ -14,6 +14,7 @@ export function createVrHandlers(): Record<string, (args: Args) => unknown> {
         connected: false,
         ipdMm: null,
         test: 'off',
+        preview: false,
         error: null,
         autoConnect: true
     }
@@ -27,14 +28,23 @@ export function createVrHandlers(): Record<string, (args: Args) => unknown> {
             return { ...status }
         },
         disconnect_vr: () => {
-            Object.assign(status, { connected: false, ipdMm: null, test: 'off', autoConnect: false })
+            Object.assign(status, { connected: false, ipdMm: null, test: 'off', preview: false, autoConnect: false })
 
             return { ...status }
         },
         set_vr_test: args => {
-            if (status.connected) status.test = args.test as VrTest
+            if (status.connected) Object.assign(status, { test: args.test as VrTest, preview: false })
 
             return { ...status }
+        },
+        set_vr_preview: args => {
+            if (status.connected) Object.assign(status, { preview: args.on as boolean, test: 'off' })
+
+            return { ...status }
+        },
+        // The fake jobs store no check, so there is never one to show.
+        show_vr_check: () => {
+            throw 'no check to show'
         }
     }
 }

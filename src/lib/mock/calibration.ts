@@ -199,9 +199,13 @@ export function createCalibrationHandlers(): Record<string, (args: Args) => unkn
         if (kind === 'expression') plan = [{ phase: 'recording', ms: 8000 }]
         // The 13 dots of 2.5 s each after a 1 s lead-in, as src-tauri/src/vr_calibration.rs plays them
         if (kind === 'gazeDots') plan = [{ phase: 'recording', ms: 1000 + 13 * 2500 }]
-        // Recenter 2 s, look-around, 13 dots of 2.5 s and recenter 2 s, as src-tauri/src/vr_calibration.rs plays them
+        // A 10 s countdown, then recenter 2 s, look-around, 13 dots of 2.5 s, recenter 2 s and 5 check dots, as
+        // src-tauri/src/vr_calibration.rs plays them
         if (kind === 'gazeAuto')
-            plan = [{ phase: 'recording', ms: 4500 + calibration.global.autoCalibrateSec * 1000 + 13 * 2500 }]
+            plan = [
+                { phase: 'countdown', ms: 10000 },
+                { phase: 'recording', ms: 4000 + calibration.global.autoCalibrateSec * 1000 + 18 * 2500 }
+            ]
 
         let end = start
 
@@ -237,7 +241,11 @@ export function createCalibrationHandlers(): Record<string, (args: Args) => unkn
                 phase: current.phase,
                 phaseRemainingMs: Math.max(0, Math.round(current.endsAt - now)),
                 remainingMs: Math.max(0, Math.round(job.endsAt - now)),
-                vr: job.vr
+                vr: job.vr,
+                // The sequence reports no stage before its first step; after that the mock stays on the first one
+                ...(job.kind === 'gazeAuto' && current.phase !== 'countdown'
+                    ? { stage: { kind: 'recenter' as const, index: 0, count: 5 } }
+                    : {})
             },
             result: null
         }

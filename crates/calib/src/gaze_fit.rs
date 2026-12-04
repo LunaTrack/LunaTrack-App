@@ -114,6 +114,51 @@ impl GazeFit {
     }
 }
 
+/// How far one eye's gaze landed from check dots shown after a fit, through the
+/// whole calibration (correction, center, map and clamp).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct GazeCheck {
+    /// The median and the largest miss over the dots, in degrees.
+    pub median_deg: f32,
+    pub max_deg: f32,
+
+    /// Each dot's target and where the gaze landed, in output units.
+    pub dots: Vec<CheckDot>,
+}
+
+impl Default for GazeCheck {
+    fn default() -> Self {
+        Self {
+            median_deg: 0.0,
+            max_deg: 0.0,
+            dots: Vec::new(),
+        }
+    }
+}
+
+impl GazeCheck {
+    /// A file edited by hand can hold anything; a broken check becomes none.
+    pub fn normalized(self) -> Option<Self> {
+        let finite = self.median_deg.is_finite()
+            && self.max_deg.is_finite()
+            && self
+                .dots
+                .iter()
+                .all(|dot| dot.target.iter().chain(&dot.got).all(|v| v.is_finite()));
+
+        finite.then_some(self)
+    }
+}
+
+/// One check dot.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CheckDot {
+    pub target: [f32; 2],
+    pub got: [f32; 2],
+}
+
 /// What a fit learned for one eye.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EyeFit {

@@ -3,8 +3,8 @@
 use calib::gaze_fit::{self, EyeFit};
 use calib::{
     AxisKey, AxisOutput, Calibration, DotSample, DotWindow, Engine, FilterMode, FilterSettings,
-    FilterTuning, GazeFit, Job, JobKind, JobStep, Layout, MapMode, MonotoneCubic, Outputs,
-    RawFrame,
+    FilterTuning, GazeCheck, GazeFit, Job, JobKind, JobPhase, JobStep, Layout, MapMode,
+    MonotoneCubic, Outputs, RawFrame,
 };
 
 const FULL_SCALE: f32 = 30.0;
@@ -378,17 +378,35 @@ fn a_look_around_replaces_a_dot_fit() {
 
 #[test]
 fn the_auto_sequence_chains_its_steps_and_applies_once() {
-    // Property: recenter, look-around, dots and recenter run one after another as
-    // one job; it reports each step, the dots fit what it learned, and the last
-    // recenter centers the gaze under that fit.
+    // Property: recenter, look-around, dots, recenter and check run one after
+    // another as one job; it reports each step, the dots fit what it learned, the
+    // last recenter centers the gaze under that fit, and the check measures the
+    // result, center included.
     let layout = Layout::embedded();
     let calibration = unfiltered(&layout);
     let item = layout.item("gaze").expect("gaze").clone();
     let base = calibration.items["gaze"].clone();
     let targets = grid();
 
-    // Recenter 0..1, look-around 1..11, dots 11..37, recenter 37..39.
+    // Recenter 0..1, look-around 1..11, dots 11..37, recenter 37..39, check 39.5..49.5.
     let dots_from = 11.0;
+    let check_from = 39.5;
+    let checks = [
+        [0.5, 0.3],
+        [-0.5, 0.3],
+        [0.3, -0.4],
+        [-0.3, -0.4],
+        [0.0, 0.0],
+    ];
+    let check_windows: Vec<DotWindow> = checks
+        .iter()
+        .enumerate()
+        .map(|(i, &target)| DotWindow {
+            from: check_from + i as f64 * 2.0 + 1.5,
+            to: check_from + i as f64 * 2.0 + 2.0,
+            targets: [target, target],
+        })
+        .collect();
     let windows: Vec<DotWindow> = targets
         .iter()
         .enumerate()
@@ -414,17 +432,20 @@ fn the_auto_sequence_chains_its_steps_and_applies_once() {
         .expect("look around"),
         Job::start_dots(&item, &base, windows, FULL_SCALE, dots_from).expect("dots"),
         Job::start_recenter(&item, &base, 2.0, 37.0).expect("recenter"),
+        Job::start_check(&item, &base, check_windows, FULL_SCALE, check_from).expect("check"),
     ];
     let mut job = Job::start_sequence(JobKind::GazeAuto, steps).expect("sequence");
 
-    // Where the eye looks: around during the look-around, the grid's dots, then a
-    // little right of the middle for the last recenter.
+    // Where the eye looks: around during the look-around, the grid's dots, a
+    // little right of the middle for the last recenter, then the check dots.
     let look = |t: f64| -> [f32; 2] {
         if (1.0..11.0).contains(&t) {
             let a = t as f32 * 2.0;
             [a.cos() * 0.8, a.sin() * 0.6]
         } else if (dots_from..37.0).contains(&t) {
             targets[(((t - dots_from) / 2.0) as usize).min(targets.len() - 1)]
+        } else if t >= check_from {
+            checks[(((t - check_from) / 2.0) as usize).min(checks.len() - 1)]
         } else if t >= 37.0 {
             [0.1, 0.0]
         } else {
@@ -442,12 +463,17 @@ fn the_auto_sequence_chains_its_steps_and_applies_once() {
         match job.advance(t, &tick_outputs([raw, raw], [lid, lid])) {
             JobStep::Running(status) => {
                 assert_eq!(status.kind, JobKind::GazeAuto);
-                let stage = status.stage.expect("stage");
+
+                // The wait before the check names no stage.
+                let Some(stage) = status.stage else {
+                    assert!((39.0..39.5).contains(&t), "{t}");
+                    continue;
+                };
 
                 if stages.last() != Some(&stage.kind) {
                     stages.push(stage.kind);
                 }
-                assert_eq!(stage.count, 4);
+                assert_eq!(stage.count, 5);
             }
             JobStep::Done(result) => {
                 assert_eq!(result.kind, JobKind::GazeAuto);
@@ -457,7 +483,8 @@ fn the_auto_sequence_chains_its_steps_and_applies_once() {
                         JobKind::Recenter,
                         JobKind::LookAround,
                         JobKind::GazeDots,
-                        JobKind::Recenter
+                        JobKind::Recenter,
+                        JobKind::GazeCheck
                     ]
                 );
 
@@ -471,6 +498,14 @@ fn the_auto_sequence_chains_its_steps_and_applies_once() {
                 let center = left.axes["x"].center;
                 assert!((center - 0.1).abs() < 0.01, "{center}");
                 assert!(left.axes["y"].center.abs() < 0.01);
+
+                // The check: that center moved every dot 0.1 left, which is 3°.
+                let check = left.gaze_check.as_ref().expect("check");
+                assert_eq!(check.dots.len(), 5);
+                assert!((check.median_deg - 3.0).abs() < 0.3, "{}", check.median_deg);
+                for dot in &check.dots {
+                    assert!((dot.target[0] - dot.got[0] - 0.1).abs() < 0.01, "{dot:?}");
+                }
                 return;
             }
             JobStep::Failed { message } => panic!("{message}"),
@@ -478,4 +513,53 @@ fn the_auto_sequence_chains_its_steps_and_applies_once() {
     }
 
     panic!("the sequence never ended");
+}
+
+#[test]
+fn a_dot_fit_or_a_look_around_drops_an_old_check() {
+    // Property: a stored check belongs to the calibration it measured, so a new
+    // dot fit or look-around removes it; a broken one from a file is dropped.
+    let check = GazeCheck {
+        median_deg: 1.0,
+        max_deg: 2.0,
+        dots: Vec::new(),
+    };
+    assert!(
+        GazeCheck {
+            median_deg: f32::NAN,
+            ..check.clone()
+        }
+        .normalized()
+        .is_none()
+    );
+
+    let JobStep::Done(result) = run_dots(|_, target, _| Some(camera(target)), |_| 0.3) else {
+        panic!("dots");
+    };
+    assert!(result.calib.sides["left"].gaze_check.is_none());
+}
+
+#[test]
+fn a_sequence_reports_no_stage_before_its_first_step() {
+    // Property: before the first step starts, the sequence counts down to it and
+    // names no stage, so the UI can tell the lead-in from the steps.
+    let layout = Layout::embedded();
+    let calibration = unfiltered(&layout);
+    let item = layout.item("gaze").expect("gaze").clone();
+    let base = calibration.items["gaze"].clone();
+    let steps = vec![Job::start_recenter(&item, &base, 2.0, 5.0).expect("recenter")];
+    let mut job = Job::start_sequence(JobKind::GazeAuto, steps).expect("sequence");
+    let outputs = tick_outputs([[0.0; 2]; 2], [0.3; 2]);
+
+    let JobStep::Running(waiting) = job.advance(1.0, &outputs) else {
+        panic!("not running");
+    };
+    assert_eq!(waiting.phase, JobPhase::Countdown);
+    assert_eq!(waiting.phase_remaining_ms, 4000);
+    assert!(waiting.stage.is_none());
+
+    let JobStep::Running(running) = job.advance(5.5, &outputs) else {
+        panic!("not running");
+    };
+    assert_eq!(running.stage.expect("stage").kind, JobKind::Recenter);
 }

@@ -1,4 +1,4 @@
-import { connectVr, disconnectVr, getVrStatus, toError } from '$lib/api/commands'
+import { connectVr, disconnectVr, getVrStatus, setVrPreview, toError } from '$lib/api/commands'
 import type { VrStatus } from '$lib/api/types'
 
 /** How often the status is read again while something shows it, so a SteamVR that closes shows. */
@@ -60,6 +60,15 @@ class VrStore {
      */
     async disconnect(): Promise<string | null> {
         return this.#change(disconnectVr)
+    }
+
+    /**
+     * Turn the preview on or off.
+     *
+     * @returns Why it failed, or null.
+     */
+    async setPreview(on: boolean): Promise<string | null> {
+        return this.#change(() => setVrPreview(on))
     }
 
     async #change(call: () => Promise<VrStatus>): Promise<string | null> {

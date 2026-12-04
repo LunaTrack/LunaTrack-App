@@ -20,6 +20,7 @@ use protocol::{
 };
 use serde::Serialize;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use tauri::State;
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::{AppHandle, Manager};
@@ -34,7 +35,7 @@ use crate::config::{
 };
 use crate::settings::UiSettings;
 use crate::state::AppState;
-use crate::steamvr::{VrService, VrStatus, VrTest};
+use crate::steamvr::{GazeSource, VrService, VrStatus, VrTest};
 use crate::tracking::{
     LandmarksView, RecordingStateView, TrackingService, TrackingStateView, TrackingStatsView,
 };
@@ -647,6 +648,31 @@ pub async fn start_vr_calibration(
     kind: VrCalibration,
 ) -> CommandResult<()> {
     Ok(vr_calibration::start(state.calibration(), &vr, kind).await?)
+}
+
+/// Shows the last VR check's result in the headset for a few seconds.
+#[tauri::command]
+pub async fn show_vr_check(
+    state: State<'_, AppState>,
+    vr: State<'_, VrService>,
+) -> CommandResult<()> {
+    Ok(vr_calibration::show_check(state.calibration(), &vr).await?)
+}
+
+/// Turns the VR preview on or off: the dot grid with each eye's live gaze.
+#[tauri::command]
+pub async fn set_vr_preview(
+    state: State<'_, AppState>,
+    vr: State<'_, VrService>,
+    on: bool,
+) -> CommandResult<VrStatus> {
+    let source = on.then(|| {
+        let calibration = state.calibration().clone();
+
+        Arc::new(move || calibration.gaze()) as GazeSource
+    });
+
+    Ok(vr.preview(source).await)
 }
 
 /// Restores `item` to its calibration before the last job.

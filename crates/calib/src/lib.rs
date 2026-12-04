@@ -20,7 +20,7 @@ pub use filter::{
     AxisFilter, FilterMode, FilterSettings, FilterTuning, ParamSpec, build, param_specs,
     resolve_params,
 };
-pub use gaze_fit::{DotSample, GazeFit};
+pub use gaze_fit::{CheckDot, DotSample, GazeCheck, GazeFit};
 pub use jobs::{
     DotWindow, Job, JobError, JobKind, JobPhase, JobResult, JobStage, JobStatus, JobStep,
 };

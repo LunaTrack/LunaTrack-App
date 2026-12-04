@@ -115,6 +115,7 @@ fn resolve_keeps_unknown_entries() {
                 axes: [("legacy".to_owned(), old)].into(),
                 lid_by_gaze: None,
                 gaze_fit: None,
+                gaze_check: None,
             },
         );
 

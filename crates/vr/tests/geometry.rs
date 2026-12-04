@@ -1,6 +1,8 @@
 //! Overlay placement and per-eye angles, without SteamVR.
 
-use vr::geometry::{angles_from, direction, placement, placement_rolled, point, width_for};
+use vr::geometry::{
+    angles_from, direction, placement, placement_rolled, point, seen_from, width_for,
+};
 use vr::{Angles, Image, image};
 
 fn close(a: [f32; 3], b: [f32; 3]) -> bool {
@@ -174,4 +176,56 @@ fn a_trail_narrows_and_fades_toward_its_tail() {
     assert!(alpha(0, middle) < 10);
     assert_eq!(alpha(trail.width / 4, 0), 0);
     assert!(alpha(trail.width * 3 / 4, middle) > alpha(trail.width / 4, middle));
+}
+
+#[test]
+fn an_eye_angle_goes_back_to_the_head_angle() {
+    // Property: a dot the head sees under some angles, seen from an eye off the
+    // middle, maps back to those angles.
+    let eye = [-0.032, 0.0, 0.01];
+    let at = Angles::new(-18.0, 11.0);
+    let from_eye = angles_from(eye, point(at, 2.0));
+    let back = seen_from(
+        eye,
+        from_eye,
+        point(at, 2.0)
+            .iter()
+            .zip(eye)
+            .map(|(p, e)| (p - e).powi(2))
+            .sum::<f32>()
+            .sqrt(),
+    );
+
+    assert!((back.yaw_deg - at.yaw_deg).abs() < 1e-3, "{back:?}");
+    assert!((back.pitch_deg - at.pitch_deg).abs() < 1e-3, "{back:?}");
+}
+
+#[test]
+fn text_draws_known_glyphs_in_their_colors() {
+    // Property: each span keeps its color, a space stays clear, and the image is
+    // as wide as the characters.
+    let red = [255, 0, 0];
+    let blue = [0, 0, 255];
+    let text = image::text(&[("L", red), (" ", red), ("1", blue)]);
+    let pixel = |x: u32, y: u32| &text.rgba[((y * text.width + x) * 4) as usize..][..4];
+
+    assert_eq!(text.width, image::text_width_px(3) * 4);
+    // The L's left column, the gap, and the 1's stem.
+    assert_eq!(pixel(4 + 1, 4 * 4 + 1), [255, 0, 0, 255]);
+    assert_eq!(pixel(4 * 9, 4 * 4), [0, 0, 0, 0]);
+    assert_eq!(pixel(4 * 15 + 1, 4 * 4 + 1), [0, 0, 255, 255]);
+}
+
+#[test]
+fn text_draws_letters_as_capitals() {
+    // Property: a small letter draws as its capital, and a character the font
+    // lacks is left clear.
+    let white = [255, 255, 255];
+
+    assert_eq!(
+        image::text(&[("dot", white)]),
+        image::text(&[("DOT", white)])
+    );
+    assert_eq!(image::text(&[("#", white)]), image::text(&[(" ", white)]));
+    assert_ne!(image::text(&[("A", white)]), image::text(&[(" ", white)]));
 }

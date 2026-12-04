@@ -97,3 +97,11 @@ pub fn angles_from(eye: [f32; 3], target: [f32; 3]) -> Angles {
         pitch_deg: dy.atan2(level).to_degrees(),
     }
 }
+
+/// Where the head sees what `eye` looks at under `angles`, `distance` meters from
+/// the eye: the reverse of [`angles_from`] for a point that far away.
+pub fn seen_from(eye: [f32; 3], angles: Angles, distance: f32) -> Angles {
+    let along = point(angles, distance);
+
+    angles_from([0.0; 3], [0, 1, 2].map(|k| eye[k] + along[k]))
+}

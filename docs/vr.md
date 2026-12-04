@@ -133,7 +133,14 @@ is hidden; Cancel takes it down at once.
 - **Recenter** (the gaze's Recenter button while SteamVR is connected): over the scene,
   with no backdrop. A dot straight ahead with a 40° ring that closes onto it over 0.75 s,
   then the 0.25 s the recenter averages.
-- **Auto calibrate**: one `Show::Chain` on the backdrop, after a 0.5 s lead-in:
+- **Auto calibrate**: one `Show::Chain` on the backdrop, after a 10 s lead-in. During
+  the lead-in the backdrop shows, without a dot, the title `AUTO CALIBRATION` in
+  `--star`, three lines of what to do in `--moon` (keep the head still, follow the dot
+  with the eyes only, blink while it moves) and the seconds left, large, counting down
+  10 to 1. Every text overlay and number is uploaded when the show is set up and only
+  shown or hidden after that (`Vr::load_image`, `Vr::place_image`), so the count
+  changes on time; the text goes when the first recenter begins. The quick recenter has
+  no intro.
   - recenter (2 s, the same large ring);
   - look-around: `Sweep`, one dot that spirals out from the middle over the first 20%
     of the time (at most 4 s), circles at the gaze full scale on both axes (a turn per
@@ -143,10 +150,32 @@ is hidden; Cancel takes it down at once.
   - the 13 dots from the middle, each captured in its Capture phase. Each eye's target
     is its own angle to the dot at 2 m, from the eye positions SteamVR reports (read
     again on IPD changes and every second);
-  - recenter (2 s), the dot gliding back from the last dot while the ring closes.
+  - recenter (2 s), the dot gliding back from the last dot while the ring closes;
+  - the check: five dots from the middle with the same choreography, at random places
+    within ±22° by ±16° and at least 8° apart (a new draw each run), each eye's target
+    worked out as for the 13 dots.
 
 A chain readies the ring overlays for the largest ring of its parts. Between two parts
 the earlier one holds its last dot.
+
+When the sequence succeeds the page asks for the check's result (`show_vr_check`): for
+6 s, on the backdrop, a `--ink-dim` ring on each check dot, each eye's dots where its
+gaze landed (left `--star`, right `--moon`, 1.2°), and a line above at 24° with each
+eye's median miss, `L 1.2°   R 0.9°`, in the eyes' colors. The line is drawn with a
+built-in 5×7 pixel font (`vr::image::text`: digits, capital letters, which small
+letters are drawn as, and `.`, `,`, `:`, `!`, `-`, `°`). The page
+can show it again with **Show the check in VR**.
+
+## Preview
+
+**Preview in VR** on the gaze item shows the 13-dot grid as `--ink-dim` rings on the
+backdrop and each eye's gaze as a dot in its color, moved every frame (about 90 Hz).
+The gaze is what the avatar gets: the calibration engine's final value per eye, read
+from the last tick, times the gaze full scale in degrees. Each eye's dot is placed
+where that eye, at its SteamVR position, looks at 2 m (`geometry::seen_from`), so a
+gaze on a dot's target lands on the dot. An eye without tracking has no dot. The
+preview replaces the test and any show, and any calibration, test or check result
+ends it; it is off after a reconnect.
 
 ## Developer test
 

@@ -512,10 +512,29 @@ impl Vr {
         at: Angles,
         width_deg: f32,
     ) -> Result<(), VrError> {
+        self.load_image(id, image)?;
+        self.place_image(id, at, width_deg)
+    }
+
+    /// Uploads `image` as overlay `id` without showing it, for [`Self::place_image`]
+    /// to show later without an upload. SteamVR uploads take a moment, so text that
+    /// must appear on time is loaded ahead.
+    pub fn load_image(&mut self, id: &str, image: &Image) -> Result<(), VrError> {
         let handle = self.handle(id, sort::IMAGE)?;
 
         self.upload(handle, image)?;
         self.shown.get_mut(id).expect("made above").content = Some(Content::Image);
+        Ok(())
+    }
+
+    /// Shows overlay `id`, loaded by [`Self::load_image`], at `at`, `width_deg` across.
+    pub fn place_image(&mut self, id: &str, at: Angles, width_deg: f32) -> Result<(), VrError> {
+        let handle = self
+            .shown
+            .get(id)
+            .ok_or_else(|| VrError::Overlay(format!("no image {id:?} loaded")))?
+            .handle;
+
         self.place(handle, at, width_deg, depth::IMAGE, 0.0)
     }
 

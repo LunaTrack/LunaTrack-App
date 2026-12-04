@@ -11,6 +11,9 @@
      */
     const job = $derived(calibration.job && calibration.job.kind !== 'recenter' ? calibration.job : null)
 
+    /** The countdown before the gaze's sequence, while the headset shows what to do. */
+    const intro = $derived(job?.vr === true && job.kind === 'gazeAuto' && !job.stage)
+
     /** The step of a sequence job, numbered for people. */
     const step = $derived(job?.stage ? m.calib_vr_step({ index: job.stage.index + 1, count: job.stage.count }) : null)
 
@@ -24,10 +27,13 @@
         // In the headset the dot leads, so the text only says where to look, step by step
         const kind = job.stage?.kind ?? job.kind
 
+        if (intro) return { title: m.calib_vr_intro_title(), hint: m.calib_vr_intro_hint() }
+
         if (job.vr && kind === 'recenter') return { title: m.calib_vr_recenter_title(), hint: m.calib_vr_recenter_hint() }
         if (job.vr && kind === 'lookAround') {
             return { title: m.calib_vr_look_around_title(), hint: m.calib_vr_look_around_hint() }
         }
+        if (job.vr && kind === 'gazeCheck') return { title: m.calib_vr_check_title(), hint: m.calib_vr_check_hint() }
         if (job.vr) return { title: m.calib_vr_dots_title(), hint: m.calib_vr_dots_hint() }
 
         if (job.kind === 'expression' && job.phase === 'recording') {
@@ -49,8 +55,9 @@
         }
     })
 
-    // A job in the headset switches phase with every dot, so its count and bar run over the whole job
-    const left = $derived(job ? (job.vr ? job.remainingMs : job.phaseRemainingMs) : 0)
+    // A job in the headset switches phase with every dot, so its count and bar run over the whole job, after the
+    // countdown before it
+    const left = $derived(job ? (job.vr && !intro ? job.remainingMs : job.phaseRemainingMs) : 0)
 
     // The status only holds the time left in each phase, so the longest time seen in a phase stands for its length.
     let phase = $state<string | null>(null)
@@ -64,7 +71,7 @@
             return
         }
 
-        const current = job.vr ? 'vr' : job.phase
+        const current = intro ? 'intro' : job.vr ? 'vr' : job.phase
 
         if (current !== phase) {
             phase = current

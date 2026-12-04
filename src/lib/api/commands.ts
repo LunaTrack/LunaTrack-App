@@ -352,6 +352,12 @@ export const connectVr = () => call<VrStatus>('connect_vr')
 /** Let go of SteamVR and remove the overlays. */
 export const disconnectVr = () => call<VrStatus>('disconnect_vr')
 
+/** Turn the preview on or off: the dot grid with each eye's live gaze in the headset. */
+export const setVrPreview = (on: boolean) => call<VrStatus>('set_vr_preview', { on })
+
+/** Show the last check's result in the headset for a few seconds. */
+export const showVrCheck = () => call<void>('show_vr_check')
+
 /** Switch the developer test overlay. */
 export const setVrTest = (test: VrTest) => call<VrStatus>('set_vr_test', { test })
 

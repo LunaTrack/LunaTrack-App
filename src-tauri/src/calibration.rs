@@ -37,8 +37,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use calib::{
-    Action, AutoMethod, Calibration, Engine, Global, ItemCalib, Job, JobKind, JobStatus, JobStep,
-    Layout, MapMode, Outputs, RawSource, SynthSource,
+    Action, AutoMethod, AxisKey, Calibration, Engine, Global, ItemCalib, Job, JobKind, JobStatus,
+    JobStep, Layout, MapMode, Outputs, RawSource, SynthSource,
 };
 use serde::{Deserialize, Serialize};
 use tauri::ipc::Channel;
@@ -335,6 +335,9 @@ struct Inner {
 
     /// `(time, duration in microseconds)` of the ticks in the stats window.
     tick_samples: VecDeque<(f64, u32)>,
+
+    /// Each eye's final gaze at the last tick; see [`CalibrationService::gaze`].
+    gaze: [Option<[f32; 2]>; 2],
 }
 
 /// State shared by the service handle and the runtime thread.
@@ -357,6 +360,7 @@ struct Shared {
 pub type OutputSink = Arc<dyn Fn(&Outputs) + Send + Sync>;
 
 /// Handle to the calibration state; cheap to share between commands.
+#[derive(Clone)]
 pub struct CalibrationService {
     shared: Arc<Shared>,
 }
@@ -411,10 +415,19 @@ impl CalibrationService {
                     sim_rate_hz: DEFAULT_SIM_RATE_HZ,
                     input_source: InputSource::Tracking,
                     tick_samples: VecDeque::new(),
+                    gaze: [None; 2],
                 }),
                 output_sink: OnceLock::new(),
             }),
         }
+    }
+
+    /// Each eye's gaze (left, right) as the avatar got it at the last tick, in output
+    /// units, with the gaze full scale in degrees; `None` for an eye not tracked.
+    pub fn gaze(&self) -> ([Option<[f32; 2]>; 2], f32) {
+        let inner = lock(&self.shared.inner);
+
+        (inner.gaze, inner.calibration.eye.gaze_full_scale_deg)
     }
 
     /// Sets where each tick's outputs go. Only the first call counts.
@@ -974,6 +987,17 @@ impl Runtime {
             if let Some(sink) = shared.output_sink.get() {
                 sink(&outputs);
             }
+
+            inner.gaze = ["left", "right"].map(|side| {
+                let axis = |axis: &str| {
+                    outputs
+                        .get(&AxisKey::new("gaze", side, axis))
+                        .filter(|out| out.active && out.final_value.is_finite())
+                        .map(|out| out.final_value)
+                };
+
+                axis("x").zip(axis("y")).map(|(x, y)| [x, y])
+            });
 
             advance_job(&shared, inner, t, &outputs);
 

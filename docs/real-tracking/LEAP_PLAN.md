@@ -104,6 +104,15 @@ Stop after each one for review. Commit only when asked. Write our own code from 
 
 - After a fit, five random dots measure the error per eye in degrees, shown in the app and in VR, and kept.
 - Preview shows the target dots and the live gaze dots in VR.
+- Done 2026-12-04: the check is the fifth step of the Auto calibrate sequence (`gazeCheck`),
+  five random dots within ±22° by ±16°, 8° apart, measured through the whole calibration
+  (correction, center, map, clamp). Each eye keeps its median and largest miss and the dots.
+  The page shows them under the fit line; the headset shows the dots, where each eye
+  landed and the medians for 6 s after the run, and again on request. The preview draws
+  each eye's final gaze (per eye; no fused dot) over the 13-dot grid, toggled from the
+  gaze item while SteamVR is connected.
+- Added after review: Auto calibrate starts with a 10 s countdown in the headset under a title
+  and three lines of instructions (pixel font, capitals); the quick recenter has none.
 
 ## Order
 

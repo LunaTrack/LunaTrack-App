@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::curve::{MonotoneCubic, Point, normalize_points_in, symmetrize_points};
 use crate::filter::{FilterMode, FilterSettings, FilterTuning};
-use crate::gaze_fit::GazeFit;
+use crate::gaze_fit::{GazeCheck, GazeFit};
 use crate::layout::{Domain, Layout};
 use crate::lid::LidByGaze;
 
@@ -254,6 +254,11 @@ pub struct SideCalib {
     /// learned. It runs before the center and the map.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gaze_fit: Option<GazeFit>,
+
+    /// On a gaze side: how far the gaze landed from the check dots after the last
+    /// VR calibration.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gaze_check: Option<GazeCheck>,
 }
 
 /// Allowed range of the max divergence value, in the item's own units.
@@ -433,6 +438,7 @@ impl ItemCalib {
             }
             side.lid_by_gaze = side.lid_by_gaze.map(LidByGaze::normalized);
             side.gaze_fit = side.gaze_fit.and_then(GazeFit::normalized);
+            side.gaze_check = side.gaze_check.take().and_then(GazeCheck::normalized);
         }
 
         self

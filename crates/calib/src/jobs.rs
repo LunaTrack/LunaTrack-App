@@ -5,10 +5,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::curve::MonotoneCubic;
 use crate::engine::{AxisKey, EYE_SIDES, EYELID_ITEM, GAZE_ITEM, Outputs};
-use crate::gaze_fit::{self, DotSample, EyeFit};
+use crate::gaze_fit::{self, CheckDot, DotSample, EyeFit, GazeCheck};
 use crate::layout::{Axis, Domain, Item};
 use crate::lid;
-use crate::params::{AxisParams, Global, ItemCalib, MapMode};
+use crate::params::{AxisParams, Global, ItemCalib, MapMode, SideCalib};
 
 /// Window the recenter job averages over at the end of its countdown.
 pub const RECENTER_SAMPLE_WINDOW_SEC: f64 = 0.25;
@@ -45,6 +45,9 @@ pub const MIN_EYELID_SAMPLES: usize = 5;
 /// span about 0 to 0.4, so this rejects a lid that never really closed.
 pub const MIN_EYELID_SPAN: f32 = 0.03;
 
+/// Fewest check dots an eye needs for a check.
+pub const MIN_CHECK_DOTS: usize = 3;
+
 /// Fewest samples a dot needs, after the blinks and outliers are out.
 pub const MIN_DOT_SAMPLES: usize = 5;
 
@@ -79,6 +82,10 @@ pub enum JobKind {
 
     /// Fits the gaze to dots shown at known angles in a VR headset.
     GazeDots,
+
+    /// Measures how far the gaze lands from dots shown in a VR headset, through the
+    /// whole calibration. Changes nothing but the stored check.
+    GazeCheck,
 
     /// The gaze's automatic calibration in a VR headset: a sequence of the jobs
     /// above (recenter, look-around, dots, recenter), applied together at the end.
@@ -284,7 +291,7 @@ impl Job {
                 unit_targets(item)?,
             ),
             JobKind::Expression => (EXPRESSION_SEC, targets_where(item, |_| true)),
-            JobKind::GazeDots => return Err(JobError::NoDots),
+            JobKind::GazeDots | JobKind::GazeCheck => return Err(JobError::NoDots),
             JobKind::GazeAuto => return Err(JobError::BadSequence),
         };
 
@@ -378,6 +385,29 @@ impl Job {
         full_scale_deg: f32,
         t: f64,
     ) -> Result<Self, JobError> {
+        Self::start_dot_job(JobKind::GazeDots, item, base, dots, full_scale_deg, t)
+    }
+
+    /// Starts a [`JobKind::GazeCheck`] job: like [`Self::start_dots`], but it measures
+    /// the calibration instead of fitting one.
+    pub fn start_check(
+        item: &Item,
+        base: &ItemCalib,
+        dots: Vec<DotWindow>,
+        full_scale_deg: f32,
+        t: f64,
+    ) -> Result<Self, JobError> {
+        Self::start_dot_job(JobKind::GazeCheck, item, base, dots, full_scale_deg, t)
+    }
+
+    fn start_dot_job(
+        kind: JobKind,
+        item: &Item,
+        base: &ItemCalib,
+        dots: Vec<DotWindow>,
+        full_scale_deg: f32,
+        t: f64,
+    ) -> Result<Self, JobError> {
         let end = dots
             .iter()
             .map(|dot| dot.to)
@@ -388,7 +418,7 @@ impl Job {
         }
 
         Ok(Self {
-            kind: JobKind::GazeDots,
+            kind,
             item: item.id.clone(),
             started: t,
             duration: end - t,
@@ -453,7 +483,7 @@ impl Job {
             self.collect_lid_samples(outputs);
         }
 
-        if self.kind == JobKind::GazeDots {
+        if matches!(self.kind, JobKind::GazeDots | JobKind::GazeCheck) {
             self.collect_dot_ticks(t, outputs);
         }
 
@@ -538,9 +568,11 @@ impl Job {
                 count: count as u32,
             };
             let step = &mut self.stages[index];
+            let waiting = t < step.started;
 
-            // Between steps nothing is collected; the wait counts as a countdown.
-            let status = if t < step.started {
+            // Before a step nothing is collected; the wait counts as a countdown. It
+            // reports no stage, so a lead-in before the first step reads as one.
+            let status = if waiting {
                 Some(JobStatus {
                     kind: step.kind,
                     item: step.item.clone(),
@@ -582,7 +614,7 @@ impl Job {
                     kind: self.kind,
                     remaining_ms: millis((self.end() - t).max(0.0)),
                     vr: self.vr,
-                    stage: Some(stage),
+                    stage: (!waiting).then_some(stage),
                     ..status
                 });
             }
@@ -610,7 +642,7 @@ impl Job {
             JobKind::LookAround | JobKind::Expression | JobKind::GazeAuto => {
                 (JobPhase::Recording, self.end())
             }
-            JobKind::GazeDots => {
+            JobKind::GazeDots | JobKind::GazeCheck => {
                 // Recording inside a capture window, waiting for the next one otherwise.
                 match self.dots.iter().find(|dot| t < dot.to) {
                     Some(dot) if t >= dot.from => (JobPhase::Recording, dot.to),
@@ -637,6 +669,9 @@ impl Job {
     fn finish(&self) -> Result<ItemCalib, String> {
         if self.kind == JobKind::GazeDots {
             return self.finish_dots();
+        }
+        if self.kind == JobKind::GazeCheck {
+            return Ok(self.finish_check());
         }
 
         let mut calib = self.base.clone();
@@ -686,7 +721,7 @@ impl Job {
                     params.center = center;
                     params.range = range;
                 }
-                JobKind::GazeDots | JobKind::GazeAuto => {
+                JobKind::GazeDots | JobKind::GazeCheck | JobKind::GazeAuto => {
                     unreachable!("finished by finish_dots or the sequence")
                 }
                 JobKind::Expression => {
@@ -716,10 +751,12 @@ impl Job {
                 .iter()
                 .filter(|target| !target.samples.is_empty())
             {
-                if let Some(side) = calib.sides.get_mut(&target.side)
-                    && side.gaze_fit.take().is_some()
-                {
-                    side.mode = MapMode::Simple;
+                if let Some(side) = calib.sides.get_mut(&target.side) {
+                    side.gaze_check = None;
+
+                    if side.gaze_fit.take().is_some() {
+                        side.mode = MapMode::Simple;
+                    }
                 }
             }
 
@@ -751,6 +788,59 @@ impl Job {
                 });
             }
         }
+    }
+
+    /// Measures each eye's gaze through the base calibration at the dots. An eye
+    /// with fewer than [`MIN_CHECK_DOTS`] usable dots gets no check. A check never
+    /// fails: the calibration it measures is good or bad either way.
+    fn finish_check(&self) -> ItemCalib {
+        let mut calib = self.base.clone();
+
+        for (index, side) in EYE_SIDES.iter().enumerate() {
+            let Some(side_calib) = calib.sides.get_mut(*side) else {
+                continue;
+            };
+
+            let open = open_ticks(&self.dot_ticks[index]);
+            let dots: Vec<CheckDot> = self
+                .dots
+                .iter()
+                .enumerate()
+                .filter_map(|(window, dot)| {
+                    let gaze: Vec<[f32; 2]> = open
+                        .iter()
+                        .filter(|tick| tick.window == window)
+                        .map(|tick| tick.gaze)
+                        .collect();
+
+                    dot_median(&gaze).map(|raw| CheckDot {
+                        target: dot.targets[index],
+                        got: gaze_output(side_calib, raw),
+                    })
+                })
+                .collect();
+
+            if dots.len() < MIN_CHECK_DOTS {
+                continue;
+            }
+
+            let mut misses: Vec<f32> = dots
+                .iter()
+                .map(|dot| {
+                    (dot.got[0] - dot.target[0]).hypot(dot.got[1] - dot.target[1])
+                        * self.full_scale_deg
+                })
+                .collect();
+            misses.sort_by(f32::total_cmp);
+
+            side_calib.gaze_check = Some(GazeCheck {
+                median_deg: percentile(&misses, 0.5),
+                max_deg: misses.last().copied().unwrap_or(0.0),
+                dots,
+            });
+        }
+
+        calib
     }
 
     /// Fits each eye's gaze to the dots. An eye without samples keeps what it has;
@@ -936,6 +1026,19 @@ fn dot_median(gaze: &[[f32; 2]]) -> Option<[f32; 2]> {
     }))
 }
 
+/// The gaze output of raw gaze `raw` through a side's calibration: correction,
+/// center, map and clamp, as the engine runs them without the filter.
+fn gaze_output(side: &SideCalib, raw: [f32; 2]) -> [f32; 2] {
+    let corrected = side.gaze_fit.map_or(raw, |fit| fit.apply(raw));
+
+    [0, 1].map(|a| {
+        let fallback = AxisParams::default_for(Domain::Signed);
+        let params = side.axes.get(["x", "y"][a]).unwrap_or(&fallback);
+
+        params.evaluate(Domain::Signed, side.mode, corrected[a] - params.center)
+    })
+}
+
 /// Stores one eye's dot fit in `calib`: the correction, a graph map through its
 /// curves with no center, and the lid model learned on the open ticks.
 fn apply_dot_fit(
@@ -949,6 +1052,9 @@ fn apply_dot_fit(
 
     side_calib.mode = MapMode::Graph;
     side_calib.gaze_fit = Some(fit.stage_a);
+
+    // A check of the old fit says nothing about this one.
+    side_calib.gaze_check = None;
 
     for (axis, curve) in ["x", "y"].iter().zip(&fit.curves) {
         let params = side_calib

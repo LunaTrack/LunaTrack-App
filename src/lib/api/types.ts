@@ -500,6 +500,21 @@ export interface SideCalib {
     lidByGaze?: LidByGaze | null
     /** Gaze sides only: the 2D correction the VR dot calibration learned, applied before the center. */
     gazeFit?: GazeFit | null
+    /** Gaze sides only: how far the gaze landed from the check dots after the last VR calibration. */
+    gazeCheck?: GazeCheck | null
+}
+
+/** How far one eye's gaze landed from the check dots, through the whole calibration (`calib::GazeCheck`). */
+export interface GazeCheck {
+    medianDeg: number
+    maxDeg: number
+    dots: CheckDot[]
+}
+
+/** One check dot: its target and where the gaze landed, in output units. */
+export interface CheckDot {
+    target: [number, number]
+    got: [number, number]
 }
 
 /** One eye's gaze correction from the VR dot calibration (`calib::GazeFit`). */
@@ -611,7 +626,7 @@ export interface LayoutInfo {
 }
 
 /** What a job does. */
-export type JobKind = 'recenter' | 'lookAround' | 'eyelid' | 'expression' | 'gazeDots' | 'gazeAuto'
+export type JobKind = 'recenter' | 'lookAround' | 'eyelid' | 'expression' | 'gazeDots' | 'gazeCheck' | 'gazeAuto'
 
 /** A gaze calibration guided in the headset (argument of `start_vr_calibration`): the quick recenter or the whole sequence. */
 export type VrCalibration = 'recenter' | 'auto'
@@ -885,6 +900,8 @@ export interface VrStatus {
     /** The distance between the eyes SteamVR reports, while connected. */
     ipdMm: number | null
     test: VrTest
+    /** Whether the preview shows the dot grid and each eye's live gaze in the headset. */
+    preview: boolean
     /** Why the last connect or overlay call failed, until the next one succeeds. */
     error: string | null
     /** Whether the app connects by itself whenever SteamVR runs; a disconnect turns it off until the next connect. */
