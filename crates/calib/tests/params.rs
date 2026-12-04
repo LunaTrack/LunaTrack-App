@@ -114,6 +114,7 @@ fn resolve_keeps_unknown_entries() {
                 mode: MapMode::Graph,
                 axes: [("legacy".to_owned(), old)].into(),
                 lid_by_gaze: None,
+                gaze_fit: None,
             },
         );
 

@@ -779,11 +779,14 @@ fn eye_settings_apply_persist_and_normalize() {
             max_converge_x: 9.0,
             max_gap_y: 0.2,
         },
+        gaze_full_scale_deg: 99.0,
     };
 
     let calibration = service
         .edit(CalibrationEdit::Eye { eye }, true)
         .expect("edits");
+
+    assert_eq!(calibration.eye.gaze_full_scale_deg, 60.0);
 
     assert_eq!(calibration.eye.gaze_mode, GazeMode::Fused);
     assert_eq!(calibration.eye.divergence_clamp.max_converge_x, 2.0);

@@ -124,12 +124,13 @@ describe('applyEdit', () => {
         expect(global.global.engineRateHz).toBe(90)
     })
 
-    it('applies the eye settings, clamping the divergence limits into range', () => {
+    it('applies the eye settings, clamping the divergence limits and the full scale into range', () => {
         // The backend clamps the limits and replaces a non-finite one with its default, so the preview does too.
         const eye: EyeSettings = {
             gazeMode: 'dominant',
             dominantEye: 'right',
-            divergenceClamp: { enabled: false, maxConvergeX: 5, maxGapY: Number.NaN }
+            divergenceClamp: { enabled: false, maxConvergeX: 5, maxGapY: Number.NaN },
+            gazeFullScaleDeg: 90
         }
         const next = applyEdit(base, { kind: 'eye', eye })
 
@@ -140,6 +141,7 @@ describe('applyEdit', () => {
             maxConvergeX: 2,
             maxGapY: DEFAULT_EYE.divergenceClamp.maxGapY
         })
+        expect(next.eye.gazeFullScaleDeg).toBe(60)
         expect(base.eye).toEqual(DEFAULT_EYE)
     })
 

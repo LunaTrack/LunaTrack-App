@@ -207,6 +207,41 @@ impl Vr {
         Self::start(api).inspect_err(|_| CONNECTED.store(false, Ordering::SeqCst))
     }
 
+    /// Connects as an overlay app only when SteamVR is already running; `None` when
+    /// it isn't, and then nothing is started.
+    ///
+    /// An overlay app's connect starts SteamVR, so a background connect, which
+    /// fails without a running SteamVR, checks first and is let go of again.
+    pub fn connect_if_running() -> Result<Option<Self>, VrError> {
+        let api = api()?;
+
+        // SAFETY: reads the registry and the runtime path file only.
+        if !unsafe { (api.is_runtime_installed)() } {
+            return Ok(None);
+        }
+
+        if CONNECTED.swap(true, Ordering::SeqCst) {
+            return Err(VrError::AlreadyConnected);
+        }
+
+        let mut error = ffi::NO_ERROR;
+
+        // SAFETY: as in `start`; a background app never starts the runtime.
+        unsafe { (api.init)(&mut error, ffi::APPLICATION_BACKGROUND, std::ptr::null()) };
+        if error != ffi::NO_ERROR {
+            CONNECTED.store(false, Ordering::SeqCst);
+
+            return Ok(None);
+        }
+
+        // SAFETY: the background init above succeeded.
+        unsafe { (api.shutdown)() };
+
+        Self::start(api)
+            .map(Some)
+            .inspect_err(|_| CONNECTED.store(false, Ordering::SeqCst))
+    }
+
     /// The part of [`Self::connect`] after the checks.
     fn start(api: &'static Api) -> Result<Self, VrError> {
         let mut error = ffi::NO_ERROR;

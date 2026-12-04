@@ -13,6 +13,10 @@ use libloading::Library;
 /// `VRApplication_Overlay`: the app only draws overlays and never renders a scene.
 pub const APPLICATION_OVERLAY: i32 = 2;
 
+/// `VRApplication_Background`: connects only to a SteamVR that is already running,
+/// and fails otherwise instead of starting it.
+pub const APPLICATION_BACKGROUND: i32 = 3;
+
 /// `VRInitError_None` and `VROverlayError_None`.
 pub const NO_ERROR: i32 = 0;
 

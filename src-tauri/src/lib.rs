@@ -19,6 +19,7 @@ pub mod state;
 pub mod steamvr;
 pub mod tracking;
 pub mod update;
+pub mod vr_calibration;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -273,6 +274,7 @@ pub fn run() {
         commands::watch_calibration,
         commands::unwatch_calibration,
         commands::start_calibration_job,
+        commands::start_vr_calibration,
         commands::cancel_calibration_job,
         commands::undo_calibration_job,
         commands::set_sim_tracker_rate,
@@ -344,6 +346,7 @@ pub fn run() {
         commands::watch_calibration,
         commands::unwatch_calibration,
         commands::start_calibration_job,
+        commands::start_vr_calibration,
         commands::cancel_calibration_job,
         commands::undo_calibration_job,
         commands::set_sim_tracker_rate,

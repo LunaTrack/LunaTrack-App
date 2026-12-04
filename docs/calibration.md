@@ -9,15 +9,16 @@ A tracker reports raw numbers, and every face is different. Calibration makes th
 Each axis of each side (for example gaze `x` of the left eye) runs through the same stages:
 
 ```text
-raw ──► minus center ──► map ──► filter ──► L/R sync ──► clamp ──► final
- │                                 │                                  │
- input rate                        engine rate                drives the avatar
-                                   (default 60 Hz)
+raw ──► (gaze fit) ──► minus center ──► map ──► filter ──► L/R sync ──► clamp ──► final
+ │                                                │                                  │
+ input rate                                       engine rate                drives the avatar
+                                                  (default 60 Hz)
 ```
 
 | Stage | What it does |
 | --- | --- |
 | Raw | The newest sample from the source. It arrives at the input rate, which is independent of the engine rate. |
+| Gaze fit | Gaze only, with a fit from the VR dot calibration: corrects the eye's raw `(x, y)` together, `u = c0·x + c1·y + c2·x·y + c3` per axis on the normalized raw gaze (section 5.3, VR dot calibration). It needs both axes, so it runs on the frame before the axes split; a frame with one axis uses the other's previous sample. The outputs show `raw` (the source's) and `corrected`. |
 | Lid stage | Eyelids only, with a lid model from the gaze look-around: moves the raw lid for the open level at the eye's gaze (section 5.3, eyelid open level by gaze). |
 | Minus center | Subtracts `center`. Only axes with `centerable: true` have a center; others pass through. |
 | Map | Turns the centered value into the output domain, by the side's mode (below). Center and map run when a sample arrives, with the calibration of that moment, so the filter gets each sample at its own time. A calibration edit reaches the samples after it, and the filter glides over. |
@@ -226,6 +227,7 @@ The user's calibration lives in `calibration.json` in the state directory. It is
         "<side id>": {
           "mode": "simple" | "graph",
           "lidByGaze": { up, upSquared, side },   // gaze sides only, optional
+          "gazeFit": { mean, scale, x: [c0..c3], y: [c0..c3], rmsDeg, dotsUsed, dotsTotal },   // gaze sides only, optional
           "axes": {
             "<axis id>": { filter, center, range: [lo, hi], curve: [{x, y}, ...], clamp: [lo, hi], symmetric }
           }
@@ -310,12 +312,14 @@ Only the watched item is sent. A new `watch_calibration` replaces the old watche
 
 ### 5.3 Jobs
 
-One job runs at a time. A job is started on an item for a kind, and the item must offer the matching action in the layout. Jobs read the `raw` values of the item's centerable axes on every tick. They are unfiltered, and the fits use means, medians and percentiles, which the noise doesn't move much.
+One job runs at a time. A job is started on an item for a kind, and the item must offer the matching action in the layout (the VR calibrations in section 5.3 start their jobs without one). Jobs read the `raw` values of the item's centerable axes on every tick. A gaze recenter puts each tick's raw pair through the gaze fit of the calibration it started from, so it moves the center under that fit (also inside a sequence, where the fit is the one the steps before found). They are unfiltered, and the fits use means, medians and percentiles, which the noise doesn't move much.
 
 | Kind | Duration | Result |
 | --- | --- | --- |
 | `recenter` | `recenterDelaySec`. The phase is `countdown`, then `recording` for the last 0.25 s. | `center` becomes the mean of the raw value over the last 0.25 s. Skips inactive axes. Fails with "no samples received" if there were none on any axis. |
-| `lookAround` | `autoCalibrateSec`, always `recording`. | `center` is the median. `range` is the 2nd and 98th percentile minus the center. Fails with "not enough samples" below 10 samples, or "not enough movement on side/axis" when the spread is under 0.05. On the gaze item it also learns each eye's lid model (section 5.3, eyelid open level by gaze). |
+| `lookAround` | `autoCalibrateSec`, always `recording`. | `center` is the median. `range` is the 2nd and 98th percentile minus the center. Fails with "not enough samples" below 10 samples, or "not enough movement on side/axis" when the spread is under 0.05. On the gaze item it also learns each eye's lid model (section 5.3, eyelid open level by gaze), and drops a side's dot fit, putting that side back in Simple mode, since it measured the raw gaze. |
+| `gazeDots` | Until the last dot's capture ends; `recording` inside a capture window, `countdown` between. VR only. | Per eye, a gaze fit and a graph map (section 5.3, VR dot calibration). An eye without samples keeps its calibration; the job fails only when no eye could be fitted, saying why per eye. |
+| `gazeAuto` | The gaze's Auto calibrate, VR only: recenter (2 s), look-around (`autoCalibrateSec`), dots, recenter (2 s), back to back. The status carries `stage: { kind, index, count }` and the phase of the running step; `remainingMs` counts to the end of the whole sequence. | Each step starts from what the one before found; the result is applied once, at the end, with one undo snapshot. A failing step fails the whole sequence and changes nothing. The look-around's lid samples join the dots' when the lid model is fitted; its center and range, and the first recenter's center, are replaced by the dots and the last recenter. |
 
 When a job succeeds:
 
@@ -341,6 +345,20 @@ where `open` is the eyelid range's upper end (the eyelid job's open median, take
 - **Without a model** the open level is constant, as before.
 
 These limits and thresholds are estimates until they are tuned on recordings.
+
+#### VR dot calibration
+
+The look-around maps the range it saw to ±1, which can't undo a camera that sees the eye from below and to the side: there x and y mix, flip and bend. The dot calibration shows 13 dots at known angles in the headset (`docs/vr.md`) and fits, per eye:
+
+- **Targets.** Each eye's angle to the dot at 2 m, from SteamVR's eye positions, over `eye.gazeFullScaleDeg` (default 30, 10 to 60): the output units, +x right, +y up.
+- **Samples.** Raw gaze while the ring is closed on a dot (its capture window). Ticks whose raw lid is under 60% of the eye's median lid are blinks and go. Per dot, samples outside 1.5 IQR of either axis go, and the median is kept; a dot needs 5 samples.
+- **Stage A** (`gazeFit`): `u = c0·x + c1·y + c2·x·y + c3` per axis, on the raw gaze moved by its mean and divided by its spread, by least squares with a small ridge (more on the cross term). While the worst dot misses by more than 2.5 times the RMS and 2°, it is dropped and the fit runs again, down to 8 dots. Fewer than 8 dots, or an eye that didn't move, fails that eye.
+- **Stage B**: per axis, the dots are grouped by target (rows and columns), each group's median stage-A output is paired with its target, neighbours are pooled until they rise, and the ends carry on to ±1. That is the side's graph curve, with `symmetric` off and the side in Graph mode, so the user can still edit it. Fewer than 3 groups leave the straight line.
+- The axes get `center` 0 and `range` ±1, so Simple mode runs on stage A alone. A later recenter moves only the center. The lid model is learned again from the open ticks, with the gaze through both stages. `rmsDeg`, `dotsUsed` and `dotsTotal` report how well the dots land; the calibration page shows them.
+
+Without a fit the gaze is as before. Changing the full scale doesn't refit; run Auto calibrate again.
+
+The gaze's Auto calibrate is this sequence and needs SteamVR; it runs in either page mode and switches the item to Advanced when it succeeds, since the graph fit is only shown there. The other items' Auto calibrate stays a Simple-mode action. The gaze's Recenter button runs the quick VR recenter (1 s) when SteamVR is connected, and the desktop countdown otherwise.
 
 ### 5.4 Stats
 
@@ -372,7 +390,8 @@ All are registered in [`src-tauri/src/lib.rs`](../src-tauri/src/lib.rs) and wrap
 | `watch_calibration` | `item`, `channel` | Nothing. Snapshots arrive on the channel. Replaces any earlier watcher. |
 | `unwatch_calibration` | none | Nothing. Succeeds when nobody watches. |
 | `start_calibration_job` | `item`, `kind` | Nothing. Fails if another job runs, the item does not offer it, or the engine cannot run it. |
-| `cancel_calibration_job` | none | Nothing. |
+| `cancel_calibration_job` | none | Nothing. Also takes down a VR calibration's show. |
+| `start_vr_calibration` | `kind`: `recenter` or `auto` | Nothing. Starts the gaze's quick recenter or its `gazeAuto` sequence, with the show in the headset. Fails if SteamVR isn't connected or another job runs. |
 | `undo_calibration_job` | `item` | The restored `Calibration`. |
 | `set_sim_tracker_rate` | `hz` | Nothing. Clamped to 5..120. |
 | `set_input_source` | `source` | Nothing. `tracking` or `simulated`, not saved. |

@@ -9,6 +9,7 @@
     import SettingBlock from './SettingBlock.svelte'
     import SettingGroup from './SettingGroup.svelte'
     import SettingRow from './SettingRow.svelte'
+    import VrGroup from './VrGroup.svelte'
 
     let error = $state<string | null>(null)
 
@@ -62,6 +63,8 @@
     </SettingGroup>
 
     <EyeSettingsGroup />
+
+    <VrGroup />
 
     <SettingGroup title={m.settings_group_gaze_actions()}>
         <SettingRow label={m.settings_recenter_delay()} hint={m.settings_recenter_delay_hint()}>

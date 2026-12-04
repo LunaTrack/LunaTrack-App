@@ -44,6 +44,16 @@ connection, and the status says disconnected.
 The eye positions are read at connect, again on `VREvent_IpdChanged`, and once a
 second besides, because not every headset driver sends that event.
 
+### Automatic connection
+
+The VR thread connects by itself whenever SteamVR runs, without ever starting it: every
+3 s while disconnected it connects as a background app, which fails unless SteamVR is
+running, lets go, and then connects as the overlay app. After SteamVR closes it waits
+10 s before looking again, so it doesn't catch a SteamVR on its way out. Disconnect in
+Settings → Calibration → SteamVR turns this off until the next Connect, which, as an
+overlay app's connect does, starts SteamVR if needed. The developer test overlay moved
+to its own group in Settings → Developer.
+
 ## Overlays
 
 Every overlay hangs off the HMD (`SetOverlayTransformTrackedDeviceRelative`, device 0),
@@ -110,6 +120,33 @@ after the dot stops: the trail grows, then shrinks away over about a second. One
 256×24 image serves every length; the overlay stretches it with its texel aspect
 and turns it in its own plane to point along the movement. Shorter than it is wide,
 it fades with its length.
+
+## Calibration in the headset
+
+The gaze's calibration runs in the headset (`docs/calibration.md` 5.3). Each run starts
+a calibration job and a show on the VR thread at the same moment of the calibration
+service's clock: the service turns the job's start time into an `Instant`, and the
+thread draws `frame(now − start)`, so the capture windows the job collects in and the
+ring that closes in the headset line up. A finished show stays 0.3 s, then everything
+is hidden; Cancel takes it down at once.
+
+- **Recenter** (the gaze's Recenter button while SteamVR is connected): over the scene,
+  with no backdrop. A dot straight ahead with a 40° ring that closes onto it over 0.75 s,
+  then the 0.25 s the recenter averages.
+- **Auto calibrate**: one `Show::Chain` on the backdrop, after a 0.5 s lead-in:
+  - recenter (2 s, the same large ring);
+  - look-around: `Sweep`, one dot that spirals out from the middle over the first 20%
+    of the time (at most 4 s), circles at the gaze full scale on both axes (a turn per
+    6 s, about 25°/s at 30°), and spirals back. Reaching the full scale makes the
+    look-around's ±1 the same angle the dots use. Its trail ends where the dot was
+    0.15 s before;
+  - the 13 dots from the middle, each captured in its Capture phase. Each eye's target
+    is its own angle to the dot at 2 m, from the eye positions SteamVR reports (read
+    again on IPD changes and every second);
+  - recenter (2 s), the dot gliding back from the last dot while the ring closes.
+
+A chain readies the ring overlays for the largest ring of its parts. Between two parts
+the earlier one holds its last dot.
 
 ## Developer test
 

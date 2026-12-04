@@ -40,6 +40,7 @@ import type {
     TrackingStats,
     UiSettings,
     UpdatePhase,
+    VrCalibration,
     VrStatus,
     VrTest
 } from './types'
@@ -266,6 +267,9 @@ export const unwatchCalibration = () => call<void>('unwatch_calibration')
 
 /** Start a job on an item; only one job runs at a time. */
 export const startCalibrationJob = (item: string, kind: JobKind) => call<void>('start_calibration_job', { item, kind })
+
+/** Start a gaze calibration guided in the headset; SteamVR must be connected. */
+export const startVrCalibration = (kind: VrCalibration) => call<void>('start_vr_calibration', { kind })
 
 /** Abandon the running job without changing the calibration. */
 export const cancelCalibrationJob = () => call<void>('cancel_calibration_job')

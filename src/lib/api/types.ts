@@ -498,6 +498,20 @@ export interface SideCalib {
     axes: Record<string, AxisParams>
     /** Gaze sides only: how that eye's lid open level follows its gaze, learned by the look-around. */
     lidByGaze?: LidByGaze | null
+    /** Gaze sides only: the 2D correction the VR dot calibration learned, applied before the center. */
+    gazeFit?: GazeFit | null
+}
+
+/** One eye's gaze correction from the VR dot calibration (`calib::GazeFit`). */
+export interface GazeFit {
+    mean: [number, number]
+    scale: [number, number]
+    x: [number, number, number, number]
+    y: [number, number, number, number]
+    /** How far the dots kept are from their targets after the whole map, RMS, in degrees. */
+    rmsDeg: number
+    dotsUsed: number
+    dotsTotal: number
 }
 
 /** How an eye's lid open level changes with its gaze, as shares of the level straight ahead. */
@@ -547,6 +561,8 @@ export interface EyeSettings {
     /** The eye that both follow in `dominant` mode. */
     dominantEye: EyeSide
     divergenceClamp: DivergenceClamp
+    /** How many degrees a gaze output of ±1 stands for, 10 to 60. The VR calibration aims its dots with it. */
+    gazeFullScaleDeg: number
 }
 
 /** Engine-wide settings. */
@@ -595,7 +611,17 @@ export interface LayoutInfo {
 }
 
 /** What a job does. */
-export type JobKind = 'recenter' | 'lookAround' | 'eyelid' | 'expression'
+export type JobKind = 'recenter' | 'lookAround' | 'eyelid' | 'expression' | 'gazeDots' | 'gazeAuto'
+
+/** A gaze calibration guided in the headset (argument of `start_vr_calibration`): the quick recenter or the whole sequence. */
+export type VrCalibration = 'recenter' | 'auto'
+
+/** Where a sequence job is: its current step, counted from 0, of `count`. */
+export interface JobStage {
+    kind: JobKind
+    index: number
+    count: number
+}
 
 /** Which part of a job is running. */
 export type JobPhase = 'countdown' | 'recording' | 'keepOpen' | 'closeEyes'
@@ -609,6 +635,10 @@ export interface JobStatus {
     phaseRemainingMs: number
     /** Time until the whole job ends. */
     remainingMs: number
+    /** Whether the job guides the user in the headset. */
+    vr: boolean
+    /** A sequence job only: its current step. */
+    stage?: JobStage
 }
 
 /** Outcome of a finished job, present in snapshots for about a second. */
@@ -625,6 +655,8 @@ export interface AxisOutput {
     axis: string
     /** The newest raw sample. */
     raw: number
+    /** After the VR gaze correction; equals `raw` everywhere else. */
+    corrected: number
     centered: number
     /** After the map (sensitivity or curve), before the filter. */
     mapped: number
@@ -855,4 +887,6 @@ export interface VrStatus {
     test: VrTest
     /** Why the last connect or overlay call failed, until the next one succeeds. */
     error: string | null
+    /** Whether the app connects by itself whenever SteamVR runs; a disconnect turns it off until the next connect. */
+    autoConnect: boolean
 }

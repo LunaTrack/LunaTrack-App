@@ -7,6 +7,7 @@ pub mod curve;
 pub mod engine;
 pub mod eye;
 pub mod filter;
+pub mod gaze_fit;
 pub mod jobs;
 pub mod layout;
 pub mod lid;
@@ -19,7 +20,10 @@ pub use filter::{
     AxisFilter, FilterMode, FilterSettings, FilterTuning, ParamSpec, build, param_specs,
     resolve_params,
 };
-pub use jobs::{Job, JobError, JobKind, JobPhase, JobResult, JobStatus, JobStep};
+pub use gaze_fit::{DotSample, GazeFit};
+pub use jobs::{
+    DotWindow, Job, JobError, JobKind, JobPhase, JobResult, JobStage, JobStatus, JobStep,
+};
 pub use layout::{Action, AutoMethod, Axis, Domain, Group, Item, Layout, LayoutError, Side};
 pub use lid::LidByGaze;
 pub use params::{

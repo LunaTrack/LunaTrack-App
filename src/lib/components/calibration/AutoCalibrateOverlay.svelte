@@ -5,8 +5,14 @@
     import { Button } from '$lib/ui'
     import { beep } from './beep'
 
-    /** The running automatic job (look around, eyelids or an expression); the overlay exists only while there is one. */
+    /**
+     * The running automatic job (look around, eyelids, an expression or the gaze's sequence in the headset); the overlay
+     * exists only while there is one. A recenter counts down on its button instead.
+     */
     const job = $derived(calibration.job && calibration.job.kind !== 'recenter' ? calibration.job : null)
+
+    /** The step of a sequence job, numbered for people. */
+    const step = $derived(job?.stage ? m.calib_vr_step({ index: job.stage.index + 1, count: job.stage.count }) : null)
 
     /** The calibrated item, named while an expression is made so the user knows which one. */
     const item = $derived(job ? calibration.item(job.item) : undefined)
@@ -14,6 +20,15 @@
     /** Title and hint of the current phase. Phases without wording of their own keep the look-around text. */
     const text = $derived.by(() => {
         if (!job) return null
+
+        // In the headset the dot leads, so the text only says where to look, step by step
+        const kind = job.stage?.kind ?? job.kind
+
+        if (job.vr && kind === 'recenter') return { title: m.calib_vr_recenter_title(), hint: m.calib_vr_recenter_hint() }
+        if (job.vr && kind === 'lookAround') {
+            return { title: m.calib_vr_look_around_title(), hint: m.calib_vr_look_around_hint() }
+        }
+        if (job.vr) return { title: m.calib_vr_dots_title(), hint: m.calib_vr_dots_hint() }
 
         if (job.kind === 'expression' && job.phase === 'recording') {
             return { title: m.calib_auto_expression_title(), hint: m.calib_auto_expression_hint() }
@@ -34,6 +49,9 @@
         }
     })
 
+    // A job in the headset switches phase with every dot, so its count and bar run over the whole job
+    const left = $derived(job ? (job.vr ? job.remainingMs : job.phaseRemainingMs) : 0)
+
     // The status only holds the time left in each phase, so the longest time seen in a phase stands for its length.
     let phase = $state<string | null>(null)
     let total = $state(0)
@@ -45,16 +63,19 @@
 
             return
         }
-        if (job.phase !== phase) {
-            phase = job.phase
-            total = job.phaseRemainingMs
-        } else if (job.phaseRemainingMs > total) {
-            total = job.phaseRemainingMs
+
+        const current = job.vr ? 'vr' : job.phase
+
+        if (current !== phase) {
+            phase = current
+            total = left
+        } else if (left > total) {
+            total = left
         }
     })
 
-    const seconds = $derived(job ? Math.max(0, Math.ceil(job.phaseRemainingMs / 1000)) : 0)
-    const progress = $derived(job && total > 0 ? 1 - job.phaseRemainingMs / total : 0)
+    const seconds = $derived(job ? Math.max(0, Math.ceil(left / 1000)) : 0)
+    const progress = $derived(job && total > 0 ? 1 - left / total : 0)
 
     // Eyes closed cannot read the screen, so a beep marks the start of the closing
     let closing = false
@@ -104,6 +125,8 @@
     <div class="overlay" role="alertdialog" aria-modal="true" aria-labelledby="auto-calibrate-title">
         {#if job.kind === 'expression' && item}
             <p class="item">{layoutLabel(item.label)}</p>
+        {:else if step}
+            <p class="item">{step}</p>
         {/if}
 
         <h2 id="auto-calibrate-title">{text.title}</h2>

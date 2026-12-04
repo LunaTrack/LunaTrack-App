@@ -239,11 +239,13 @@ fn job_step_json_shape() {
         phase: JobPhase::Recording,
         remaining_ms: 1500,
         phase_remaining_ms: 900,
+        vr: false,
+        stage: None,
     };
 
     assert_eq!(
         serde_json::to_value(JobStep::Running(status)).expect("json"),
-        serde_json::json!({"state":"running","kind":"lookAround","item":"gaze","phase":"recording","remainingMs":1500,"phaseRemainingMs":900})
+        serde_json::json!({"state":"running","kind":"lookAround","item":"gaze","phase":"recording","remainingMs":1500,"phaseRemainingMs":900,"vr":false})
     );
     assert_eq!(
         serde_json::to_value(JobStep::Failed {

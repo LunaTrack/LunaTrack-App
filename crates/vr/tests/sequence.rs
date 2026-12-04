@@ -144,3 +144,22 @@ fn an_empty_sequence_is_done() {
     assert_eq!(s.frame(0.0).phase, Phase::Done);
     assert_eq!(s.duration_s(), 0.0);
 }
+
+#[test]
+fn the_sweep_spirals_out_circles_and_comes_back() {
+    // Property: the sweep starts and ends in the middle, reaches its full size in
+    // between on both axes, and stays inside it.
+    use vr::sequence::Sweep;
+
+    let sweep = Sweep::new(Angles::new(30.0, 20.0), 20.0);
+    let points: Vec<Angles> = (0..=2000).map(|k| sweep.at(k as f32 / 100.0)).collect();
+    let max = |f: fn(&Angles) -> f32| points.iter().map(f).fold(0.0, f32::max);
+
+    assert_eq!(sweep.at(0.0), Angles::new(0.0, 0.0));
+    assert!(sweep.at(20.0).yaw_deg.abs() < 1e-3 && sweep.at(20.0).pitch_deg.abs() < 1e-3);
+    assert!(max(|a| a.yaw_deg.abs()) > 29.9 && max(|a| a.yaw_deg.abs()) <= 30.0);
+    assert!(max(|a| a.pitch_deg.abs()) > 19.9 && max(|a| a.pitch_deg.abs()) <= 20.0);
+    assert_eq!(sweep.frame(10.0).phase, Phase::Capture);
+    assert_eq!(sweep.frame(20.0).phase, Phase::Done);
+    assert_ne!(sweep.frame(10.0).tail, sweep.frame(10.0).at);
+}

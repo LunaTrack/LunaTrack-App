@@ -38,6 +38,7 @@ use crate::steamvr::{VrService, VrStatus, VrTest};
 use crate::tracking::{
     LandmarksView, RecordingStateView, TrackingService, TrackingStateView, TrackingStatsView,
 };
+use crate::vr_calibration::{self, VrCalibration};
 use tracking::adapter::{ModelKind, TrackingSlot};
 use tracking::osc::OutputSettings;
 use tracking::store::Processor;
@@ -625,12 +626,27 @@ pub async fn start_calibration_job(
     Ok(state.calibration().start_job(&item, kind)?)
 }
 
-/// Abandons the running job without changing the calibration.
+/// Abandons the running job without changing the calibration, and takes down
+/// its show in the headset.
 #[tauri::command]
-pub async fn cancel_calibration_job(state: State<'_, AppState>) -> CommandResult<()> {
+pub async fn cancel_calibration_job(
+    state: State<'_, AppState>,
+    vr: State<'_, VrService>,
+) -> CommandResult<()> {
     state.calibration().cancel_job();
+    vr.stop_show().await;
 
     Ok(())
+}
+
+/// Starts a gaze calibration guided in the headset; SteamVR must be connected.
+#[tauri::command]
+pub async fn start_vr_calibration(
+    state: State<'_, AppState>,
+    vr: State<'_, VrService>,
+    kind: VrCalibration,
+) -> CommandResult<()> {
+    Ok(vr_calibration::start(state.calibration(), &vr, kind).await?)
 }
 
 /// Restores `item` to its calibration before the last job.

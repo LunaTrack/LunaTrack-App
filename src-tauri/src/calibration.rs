@@ -655,6 +655,21 @@ impl CalibrationService {
             return Err(format!("item {item:?} does not offer {kind:?}"));
         }
 
+        self.start_job_with(item, kind, |layout_item, base, calibration| {
+            Job::start(kind, layout_item, base, &calibration.global, t)
+        })
+    }
+
+    /// Starts the job `make` builds on `item`, from the item, its calibration and
+    /// the whole calibration. Unlike [`Self::start_job_at`] it doesn't ask the
+    /// layout, so the VR calibration can run jobs no action names.
+    pub fn start_job_with(
+        &self,
+        item: &str,
+        kind: JobKind,
+        make: impl FnOnce(&calib::Item, &ItemCalib, &Calibration) -> Result<Job, calib::JobError>,
+    ) -> Result<(), String> {
+        let layout_item = self.shared.require_item(item)?;
         let mut inner = lock(&self.shared.inner);
         if let Some(active) = &inner.job {
             return Err(format!(
@@ -669,8 +684,8 @@ impl CalibrationService {
             .get(item)
             .cloned()
             .unwrap_or_default();
-        let job = Job::start(kind, layout_item, &base, &inner.calibration.global, t)
-            .map_err(|error| error.to_string())?;
+        let job =
+            make(layout_item, &base, &inner.calibration).map_err(|error| error.to_string())?;
 
         inner.recent = None;
         inner.job = Some(ActiveJob {

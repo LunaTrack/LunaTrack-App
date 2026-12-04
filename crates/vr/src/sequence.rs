@@ -265,3 +265,72 @@ fn glide(from: Angles, to: Angles, share: f32) -> Angles {
         from.pitch_deg + (to.pitch_deg - from.pitch_deg) * share,
     )
 }
+
+/// The guided look-around: the dot spirals out from the middle, circles at full
+/// reach, and spirals back in, so the eye covers its whole range evenly.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Sweep {
+    /// How far the circle reaches, to the side and up and down.
+    pub reach: Angles,
+
+    pub duration_s: f32,
+
+    /// One turn of the circle. Slow enough for the eye to follow smoothly.
+    pub turn_s: f32,
+
+    /// The spiral out at the start and back in at the end.
+    pub ramp_s: f32,
+
+    /// How far behind the dot the trail ends.
+    pub trail_lag_s: f32,
+}
+
+impl Sweep {
+    /// A sweep of `duration_s` reaching `reach`, with the default pace.
+    pub fn new(reach: Angles, duration_s: f32) -> Self {
+        let duration_s = if duration_s.is_finite() {
+            duration_s.max(0.0)
+        } else {
+            0.0
+        };
+
+        Self {
+            reach,
+            duration_s,
+            // About 25°/s at a 30° reach, which the eye follows without jumps.
+            turn_s: 6.0,
+            ramp_s: (duration_s * 0.2).min(4.0),
+            trail_lag_s: 0.15,
+        }
+    }
+
+    /// Where the dot is `t` seconds in; the middle before the start and after the end.
+    pub fn at(&self, t: f32) -> Angles {
+        let t = if t.is_finite() {
+            t.clamp(0.0, self.duration_s)
+        } else {
+            0.0
+        };
+        let radius = share(t, self.ramp_s).min(share(self.duration_s - t, self.ramp_s));
+        let angle = std::f32::consts::TAU * t / self.turn_s.max(0.1);
+
+        Angles::new(
+            self.reach.yaw_deg * radius * angle.cos(),
+            self.reach.pitch_deg * radius * angle.sin(),
+        )
+    }
+
+    /// What to draw `t` seconds after the start.
+    pub fn frame(&self, t: f32) -> Frame {
+        let done = t.is_nan() || t >= self.duration_s;
+
+        Frame {
+            index: 0,
+            phase: if done { Phase::Done } else { Phase::Capture },
+            at: self.at(t),
+            tail: self.at(t - self.trail_lag_s),
+            ring_deg: None,
+            progress: share(t, self.duration_s),
+        }
+    }
+}

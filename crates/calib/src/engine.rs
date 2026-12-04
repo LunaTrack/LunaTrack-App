@@ -1,11 +1,14 @@
 //! The calibration engine: raw samples in, calibrated values out.
 //!
-//! Per axis: raw -> minus center -> map -> filter -> clamp, then the two
-//! sides of an item may be blended. Raw samples arrive through [`Engine::ingest`]
+//! Per axis: raw -> (gaze correction) -> minus center -> map -> filter -> clamp,
+//! then the two sides of an item may be blended. The gaze correction is the 2D
+//! one a VR dot calibration learns (see [`crate::gaze_fit`]); it needs both gaze
+//! axes of an eye, so it runs on the frame before the axes split up. Raw samples arrive through [`Engine::ingest`]
 //! at the input rate and are mapped there, so the filter sees each sample at the
 //! time it arrived, in output units; [`Engine::tick`] evaluates everything at the
 //! engine rate.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
 use std::sync::Arc;
@@ -108,6 +111,11 @@ pub struct AxisOutput {
     /// The newest raw sample.
     pub raw: f32,
 
+    /// After the gaze correction; equals `raw` on every other axis and on a gaze
+    /// without one. Centers are measured on this.
+    #[serde(default)]
+    pub corrected: f32,
+
     /// After subtracting the center (equals `raw` if not centerable).
     pub centered: f32,
 
@@ -139,6 +147,7 @@ impl Default for AxisOutput {
     fn default() -> Self {
         Self {
             raw: 0.0,
+            corrected: 0.0,
             centered: 0.0,
             mapped: 0.0,
             value: 0.0,
@@ -225,8 +234,11 @@ struct Slot {
     /// Settings the current filter was built from; `None` before the first tick.
     applied: Option<FilterSettings>,
 
-    /// The newest raw sample, mapped and replayed into a rebuilt filter.
+    /// The newest corrected sample, mapped and replayed into a rebuilt filter.
     last_raw: Option<(f32, f64)>,
+
+    /// The newest sample as the source gave it, before the gaze correction.
+    last_source: Option<f32>,
 
     /// Used when the calibration has no entry for this axis. Shared, so a slot
     /// can lend it to itself without a copy.
@@ -252,6 +264,7 @@ impl Slot {
     fn reset_filter(&mut self) {
         self.applied = None;
         self.last_raw = None;
+        self.last_source = None;
     }
 
     /// Builds the filter again when its settings changed, from the newest
@@ -314,13 +327,15 @@ impl Slot {
         (centered, mapped)
     }
 
-    /// Maps raw sample `x` that arrived at time `t`, feeds it to the filter and
-    /// returns the mapped value.
+    /// Maps sample `x` that arrived at time `t`, corrected from `source`, feeds it to
+    /// the filter and returns the mapped value.
     ///
     /// A later calibration edit doesn't redo the samples already in the filter;
     /// the next samples carry it, and the filter glides over.
+    #[allow(clippy::too_many_arguments)]
     fn ingest(
         &mut self,
+        source: f32,
         x: f32,
         t: f64,
         global: &Global,
@@ -336,6 +351,7 @@ impl Slot {
 
         self.filter.ingest(mapped, t);
         self.last_raw = Some((x, t));
+        self.last_source = Some(source);
 
         mapped
     }
@@ -355,8 +371,9 @@ impl Slot {
         self.sync_filter(global, params, mode);
 
         // Before the first sample the stages show what a raw 0 would give.
-        let raw = self.last_raw.map_or(0.0, |(x, _)| x);
-        let (centered, mapped) = self.map(raw, params, mode);
+        let corrected = self.last_raw.map_or(0.0, |(x, _)| x);
+        let raw = self.last_source.unwrap_or(corrected);
+        let (centered, mapped) = self.map(corrected, params, mode);
         let value = if self.last_raw.is_some() {
             self.filter.output(t)
         } else {
@@ -366,6 +383,7 @@ impl Slot {
 
         AxisOutput {
             raw,
+            corrected,
             centered,
             mapped,
             value,
@@ -437,6 +455,7 @@ impl Engine {
                         filter: build(FilterMode::None, &FilterSettings::default().tuning, false),
                         applied: None,
                         last_raw: None,
+                        last_source: None,
                         fallback: Arc::new(AxisParams::default_for(axis.domain)),
                         curve: None,
                         clamp: axis.domain.range().into(),
@@ -525,7 +544,10 @@ impl Engine {
     /// Feeds raw samples that arrived at time `t` (seconds), mapped with
     /// `calibration`. Keys the layout does not have, and axes that are inactive,
     /// are ignored.
-    pub fn ingest(&mut self, frame: &RawFrame, t: f64, calibration: &Calibration) {
+    pub fn ingest(&mut self, source: &RawFrame, t: f64, calibration: &Calibration) {
+        let frame = self.correct_gaze(source, calibration);
+        let frame = frame.as_ref();
+
         // The lids' open levels come from this frame's gaze, so the gaze goes first.
         if let Some(eye) = self.eye_slots {
             self.update_lid_stage(&eye, frame, calibration);
@@ -540,7 +562,8 @@ impl Engine {
                 }
 
                 let (params, mode) = params_of(calibration, key);
-                let mapped = slot.ingest(x, t, &calibration.global, params, mode);
+                let raw = source.get(key).unwrap_or(x);
+                let mapped = slot.ingest(raw, x, t, &calibration.global, params, mode);
 
                 if let Some(side) = self
                     .eye_slots
@@ -550,6 +573,54 @@ impl Engine {
                 }
             }
         }
+    }
+
+    /// `frame` with each eye's gaze corrected by its side's gaze fit, or `frame`
+    /// itself when no eye has one.
+    ///
+    /// The fit needs x and y together. When a frame brings only one of them, the
+    /// other is the newest one before it. Only the axes the frame brought are set,
+    /// so an axis isn't fed a sample that didn't arrive.
+    fn correct_gaze<'a>(
+        &self,
+        frame: &'a RawFrame,
+        calibration: &Calibration,
+    ) -> Cow<'a, RawFrame> {
+        let Some(eye) = self.eye_slots else {
+            return Cow::Borrowed(frame);
+        };
+        let mut corrected = Cow::Borrowed(frame);
+
+        for (side, indices) in EYE_SIDES.iter().zip(eye.gaze) {
+            let Some(fit) = calibration
+                .items
+                .get(GAZE_ITEM)
+                .and_then(|item| item.sides.get(*side))
+                .and_then(|side| side.gaze_fit)
+            else {
+                continue;
+            };
+
+            let keys = indices.map(|index| &self.keys[index]);
+            let arrived = keys.map(|key| frame.get(key));
+            if arrived.iter().all(Option::is_none) {
+                continue;
+            }
+
+            let latest = [0, 1].map(|a| arrived[a].or(self.slots[indices[a]].last_source));
+            let [Some(x), Some(y)] = latest else {
+                continue;
+            };
+            let gaze = fit.apply([x, y]);
+
+            for a in 0..2 {
+                if arrived[a].is_some() {
+                    corrected.to_mut().values.insert(keys[a].clone(), gaze[a]);
+                }
+            }
+        }
+
+        corrected
     }
 
     /// Updates each eye's held gaze from `frame` and sets its lid's open level.

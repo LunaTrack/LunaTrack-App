@@ -66,7 +66,7 @@
 
     <StatsGroup />
     <CalibrationEngineGroup />
-    <VrGroup />
+    <VrGroup test />
     <LogGroup />
 {/if}
 

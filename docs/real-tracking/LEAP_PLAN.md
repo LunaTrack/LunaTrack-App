@@ -88,6 +88,17 @@ Stop after each one for review. Commit only when asked. Write our own code from 
 - Fit per side: stage A `u = A·raw + b + c·xy` by ridge least squares toward the targets (degrees over full scale), dropping bad dots RANSAC-style; stage B a monotone curve per axis through the dot positions, saved as graph points. One or two rounds of each.
 - The engine applies stage A before center and map. Recenter moves the center only. Without VR, stage A is the identity and the map stays simple.
 - `gazeFullScaleDeg` (default 30) says how many degrees ±1 is.
+- Done 2026-12-04, on the bench-tested L8 choreography rather than the timings above:
+  each dot settles 1.7 s (glide and closing ring) and records 0.8 s. Bad dots are dropped
+  one at a time (worst first, while over 2.5·RMS and 2°) instead of RANSAC. Stage B goes
+  once, through each row's and column's median, made monotone by pooling. The guided
+  look-around is a spiral out, circles at the full scale and a spiral back. Details in
+  `docs/calibration.md` 5.3 and `docs/vr.md`.
+- Revised after review (2026-12-04): no separate VR menu. The gaze's Auto calibrate is the
+  VR sequence recenter → look-around → dots → recenter, applied at the end, available in
+  either mode only while SteamVR is connected, and it switches the item to Advanced. The
+  Recenter button stays usable without VR; with VR it is a quick (1 s) big-ring recenter
+  over the scene.
 
 ### L10. Validation and VR preview
 

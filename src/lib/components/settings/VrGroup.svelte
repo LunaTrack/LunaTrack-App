@@ -1,49 +1,47 @@
 <script lang="ts">
     import { onMount } from 'svelte'
-    import { connectVr, disconnectVr, getVrStatus, setVrTest } from '$lib/api/commands'
-    import type { VrStatus, VrTest } from '$lib/api/types'
+    import { setVrTest } from '$lib/api/commands'
+    import type { VrTest } from '$lib/api/types'
     import { m } from '$lib/paraglide/messages'
     import { Action } from '$lib/state/action.svelte'
+    import { vr } from '$lib/state/vr.svelte'
+    import { toasts } from '$lib/state/toast.svelte'
     import { Badge, Button, Segmented } from '$lib/ui'
     import SettingBlock from './SettingBlock.svelte'
     import SettingGroup from './SettingGroup.svelte'
     import SettingRow from './SettingRow.svelte'
 
-    /** How often the status is read again, so a SteamVR that closes shows here. */
-    const REFRESH_MS = 1000
+    interface Props {
+        /** Developer mode: only the test overlay, since the connection lives in Calibration. */
+        test?: boolean
+    }
+
+    let { test = false }: Props = $props()
 
     const action = new Action()
 
-    let status = $state<VrStatus | null>(null)
-
+    const status = $derived(vr.status)
     const ipd = $derived(status?.ipdMm == null ? '-' : m.vr_ipd_value({ mm: status.ipdMm.toFixed(1) }))
 
-    async function refresh() {
-        try {
-            status = await getVrStatus()
-        } catch {
-            // The next refresh tries again.
-        }
+    // While disconnected the hint says what happens next: it connects by itself, or the user turned that off
+    const hint = $derived(status?.connected ? m.vr_state_hint() : status?.autoConnect ? m.vr_auto_hint() : m.vr_connect_hint())
+
+    onMount(() => vr.use())
+
+    async function toggle() {
+        const error = status?.connected ? await vr.disconnect() : await vr.connect()
+
+        if (error) toasts.error(error)
     }
 
-    onMount(() => {
-        void refresh()
-        const timer = setInterval(() => void refresh(), REFRESH_MS)
+    async function chooseTest(next: string) {
+        const result = await action.runToast(() => setVrTest(next as VrTest))
 
-        return () => clearInterval(timer)
-    })
-
-    async function run(fn: () => Promise<VrStatus>) {
-        const next = await action.runToast(fn)
-        if (next) status = next
-    }
-
-    function chooseTest(test: string) {
-        void run(() => setVrTest(test as VrTest))
+        if (result) vr.status = result
     }
 </script>
 
-<SettingGroup title={m.vr_heading()}>
+<SettingGroup title={test ? m.vr_test_heading() : m.vr_heading()}>
     {#if status?.runtime === 'missing'}
         <SettingBlock>
             <p class="note">{m.vr_missing()}</p>
@@ -52,10 +50,25 @@
         <SettingBlock>
             <p class="note">{m.vr_unsupported()}</p>
         </SettingBlock>
+    {:else if status && test}
+        <SettingRow label={m.vr_test()} hint={status.connected ? m.vr_test_hint() : m.vr_test_needs()}>
+            {#snippet children()}
+                <Segmented
+                    bind:value={() => status?.test ?? 'off', chooseTest}
+                    aria-label={m.vr_test()}
+                    disabled={action.pending || !status?.connected}
+                    options={[
+                        { value: 'off', label: m.vr_test_off() },
+                        { value: 'center', label: m.vr_test_center() },
+                        { value: 'grid', label: m.vr_test_grid() }
+                    ]}
+                />
+            {/snippet}
+        </SettingRow>
     {:else if status}
         <!-- The state and the button that changes it are one setting -->
         <SettingBlock>
-            <SettingRow label={m.vr_state()} hint={status.connected ? m.vr_state_hint() : m.vr_connect_hint()}>
+            <SettingRow label={m.vr_state()} {hint}>
                 {#snippet children()}
                     {#if status?.connected}
                         <Badge tone="ok">{m.vr_connected()}</Badge>
@@ -68,11 +81,9 @@
             </SettingRow>
 
             <div class="buttons">
-                {#if status.connected}
-                    <Button busy={action.pending} onclick={() => run(disconnectVr)}>{m.vr_disconnect()}</Button>
-                {:else}
-                    <Button busy={action.pending} onclick={() => run(connectVr)}>{m.vr_connect()}</Button>
-                {/if}
+                <Button busy={vr.connecting} onclick={toggle}>
+                    {status.connected ? m.vr_disconnect() : m.vr_connect()}
+                </Button>
             </div>
 
             {#if status.error}
@@ -84,21 +95,6 @@
             <SettingRow label={m.vr_ipd()}>
                 {#snippet children()}
                     <span class="num">{ipd}</span>
-                {/snippet}
-            </SettingRow>
-
-            <SettingRow label={m.vr_test()} hint={m.vr_test_hint()}>
-                {#snippet children()}
-                    <Segmented
-                        bind:value={() => status?.test ?? 'off', chooseTest}
-                        aria-label={m.vr_test()}
-                        disabled={action.pending}
-                        options={[
-                            { value: 'off', label: m.vr_test_off() },
-                            { value: 'center', label: m.vr_test_center() },
-                            { value: 'grid', label: m.vr_test_grid() }
-                        ]}
-                    />
                 {/snippet}
             </SettingRow>
         {/if}

@@ -14,18 +14,20 @@ export function createVrHandlers(): Record<string, (args: Args) => unknown> {
         connected: false,
         ipdMm: null,
         test: 'off',
-        error: null
+        error: null,
+        autoConnect: true
     }
 
     return {
         get_vr_status: () => ({ ...status }),
         connect_vr: () => {
-            if (status.runtime === 'installed') Object.assign(status, { connected: true, ipdMm: 63.5, error: null })
+            if (status.runtime === 'installed')
+                Object.assign(status, { connected: true, ipdMm: 63.5, error: null, autoConnect: true })
 
             return { ...status }
         },
         disconnect_vr: () => {
-            Object.assign(status, { connected: false, ipdMm: null, test: 'off' })
+            Object.assign(status, { connected: false, ipdMm: null, test: 'off', autoConnect: false })
 
             return { ...status }
         },

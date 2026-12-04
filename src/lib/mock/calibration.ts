@@ -55,6 +55,8 @@ interface MockJob {
     endsAt: number
     /** Set once the job is over; the result is shown until `holdUntil`. */
     holdUntil: number | null
+    /** Started from the VR buttons. */
+    vr: boolean
 }
 
 /** Parameter descriptions, copied from `param_specs` in crates/calib/src/filter/mod.rs (defaults are strength 0.5). */
@@ -157,6 +159,7 @@ function runAxis(raw: number, domain: Domain, params: AxisParams, centerable: bo
     return {
         axis: id,
         raw,
+        corrected: raw,
         centered,
         mapped: value,
         value: clamp(value, domainRange(domain)),
@@ -194,6 +197,11 @@ export function createCalibrationHandlers(): Record<string, (args: Args) => unkn
             ]
         }
         if (kind === 'expression') plan = [{ phase: 'recording', ms: 8000 }]
+        // The 13 dots of 2.5 s each after a 1 s lead-in, as src-tauri/src/vr_calibration.rs plays them
+        if (kind === 'gazeDots') plan = [{ phase: 'recording', ms: 1000 + 13 * 2500 }]
+        // Recenter 2 s, look-around, 13 dots of 2.5 s and recenter 2 s, as src-tauri/src/vr_calibration.rs plays them
+        if (kind === 'gazeAuto')
+            plan = [{ phase: 'recording', ms: 4500 + calibration.global.autoCalibrateSec * 1000 + 13 * 2500 }]
 
         let end = start
 
@@ -228,7 +236,8 @@ export function createCalibrationHandlers(): Record<string, (args: Args) => unkn
                 item: job.item,
                 phase: current.phase,
                 phaseRemainingMs: Math.max(0, Math.round(current.endsAt - now)),
-                remainingMs: Math.max(0, Math.round(job.endsAt - now))
+                remainingMs: Math.max(0, Math.round(job.endsAt - now)),
+                vr: job.vr
             },
             result: null
         }
@@ -335,7 +344,21 @@ export function createCalibrationHandlers(): Record<string, (args: Args) => unkn
 
             const phases = phasesOf(kind, Date.now())
 
-            job = { item: item.id, kind, phases, endsAt: phases[phases.length - 1].endsAt, holdUntil: null }
+            job = { item: item.id, kind, phases, endsAt: phases[phases.length - 1].endsAt, holdUntil: null, vr: false }
+        },
+        // Connection isn't checked here: the VR mock keeps that state, and the page only offers this when connected.
+        start_vr_calibration: args => {
+            if (jobView(Date.now()).status) throw 'a calibration job is already running'
+
+            const kinds: Record<string, JobKind> = { recenter: 'recenter', auto: 'gazeAuto' }
+            const kind = kinds[args.kind as string]
+            if (!kind) throw `unknown VR calibration ${String(args.kind)}`
+
+            // The headset's recenter is the quick one
+            const phases =
+                kind === 'recenter' ? [{ phase: 'recording' as const, endsAt: Date.now() + 1000 }] : phasesOf(kind, Date.now())
+
+            job = { item: 'gaze', kind, phases, endsAt: phases[phases.length - 1].endsAt, holdUntil: null, vr: true }
         },
         cancel_calibration_job: () => {
             job = null

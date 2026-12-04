@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::curve::{MonotoneCubic, Point, normalize_points_in, symmetrize_points};
 use crate::filter::{FilterMode, FilterSettings, FilterTuning};
+use crate::gaze_fit::GazeFit;
 use crate::layout::{Domain, Layout};
 use crate::lid::LidByGaze;
 
@@ -248,6 +249,11 @@ pub struct SideCalib {
     /// the look-around. It lives with the gaze because it is in the gaze's units.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lid_by_gaze: Option<LidByGaze>,
+
+    /// On a gaze side: the 2D correction of the raw gaze the VR dot calibration
+    /// learned. It runs before the center and the map.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gaze_fit: Option<GazeFit>,
 }
 
 /// Allowed range of the max divergence value, in the item's own units.
@@ -318,8 +324,11 @@ impl DivergenceClamp {
     }
 }
 
+/// Allowed range of the gaze full scale, in degrees.
+pub const GAZE_FULL_SCALE_RANGE: (f32, f32) = (10.0, 60.0);
+
 /// Settings of the eye post stage, which act on the gaze and lid outputs.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct EyeSettings {
     /// How the two gazes are combined.
@@ -330,12 +339,34 @@ pub struct EyeSettings {
 
     /// Limits on the eyes' divergence. Only used in independent mode.
     pub divergence_clamp: DivergenceClamp,
+
+    /// How many degrees a gaze output of ±1 stands for. The VR calibration aims
+    /// its dots with it.
+    pub gaze_full_scale_deg: f32,
+}
+
+impl Default for EyeSettings {
+    fn default() -> Self {
+        Self {
+            gaze_mode: GazeMode::default(),
+            dominant_eye: EyeSide::default(),
+            divergence_clamp: DivergenceClamp::default(),
+            gaze_full_scale_deg: 30.0,
+        }
+    }
 }
 
 impl EyeSettings {
     /// The settings with every value forced into range.
     pub fn normalized(mut self) -> Self {
+        let (lo, hi) = GAZE_FULL_SCALE_RANGE;
+
         self.divergence_clamp = self.divergence_clamp.normalized();
+        self.gaze_full_scale_deg = finite_or(
+            self.gaze_full_scale_deg,
+            Self::default().gaze_full_scale_deg,
+        )
+        .clamp(lo, hi);
 
         self
     }
@@ -401,6 +432,7 @@ impl ItemCalib {
                 *axis = std::mem::take(axis).normalized();
             }
             side.lid_by_gaze = side.lid_by_gaze.map(LidByGaze::normalized);
+            side.gaze_fit = side.gaze_fit.and_then(GazeFit::normalized);
         }
 
         self
