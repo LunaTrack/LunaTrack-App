@@ -1,7 +1,7 @@
 # Calibration preview plan
 
 The Preview pane under the calibration list shows the values the app sends (final values, as OSC carries them) on a 3D
-VRM avatar, next to the eye camera feeds and LEAP landmarks.
+VRM avatar. Its larger view adds the camera feeds and LEAP landmarks.
 
 Approved 2026-12-05. Branch `feature/calibration-preview`. Stop after each milestone.
 
@@ -24,7 +24,7 @@ Approved 2026-12-05. Branch `feature/calibration-preview`. Stop after each miles
 | P2 | Frontend types, browser mock, a held subscription like the landmark store (`state/avatarFeed.ts`), and the pure address-to-avatar mapping with easing and tests (`avatar/mapping.ts`) | done |
 | P3 | `AvatarView`: three.js and three-vrm, loaded only by the worker, which lives while the pane is open. Write the eye bones and call `humanoid.update()` only (`vrm.update()` would let the model's lookAt and expressions write over the pose), and the weights on every primitive mesh. An eye bone turns 0.4 degrees per degree of gaze. Skip shapes the model lacks. A light that follows the camera (the materials are MToon). Drag turns, right-drag moves, wheel zooms, double-click resets. A worker draws into an OffscreenCanvas, so reading the model and uploading it stay off the page's thread; unused vertices are dropped and the upload runs in steps. Dispose on unmount | done |
 | P4 | Pane UI: pause, maximize, and the cameras in the dialog. Only one view exists: it moves into the dialog and back. The dialog does not take `viewHold` | done |
-| P5 | Docs | |
+| P5 | Docs: [`frontend.md`](../frontend.md) (the view) and [`calibration.md`](../calibration.md) (the preview stream) | done |
 
 ## P0: what the axes mean
 

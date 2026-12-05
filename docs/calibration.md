@@ -310,6 +310,16 @@ The UI watches one item at a time with `watch_calibration`. On every engine tick
 
 Only the watched item is sent. A new `watch_calibration` replaces the old watcher, and a failed send to an old channel cannot clear a newer watcher. The page store keeps the newest snapshot and publishes it once per animation frame, so the canvas loops read the latest one without causing renders.
 
+### The preview stream
+
+The avatar preview under the item list has a subscriber slot of its own, so it runs beside the item watcher. `subscribe_preview` returns the value names once, which are the OSC address names without the leading `/`. After that the runtime sends a `PreviewFrame` over the channel, at most 30 times a second:
+
+- `values`: one number per name, in the same order, or null while the axis is inactive or its value is not finite.
+
+The names and values come from the axis registry through [`preview.rs`](../crates/tracking/src/preview.rs), so they are laid out like the OSC output: a two-way face axis that OSC splits into two addresses is split here too. The one difference is an address that OSC sends only the negative side of (the brow), which keeps its signed value, because the preview shows what was tracked. The values are final ones, after calibration and filters. Watching the preview never changes what the app sends.
+
+A new subscription replaces the old one, and a failed send to an old channel cannot clear a newer subscriber. `docs/preview/PLAN.md` has the mapping from names to the avatar, and `docs/frontend.md` the view.
+
 ### 5.3 Jobs
 
 One job runs at a time. A job is started on an item for a kind, and the item must offer the matching action in the layout (the VR calibrations in section 5.3 start their jobs without one). Jobs read the `raw` values of the item's centerable axes on every tick. A gaze recenter puts each tick's raw pair through the gaze fit of the calibration it started from, so it moves the center under that fit (also inside a sequence, where the fit is the one the steps before found). They are unfiltered, and the fits use means, medians and percentiles, which the noise doesn't move much.
@@ -392,6 +402,8 @@ All are registered in [`src-tauri/src/lib.rs`](../src-tauri/src/lib.rs) and wrap
 | `curve_presets` | `domain` | The presets (linear, easeIn, easeOut, easeInOut). |
 | `watch_calibration` | `item`, `channel` | Nothing. Snapshots arrive on the channel. Replaces any earlier watcher. |
 | `unwatch_calibration` | none | Nothing. Succeeds when nobody watches. |
+| `subscribe_preview` | `channel` | The value names. `PreviewFrame`s arrive on the channel (section 5, the preview stream). Replaces any earlier subscriber. |
+| `unsubscribe_preview` | none | Nothing. Succeeds when nobody receives them. |
 | `start_calibration_job` | `item`, `kind` | Nothing. Fails if another job runs, the item does not offer it, or the engine cannot run it. |
 | `cancel_calibration_job` | none | Nothing. Also takes down a VR calibration's show. |
 | `start_vr_calibration` | `kind`: `recenter` or `auto` | Nothing. Starts the gaze's quick recenter or its `gazeAuto` sequence, with the show in the headset. Fails if SteamVR isn't connected or another job runs. |
@@ -423,7 +435,6 @@ Edits that name an unknown item, side or axis are rejected before anything chang
 - More filters: Kalman, moving average (section 2.4 describes the steps).
 - Multithreading the engine, only after the figures in section 5.4 show a need.
 - An OpenVR guide app.
-- The preview and its popup window.
 - Output to other programs (OSC, VRCFT).
 - Profiles.
 - A JSON Schema for the layout file, so editors can check it.
