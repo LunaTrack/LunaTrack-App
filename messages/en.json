@@ -136,6 +136,7 @@
     "calib_preview_loading": "Loading the avatar…",
     "calib_preview_pause": "Pause the preview",
     "calib_preview_resize": "Resize the preview; drag far enough to collapse it",
+    "calib_preview_resume": "Resume the preview",
     "calib_range_edit": "Click to type the range",
     "calib_range_edit_label": "{label}: type the range",
     "calib_range_high": "{label}: upper end",

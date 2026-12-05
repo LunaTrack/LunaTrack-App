@@ -10,8 +10,8 @@ Approved 2026-12-05. Branch `feature/calibration-preview`. Stop after each miles
 - The avatar is a VRM 0.x file with ARKit-named shape keys and `leftEye`/`rightEye` bones, shipped in `static/models/`
   through Git LFS.
 - Mirror view: looking right moves the avatar's eyes to the right of the screen.
-- The 3D view fills the pane. The two eye cameras sit as small thumbnails over its lower corners, with a toggle.
-  Maximize shows the same in a large dialog.
+- The 3D view fills the pane, which shows no cameras. Maximize moves it into a large dialog with the three cameras
+  beside it (changed after seeing thumbnails over the view).
 - The preview never changes what the app sends.
 - The preview shows both sides of the brow, although only the lowered side reaches VRCFaceTracking.
 
@@ -23,7 +23,7 @@ Approved 2026-12-05. Branch `feature/calibration-preview`. Stop after each miles
 | P1 | Backend preview stream: a second subscriber slot beside the item watcher, at most 30 Hz. Address names once, then one value array per frame. Values are laid out like the OSC output, except that a negative-only address (the brow) keeps its signed value | done |
 | P2 | Frontend types, browser mock, a held subscription like the landmark store (`state/avatarFeed.ts`), and the pure address-to-avatar mapping with easing and tests (`avatar/mapping.ts`) | done |
 | P3 | `AvatarView`: three.js and three-vrm, loaded only by the worker, which lives while the pane is open. Write the eye bones and call `humanoid.update()` only (`vrm.update()` would let the model's lookAt and expressions write over the pose), and the weights on every primitive mesh. An eye bone turns 0.4 degrees per degree of gaze. Skip shapes the model lacks. A light that follows the camera (the materials are MToon). Drag turns, right-drag moves, wheel zooms, double-click resets. A worker draws into an OffscreenCanvas, so reading the model and uploading it stay off the page's thread; unused vertices are dropped and the upload runs in steps. Dispose on unmount | done |
-| P4 | Pane UI: thumbnails (`CameraView` in a compact form), pause, maximize. Only one WebGL view renders. The dialog does not take `viewHold` | |
+| P4 | Pane UI: pause, maximize, and the cameras in the dialog. Only one view exists: it moves into the dialog and back. The dialog does not take `viewHold` | done |
 | P5 | Docs | |
 
 ## P0: what the axes mean

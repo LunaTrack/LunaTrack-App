@@ -12,9 +12,11 @@
     interface Props {
         stream: number
         label: string
+        /** Keep the picture on screen and take no more frames. A view without one yet takes the next. */
+        frozen?: boolean
     }
 
-    let { stream, label }: Props = $props()
+    let { stream, label, frozen = false }: Props = $props()
 
     /** Without a new frame for this long the picture counts as gone, so a stopped capture shows the placeholder. */
     const STALE_MS = 1000
@@ -44,6 +46,8 @@
 
         const draw = () => {
             handle = requestAnimationFrame(draw)
+
+            if (frozen && live) return
 
             // Skip the work unless a new frame arrived since the last tick.
             const frame = reader.next()
@@ -85,7 +89,8 @@
     <canvas bind:this={canvas} width={FRAME_SIDE} height={FRAME_SIDE} aria-label={label} class:hidden={!live}></canvas>
 
     <!-- The canvas shows the crop the model reads, so the points land on it as they are -->
-    <LandmarkOverlay camera={stream} visible={live && settings.value.showLandmarks} />
+    <!-- No points over a frozen picture, which they would move on from -->
+    <LandmarkOverlay camera={stream} visible={live && !frozen && settings.value.showLandmarks} />
 
     {#if live}
         <span class="fps num">{m.status_fps({ fps })}</span>
