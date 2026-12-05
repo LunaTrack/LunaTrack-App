@@ -5,7 +5,10 @@ import { inactiveAxes, liveAxis, noDataLines, sidesWithoutData } from './live'
 const snapshot: LiveSnapshot = {
     item: 'gaze',
     sides: [
-        { side: 'left', axes: [{ axis: 'x', filtered: 0.1, centered: 0.2, value: 0.3, clamped: 0.35, final: 0.4, active: true }] }
+        {
+            side: 'left',
+            axes: [{ axis: 'x', raw: 0.1, corrected: 0.1, centered: 0.2, mapped: 0.3, value: 0.35, final: 0.4, active: true }]
+        }
     ],
     job: null,
     jobResult: null,

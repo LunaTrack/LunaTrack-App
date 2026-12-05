@@ -84,7 +84,7 @@
                     domain={axis.domain}
                     range={params?.range}
                     clamp={params?.clamp}
-                    live={live ? { filtered: live.filtered, final: live.final } : null}
+                    live={live ? { raw: live.raw, final: live.final } : null}
                     label={m.calib_range_label({ axis: name })}
                     onInput={range => previewRange(axis, range)}
                     onCommit={range => setRange(axis, range)}

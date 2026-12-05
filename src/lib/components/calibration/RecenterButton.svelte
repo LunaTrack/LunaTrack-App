@@ -1,7 +1,10 @@
 <script lang="ts">
+    import { onMount } from 'svelte'
+    import { startVrCalibration, toError } from '$lib/api/commands'
     import { m } from '$lib/paraglide/messages'
     import { calibration } from '$lib/state/calibration.svelte'
     import { toasts } from '$lib/state/toast.svelte'
+    import { vr } from '$lib/state/vr.svelte'
     import { Button } from '$lib/ui'
 
     interface Props {
@@ -11,6 +14,11 @@
     }
 
     let { item, disabled = false }: Props = $props()
+
+    // With SteamVR connected the gaze recenters on a dot in the headset, which is quick; otherwise after a countdown
+    const inVr = $derived(item === 'gaze' && vr.connected)
+
+    onMount(() => vr.use())
 
     const job = $derived(calibration.job)
     const running = $derived(job?.kind === 'recenter' && job.item === item)
@@ -41,6 +49,16 @@
     async function click() {
         if (running) {
             await calibration.cancelJob()
+
+            return
+        }
+
+        if (inVr) {
+            try {
+                await startVrCalibration('recenter')
+            } catch (error) {
+                toasts.error(toError(error).message)
+            }
 
             return
         }

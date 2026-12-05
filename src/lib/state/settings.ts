@@ -1,4 +1,5 @@
-import type { CameraViewSettings, UiSettings } from '../api/types'
+import { FRAME_SIDE } from '../api/frames'
+import type { CameraCrop, UiSettings } from '../api/types'
 
 /** Allowed font scale; mirrors `FONT_SCALE_RANGE` in src-tauri/src/settings.rs. */
 export const FONT_SCALE_RANGE = { min: 0.85, max: 1.3 } as const
@@ -6,13 +7,17 @@ export const FONT_SCALE_RANGE = { min: 0.85, max: 1.3 } as const
 /** Languages with messages; the first is the fallback. Mirrors `SUPPORTED_LOCALES` in the backend. */
 export const SUPPORTED_LOCALES = ['en', 'ko'] as const
 
-/** Allowed rotation of a camera view. */
-export const ROTATION_RANGE = { min: 0, max: 359 } as const
+/** Allowed width and height of a camera crop; mirrors `CROP_SIDE_RANGE` in the backend. */
+export const CROP_SIDE_RANGE = { min: 16, max: 448 } as const
 
-/** Allowed zoom of a camera view; mirrors `VIEW_ZOOM_RANGE` in the backend. */
-export const ZOOM_RANGE = { min: 25, max: 400 } as const
-
-const DEFAULT_VIEW: CameraViewSettings = { rotationDeg: 0, zoomPercent: 100, padColor: '#000000' }
+/** The whole frame, as it is. */
+export const FULL_CROP: CameraCrop = {
+    centerX: FRAME_SIDE / 2,
+    centerY: FRAME_SIDE / 2,
+    width: FRAME_SIDE,
+    height: FRAME_SIDE,
+    angleDeg: 0
+}
 
 /** Settings used before the backend answers. */
 export const DEFAULT_SETTINGS: UiSettings = {
@@ -20,7 +25,8 @@ export const DEFAULT_SETTINGS: UiSettings = {
     locale: 'en',
     reduceMotion: false,
     developerMode: false,
-    cameraViews: [DEFAULT_VIEW, DEFAULT_VIEW, DEFAULT_VIEW],
+    cameraCrops: [FULL_CROP, FULL_CROP, FULL_CROP],
+    showLandmarks: true,
     paneSizes: {},
     advancedItems: [],
     advancedSnapshots: {},

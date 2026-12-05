@@ -242,7 +242,7 @@ impl Adapter for NextAdapter {
                 frame.set(output.def.item, output.def.side, output.def.axis, value);
             }
 
-            out.push((role, frame));
+            out.push(CameraValues::new(role, frame));
         }
 
         Ok(())

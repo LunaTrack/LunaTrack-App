@@ -128,6 +128,22 @@
         {/if}
 
         <SettingBlock>
+            <SettingRow label={m.settings_eye_full_scale()} hint={m.settings_eye_full_scale_hint()}>
+                {#snippet children()}
+                    <ValueSlider
+                        value={eye.gazeFullScaleDeg}
+                        min={10}
+                        max={60}
+                        step={1}
+                        suffix="°"
+                        aria-label={m.settings_eye_full_scale()}
+                        onCommit={gazeFullScaleDeg => change({ gazeFullScaleDeg })}
+                    />
+                {/snippet}
+            </SettingRow>
+        </SettingBlock>
+
+        <SettingBlock>
             <p class="note">{m.settings_eye_note()}</p>
         </SettingBlock>
     </SettingGroup>

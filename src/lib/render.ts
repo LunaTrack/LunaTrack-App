@@ -1,3 +1,6 @@
+import type { CameraCrop } from './api/types'
+import { FULL_CROP } from './state/settings'
+
 /**
  * Expand grayscale pixels into RGBA in place (alpha 255), so one `ImageData` can be reused for every frame.
  *
@@ -19,26 +22,37 @@ export function grayToRgba(gray: Uint8Array, rgba: Uint8ClampedArray): void {
     }
 }
 
-/** How a camera is shown on this PC. The device and the frames know nothing of it. */
-export interface FrameView {
-    /** Clockwise, 0 to 359. */
-    rotationDeg: number
-    /** 100 is one frame pixel per canvas pixel. */
-    zoomPercent: number
-    /** Fills the canvas where the turned or shrunk frame leaves it empty. */
-    padColor: string
+/**
+ * Whether a crop is the whole frame, which the painter copies as it is.
+ *
+ * @param crop The crop.
+ */
+export function isFullCrop(crop: CameraCrop): boolean {
+    return (
+        crop.centerX === FULL_CROP.centerX &&
+        crop.centerY === FULL_CROP.centerY &&
+        crop.width === FULL_CROP.width &&
+        crop.height === FULL_CROP.height &&
+        crop.angleDeg === FULL_CROP.angleDeg
+    )
 }
 
 /**
- * Whether a view shows the frame as it is.
+ * The mean brightness of a frame, rounded to the nearest value. Mirrors `frame_mean` in the backend.
  *
- * @param view The view.
+ * @param pixels Grayscale pixels of the frame.
+ * @returns The mean, or 0 for no pixels.
  */
-export function isPlainView(view: FrameView): boolean {
-    return view.rotationDeg === 0 && view.zoomPercent === 100
+export function frameMean(pixels: Uint8Array): number {
+    if (pixels.length === 0) return 0
+
+    let sum = 0
+    for (const value of pixels) sum += value
+
+    return Math.round(sum / pixels.length)
 }
 
-/** Draws frames into one canvas through a view, reusing its buffers for every frame. */
+/** Draws frames into one canvas through a crop, reusing its buffers for every frame. */
 export class FramePainter {
     private readonly image: ImageData
     private readonly buffer: HTMLCanvasElement
@@ -62,15 +76,16 @@ export class FramePainter {
     }
 
     /**
-     * Draw a frame.
+     * Draw a frame the way the models read it: the crop's rectangle stretched onto the whole canvas,
+     * with the frame's mean brightness outside the frame. Mirrors `apply_crop` in crates/tracking.
      *
      * @param pixels Grayscale pixels of the frame.
-     * @param view How to show it.
+     * @param crop The part of the frame to show.
      */
-    paint(pixels: Uint8Array, view: FrameView): void {
+    paint(pixels: Uint8Array, crop: CameraCrop): void {
         grayToRgba(pixels, this.image.data)
 
-        if (isPlainView(view)) {
+        if (isFullCrop(crop)) {
             this.ctx.putImageData(this.image, 0, 0)
 
             return
@@ -79,14 +94,18 @@ export class FramePainter {
         this.bufferCtx.putImageData(this.image, 0, 0)
 
         const { ctx, side } = this
+        const mean = frameMean(pixels)
 
         ctx.save()
-        ctx.fillStyle = view.padColor
+        ctx.fillStyle = `rgb(${mean} ${mean} ${mean})`
         ctx.fillRect(0, 0, side, side)
+
+        // The inverse of apply_crop in crates/tracking/src/preprocess.rs: frame -> crop's own axes -> canvas.
         ctx.translate(side / 2, side / 2)
-        ctx.rotate((view.rotationDeg * Math.PI) / 180)
-        ctx.scale(view.zoomPercent / 100, view.zoomPercent / 100)
-        ctx.drawImage(this.buffer, -side / 2, -side / 2)
+        ctx.scale(side / crop.width, side / crop.height)
+        ctx.rotate((-crop.angleDeg * Math.PI) / 180)
+        ctx.translate(-crop.centerX, -crop.centerY)
+        ctx.drawImage(this.buffer, 0, 0)
         ctx.restore()
     }
 }

@@ -47,8 +47,8 @@ fn lid_frame(left: f32, right: f32) -> RawFrame {
 
 #[test]
 fn pipeline_stages_are_reported() {
-    // Property: filtered, centered and value follow raw -> minus center ->
-    // map -> clamp for a centerable axis.
+    // Property: raw, centered, mapped and value follow raw -> minus center ->
+    // map -> filter -> clamp for a centerable axis.
     let mut engine = Engine::new(&Layout::embedded());
     let mut calibration = unfiltered();
 
@@ -65,16 +65,17 @@ fn pipeline_stages_are_reported() {
         x.clamp = [-0.8, 0.8];
     }
 
-    engine.ingest(&gaze_frame(0.3, 0.3), 0.0);
+    engine.ingest(&gaze_frame(0.3, 0.3), 0.0, &calibration);
     let out = engine.tick(0.0, &calibration);
     let x = out.get(&key("gaze", "left", "x")).expect("output");
 
-    assert_eq!(x.filtered, 0.3);
+    assert_eq!(x.raw, 0.3);
     assert!((x.centered - 0.1).abs() < 1e-6);
+    assert!((x.mapped - 0.2).abs() < 1e-6);
     assert!((x.value - 0.2).abs() < 1e-6);
 
     // Past the range end the clamp takes over; it shapes the final value only.
-    engine.ingest(&gaze_frame(0.9, 0.9), 0.1);
+    engine.ingest(&gaze_frame(0.9, 0.9), 0.1, &calibration);
     let out = engine.tick(0.1, &calibration);
     let x = out.get(&key("gaze", "left", "x")).expect("output");
     assert!(x.value > 0.8);
@@ -109,7 +110,7 @@ fn non_centerable_axes_skip_the_center() {
 
     let mut frame = RawFrame::new();
     frame.set("eyelid", "left", "openness", 0.6);
-    engine.ingest(&frame, 0.0);
+    engine.ingest(&frame, 0.0, &calibration);
 
     let out = engine.tick(0.0, &calibration);
     let lid = out.get(&key("eyelid", "left", "openness")).expect("output");
@@ -138,7 +139,7 @@ fn graph_mode_uses_the_curve() {
         ];
     }
 
-    engine.ingest(&gaze_frame(-1.0, 0.0), 0.0);
+    engine.ingest(&gaze_frame(-1.0, 0.0), 0.0, &calibration);
     let out = engine.tick(0.0, &calibration);
 
     assert_eq!(
@@ -151,7 +152,7 @@ fn graph_mode_uses_the_curve() {
         0.0
     );
 
-    engine.ingest(&gaze_frame(0.7, 0.7), 0.1);
+    engine.ingest(&gaze_frame(0.7, 0.7), 0.1, &calibration);
     let out = engine.tick(0.1, &calibration);
     assert!((out.get(&key("gaze", "left", "x")).expect("output").value - 0.5).abs() < 1e-6);
 }
@@ -168,7 +169,7 @@ fn lr_sync_blends_toward_the_mean() {
         key("eyelid", "right", "openness"),
     );
 
-    engine.ingest(&lid_frame(0.6, 0.2), 0.0);
+    engine.ingest(&lid_frame(0.6, 0.2), 0.0, &calibration);
 
     let out = engine.tick(0.0, &calibration);
     let (l, r) = (out.get(&left).expect("l"), out.get(&right).expect("r"));
@@ -195,7 +196,7 @@ fn gaze_never_gets_lr_sync() {
 
     // Inside the divergence limits, so only the sync could change the values.
     calibration.items.get_mut("gaze").expect("gaze").lr_sync = 1.0;
-    engine.ingest(&gaze_frame(0.3, 0.1), 0.0);
+    engine.ingest(&gaze_frame(0.3, 0.1), 0.0, &calibration);
 
     let out = engine.tick(0.0, &calibration);
     let (l, r) = (
@@ -213,7 +214,7 @@ fn single_sided_items_ignore_sync() {
     let mut frame = RawFrame::new();
 
     frame.set("jaw_x", "center", "x", 0.4);
-    engine.ingest(&frame, 0.0);
+    engine.ingest(&frame, 0.0, &calibration);
 
     let out = engine.tick(0.0, &calibration);
     let jaw = out.get(&key("jaw_x", "center", "x")).expect("output");
@@ -228,21 +229,21 @@ fn filter_changes_rebuild_without_a_jump() {
     let mut engine = Engine::new(&Layout::embedded());
     let mut calibration = unfiltered();
 
-    engine.ingest(&gaze_frame(0.5, 0.5), 0.0);
+    engine.ingest(&gaze_frame(0.5, 0.5), 0.0, &calibration);
     assert_eq!(
         engine
             .tick(0.0, &calibration)
             .get(&key("gaze", "left", "x"))
             .expect("o")
-            .filtered,
+            .value,
         0.5
     );
 
     // The global default becomes smoothing; inheriting axes rebuild.
     calibration.global.filter_defaults.mode = FilterMode::Smooth;
     let out = engine.tick(0.016, &calibration);
-    let filtered = out.get(&key("gaze", "left", "x")).expect("o").filtered;
-    assert!((filtered - 0.5).abs() < 1e-4, "{filtered}");
+    let value = out.get(&key("gaze", "left", "x")).expect("o").value;
+    assert!((value - 0.5).abs() < 1e-4, "{value}");
 
     // An explicit axis setting beats the default.
     calibration
@@ -253,10 +254,10 @@ fn filter_changes_rebuild_without_a_jump() {
         .expect("axis")
         .filter
         .mode = FilterMode::None;
-    engine.ingest(&gaze_frame(0.9, 0.9), 0.02);
+    engine.ingest(&gaze_frame(0.9, 0.9), 0.02, &calibration);
     let out = engine.tick(0.02, &calibration);
-    assert_eq!(out.get(&key("gaze", "left", "x")).expect("o").filtered, 0.9);
-    assert!(out.get(&key("gaze", "right", "x")).expect("o").filtered < 0.9);
+    assert_eq!(out.get(&key("gaze", "left", "x")).expect("o").value, 0.9);
+    assert!(out.get(&key("gaze", "right", "x")).expect("o").value < 0.9);
 }
 
 #[test]
@@ -280,7 +281,7 @@ fn outputs_are_addressable_by_item() {
     assert!(out.get(&key("gaze", "left", "q")).is_none());
 
     let json = serde_json::to_value(out.get(&key("gaze", "left", "x")).expect("o")).expect("json");
-    assert!(json.get("final").is_some() && json.get("filtered").is_some());
+    assert!(json.get("final").is_some() && json.get("raw").is_some());
 }
 
 #[test]
@@ -290,7 +291,7 @@ fn unknown_raw_keys_are_ignored() {
     let mut frame = RawFrame::new();
 
     frame.set("ghost", "a", "b", 1.0);
-    engine.ingest(&frame, 0.0);
+    engine.ingest(&frame, 0.0, &unfiltered());
 
     let out = engine.tick(0.0, &unfiltered());
 
@@ -314,7 +315,7 @@ fn clamp_applies_after_the_blend() {
             .clamp = [0.0, 0.3];
     }
 
-    engine.ingest(&lid_frame(0.2, 0.8), 0.0);
+    engine.ingest(&lid_frame(0.2, 0.8), 0.0, &calibration);
     let out = engine.tick(0.0, &calibration);
     let (l, r) = (
         out.get(&key("eyelid", "left", "openness")).expect("l"),
@@ -343,13 +344,12 @@ fn clamped_is_the_side_alone() {
             .clamp = [0.0, 0.4];
     }
 
-    engine.ingest(&lid_frame(0.6, 0.0), 0.0);
+    engine.ingest(&lid_frame(0.6, 0.0), 0.0, &calibration);
     let out = engine.tick(0.0, &calibration);
     let left = out.get(&key("eyelid", "left", "openness")).expect("l");
 
-    // The mean is 0.3, which is inside the clamp, but the side alone is clamped to 0.4.
+    // The mean is 0.3, which is inside the clamp, so the blend isn't cut at 0.4.
     assert_eq!(left.value, 0.6);
-    assert_eq!(left.clamped, 0.4);
     assert!((left.final_value - 0.3).abs() < 1e-6);
 }
 
@@ -408,7 +408,7 @@ fn an_inactive_side_stays_out_of_the_blend() {
     );
 
     calibration.items.get_mut("eyelid").expect("eyelid").lr_sync = 1.0;
-    engine.ingest(&lid_frame(0.2, 0.6), 0.0);
+    engine.ingest(&lid_frame(0.2, 0.6), 0.0, &calibration);
 
     let out = engine.tick(0.0, &calibration);
     assert!((out.get(&left).expect("l").final_value - 0.4).abs() < 1e-6);
@@ -418,7 +418,7 @@ fn an_inactive_side_stays_out_of_the_blend() {
     assert!((out.get(&left).expect("l").final_value - 0.2).abs() < 1e-6);
 
     engine.set_active(None);
-    engine.ingest(&lid_frame(0.2, 0.6), 0.2);
+    engine.ingest(&lid_frame(0.2, 0.6), 0.2, &calibration);
     let out = engine.tick(0.2, &calibration);
     assert!((out.get(&left).expect("l").final_value - 0.4).abs() < 1e-6);
 }
@@ -428,14 +428,15 @@ fn an_inactive_axis_ignores_samples() {
     // Property: nothing changes an axis while its source doesn't provide it, so
     // the values it holds are the ones it had when it went away.
     let mut engine = Engine::new(&Layout::embedded());
+    let calibration = unfiltered();
     let off = key("gaze", "left", "x");
 
-    engine.ingest(&gaze_frame(0.3, 0.0), 0.0);
+    engine.ingest(&gaze_frame(0.3, 0.0), 0.0, &calibration);
     engine.set_active(Some(&all_except(std::slice::from_ref(&off))));
-    engine.ingest(&gaze_frame(0.9, 0.0), 0.1);
+    engine.ingest(&gaze_frame(0.9, 0.0), 0.1, &calibration);
 
     let out = engine.tick(0.1, &unfiltered());
-    assert!((out.get(&off).expect("off").filtered - 0.3).abs() < 1e-6);
+    assert!((out.get(&off).expect("off").value - 0.3).abs() < 1e-6);
 }
 
 #[test]
@@ -449,7 +450,7 @@ fn a_returning_axis_starts_from_a_clean_filter() {
     for k in 0..30 {
         let t = f64::from(k) / 30.0;
 
-        engine.ingest(&gaze_frame(0.8, 0.0), t);
+        engine.ingest(&gaze_frame(0.8, 0.0), t, &calibration);
         engine.tick(t, &calibration);
     }
 
@@ -458,17 +459,13 @@ fn a_returning_axis_starts_from_a_clean_filter() {
     engine.set_active(None);
 
     assert_eq!(
-        engine
-            .tick(2.0, &calibration)
-            .get(&axis)
-            .expect("a")
-            .filtered,
+        engine.tick(2.0, &calibration).get(&axis).expect("a").value,
         0.0
     );
 
-    engine.ingest(&gaze_frame(-0.5, 0.0), 2.1);
+    engine.ingest(&gaze_frame(-0.5, 0.0), 2.1, &calibration);
     let out = engine.tick(2.1, &calibration);
-    assert!((out.get(&axis).expect("a").filtered + 0.5).abs() < 1e-6);
+    assert!((out.get(&axis).expect("a").value + 0.5).abs() < 1e-6);
 }
 
 #[test]
@@ -476,18 +473,19 @@ fn reset_item_forgets_only_that_item() {
     // Property: after a reset a rebuilt filter has no old value to replay, and
     // other items keep theirs.
     let mut engine = Engine::new(&Layout::embedded());
+    let calibration = unfiltered();
     let mut frame = gaze_frame(0.7, 0.7);
 
     frame.set("eyelid", "left", "openness", 0.6);
-    engine.ingest(&frame, 0.0);
+    engine.ingest(&frame, 0.0, &calibration);
     engine.reset_item("gaze");
 
     let out = engine.tick(0.0, &unfiltered());
-    assert_eq!(out.get(&key("gaze", "left", "x")).expect("g").filtered, 0.0);
+    assert_eq!(out.get(&key("gaze", "left", "x")).expect("g").value, 0.0);
     assert!(
         (out.get(&key("eyelid", "left", "openness"))
             .expect("e")
-            .filtered
+            .value
             - 0.6)
             .abs()
             < 1e-6
@@ -498,7 +496,7 @@ fn reset_item_forgets_only_that_item() {
     assert_eq!(
         out.get(&key("eyelid", "left", "openness"))
             .expect("e")
-            .filtered,
+            .value,
         0.0
     );
 }
@@ -524,7 +522,7 @@ fn lid_finals(
     t: f64,
     frame: &RawFrame,
 ) -> (f32, f32) {
-    engine.ingest(frame, t);
+    engine.ingest(frame, t, calibration);
 
     let out = engine.tick(t, calibration);
     let left = out.get(&key("eyelid", "left", "openness")).expect("l");
@@ -604,4 +602,76 @@ fn disabled_max_divergence_keeps_the_full_blend() {
     let (left, right) = lid_finals(&mut engine, &calibration, 0.0, &lid_frame(0.1, 0.9));
 
     assert!((left - 0.5).abs() < 1e-6 && (right - 0.5).abs() < 1e-6);
+}
+
+#[test]
+fn the_filter_works_in_output_units() {
+    // Property: the filter runs after the map, so a raw scale ten times smaller
+    // with a range ten times smaller gives the same smoothed output.
+    let run = |scale: f32| {
+        let mut engine = Engine::new(&Layout::embedded());
+        let mut calibration = Calibration::default().resolve(&Layout::embedded());
+
+        calibration
+            .items
+            .get_mut("gaze")
+            .and_then(|i| i.sides.get_mut("left"))
+            .and_then(|s| s.axes.get_mut("x"))
+            .expect("axis")
+            .range = [-scale, scale];
+
+        let mut values = Vec::new();
+        for k in 0..30 {
+            let t = f64::from(k) / 60.0;
+            let raw = if k < 10 { 0.0 } else { 0.5 * scale };
+
+            engine.ingest(&gaze_frame(raw, 0.0), t, &calibration);
+            values.push(
+                engine
+                    .tick(t, &calibration)
+                    .get(&key("gaze", "left", "x"))
+                    .expect("x")
+                    .value,
+            );
+        }
+
+        values
+    };
+
+    let wide = run(1.0);
+    let narrow = run(0.1);
+
+    // The step is smoothed, not passed through.
+    assert!(wide[10] > 0.0 && wide[10] < 0.5, "{}", wide[10]);
+    for (a, b) in wide.iter().zip(&narrow) {
+        assert!((a - b).abs() < 1e-4, "{a} vs {b}");
+    }
+}
+
+#[test]
+fn eyelids_use_the_fast_curve() {
+    // Property: at the same strength the lid follows a blink sooner than a
+    // gaze axis follows the same step.
+    let mut engine = Engine::new(&Layout::embedded());
+    let calibration = Calibration::default().resolve(&Layout::embedded());
+    let mut lid = 0.0;
+    let mut gaze = 0.0;
+
+    for k in 0..8 {
+        let t = f64::from(k) / 60.0;
+        let value = if k < 4 { 1.0 } else { 0.0 };
+        let mut frame = gaze_frame(value, value);
+
+        frame.set("eyelid", "left", "openness", value);
+        engine.ingest(&frame, t, &calibration);
+
+        let out = engine.tick(t, &calibration);
+        lid = out
+            .get(&key("eyelid", "left", "openness"))
+            .expect("lid")
+            .value;
+        gaze = out.get(&key("gaze", "left", "x")).expect("gaze").value;
+    }
+
+    assert!(lid < gaze, "lid {lid}, gaze {gaze}");
 }

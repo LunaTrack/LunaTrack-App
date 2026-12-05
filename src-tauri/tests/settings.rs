@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use lunatrack_lib::settings::{CameraView, UiSettings};
+use lunatrack_lib::settings::{CameraCrop, UiSettings};
 
 /// Removes the temp directory when the test ends, also on a panic.
 struct TempDir(PathBuf);
@@ -34,6 +34,7 @@ fn saved_settings_load_back_unchanged() {
         locale: "ko".to_owned(),
         reduce_motion: true,
         developer_mode: true,
+        show_landmarks: false,
         ..UiSettings::default()
     };
 
@@ -97,21 +98,76 @@ fn unknown_locale_falls_back_to_english() {
 }
 
 #[test]
-fn camera_views_are_forced_into_range() {
-    // Property: a hand-edited file cannot give the canvas an angle outside a
-    // turn, a zoom that hides the picture or text that is not a color.
+fn camera_crops_are_forced_into_range() {
+    // Property: a hand-edited file cannot give the crop a center off the frame, a
+    // side that hides the picture or a turn outside half a circle, and a number
+    // that isn't finite falls back to the whole frame.
     let mut settings = UiSettings::default();
-    settings.camera_views[1] = CameraView {
-        rotation_deg: -90,
-        zoom_percent: 9000,
-        pad_color: "red; drop".to_owned(),
+    settings.camera_crops[1] = CameraCrop {
+        center_x: -5.0,
+        center_y: f32::NAN,
+        width: 9000.0,
+        height: 1.0,
+        angle_deg: 270.0,
     };
 
-    let view = &settings.normalized().camera_views[1];
+    let crop = settings.normalized().camera_crops[1];
 
-    assert_eq!(view.rotation_deg, 270);
-    assert_eq!(view.zoom_percent, 400);
-    assert_eq!(view.pad_color, "#000000");
+    assert_eq!(
+        crop,
+        CameraCrop {
+            center_x: 0.0,
+            center_y: 112.0,
+            width: 448.0,
+            height: 16.0,
+            angle_deg: -90.0,
+        }
+    );
+}
+
+// Property: a file with the old per-camera rotation and zoom loads with the matching
+// centered crop, and a camera without one keeps the whole frame.
+#[test]
+fn old_views_become_centred_crops() {
+    let dir = TempDir::new("old_views");
+    std::fs::write(
+        dir.0.join("ui_settings.json"),
+        r##"{"cameraViews":[{"rotationDeg":90,"zoomPercent":200,"padColor":"#000000"},{"rotationDeg":0,"zoomPercent":100,"padColor":"#ff0000"}]}"##,
+    )
+    .expect("writes");
+
+    let loaded = UiSettings::load(&dir.0);
+
+    assert_eq!(
+        loaded.camera_crops[0],
+        CameraCrop {
+            center_x: 112.0,
+            center_y: 112.0,
+            width: 112.0,
+            height: 112.0,
+            angle_deg: -90.0,
+        }
+    );
+    assert_eq!(loaded.camera_crops[1], CameraCrop::default());
+    assert_eq!(loaded.camera_crops[2], CameraCrop::default());
+}
+
+// Property: when a file has both, the crops win over the old views.
+#[test]
+fn crops_win_over_old_views() {
+    let dir = TempDir::new("crops_win");
+    let crop = r#"{"centerX":40,"centerY":40,"width":100,"height":100,"angleDeg":0}"#;
+    std::fs::write(
+        dir.0.join("ui_settings.json"),
+        format!(
+            r#"{{"cameraViews":[{{"rotationDeg":90,"zoomPercent":100}}],"cameraCrops":[{crop},{crop},{crop}]}}"#
+        ),
+    )
+    .expect("writes");
+
+    let loaded = UiSettings::load(&dir.0);
+
+    assert!(loaded.camera_crops.iter().all(|kept| kept.center_x == 40.0));
 }
 
 #[test]

@@ -36,8 +36,12 @@ export const DEFAULT_GLOBAL: Global = {
 export const DEFAULT_EYE: EyeSettings = {
     gazeMode: 'independent',
     dominantEye: 'left',
-    divergenceClamp: { enabled: true, maxConvergeX: 0.5, maxGapY: 0.15 }
+    divergenceClamp: { enabled: true, maxConvergeX: 0.5, maxGapY: 0.15 },
+    gazeFullScaleDeg: 30
 }
+
+/** Range of the gaze full scale, in degrees (mirrors `GAZE_FULL_SCALE_RANGE` in crates/calib). */
+export const GAZE_FULL_SCALE_RANGE: [number, number] = [10, 60]
 
 /** Max divergence of a fresh item: off, at 0.3 (mirrors `MaxDivergence::default` in crates/calib). */
 export const DEFAULT_MAX_DIVERGENCE: MaxDivergence = { enabled: false, value: 0.3 }
@@ -71,7 +75,11 @@ export function normalizeEye(eye: EyeSettings): EyeSettings {
         maxGapY: inRange(eye.divergenceClamp.maxGapY, CLAMP_RANGE, DEFAULT_EYE.divergenceClamp.maxGapY)
     }
 
-    return { ...eye, divergenceClamp: clampSettings }
+    return {
+        ...eye,
+        divergenceClamp: clampSettings,
+        gazeFullScaleDeg: inRange(eye.gazeFullScaleDeg, GAZE_FULL_SCALE_RANGE, DEFAULT_EYE.gazeFullScaleDeg)
+    }
 }
 
 /**

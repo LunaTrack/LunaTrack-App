@@ -100,7 +100,7 @@ fn check_values(kind: ModelKind, out: &[CameraValues]) -> (f32, f32) {
     let mut min = f32::INFINITY;
     let mut max = f32::NEG_INFINITY;
 
-    for (role, frame) in out {
+    for CameraValues { role, frame, .. } in out {
         // A value the model returns as NaN is left out, so the count would fall short.
         let count = expected.iter().filter(|(_, found)| found == role).count();
         assert_eq!(frame.len(), count, "{role:?}: value count");

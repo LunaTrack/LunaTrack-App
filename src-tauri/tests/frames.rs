@@ -85,3 +85,44 @@ fn unsubscribe_stops_delivery_and_resubscribe_resumes_it() {
     frames_tx.send(sample(0, 1, 3)).expect("send");
     wait_for(&[1, 3]);
 }
+
+#[test]
+fn a_replay_takes_the_live_frames_place() {
+    // Property: while the replay flag is set the live frames stay back, and the
+    // replay's frames go out instead, at most one per camera every 33 ms, with epoch 0.
+    let (frames_tx, frames_rx) = mpsc::channel();
+    let hub = FrameHub::start(frames_rx);
+    let replaying = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    hub.hold_live_while(Arc::clone(&replaying));
+
+    // (stream, epoch) of each message
+    let received = Arc::new(Mutex::new(Vec::<(u8, u16)>::new()));
+    let seen = Arc::clone(&received);
+    hub.subscribe(Channel::new(move |body| {
+        if let InvokeResponseBody::Raw(bytes) = body {
+            let epoch = u16::from_le_bytes([bytes[2], bytes[3]]);
+            seen.lock().expect("lock").push((bytes[0], epoch));
+        }
+
+        Ok(())
+    }));
+
+    let mut preview = hub.replay_preview();
+    let pixels = Box::new([5u8; FRAME_PIXELS]);
+    preview(1, &pixels);
+    preview(1, &pixels);
+    preview(2, &pixels);
+
+    frames_tx.send(sample(0, 7, 1)).expect("send");
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(*received.lock().expect("lock"), [(1, 0), (2, 0)]);
+
+    replaying.store(false, std::sync::atomic::Ordering::Release);
+    frames_tx.send(sample(0, 7, 2)).expect("send");
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline && received.lock().expect("lock").len() < 3 {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(*received.lock().expect("lock"), [(1, 0), (2, 0), (0, 7)]);
+}

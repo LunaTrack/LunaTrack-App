@@ -64,7 +64,7 @@ impl Rig {
                     frame.set(id, &side.id, &axis.id, signal(t));
                 }
             }
-            self.engine.ingest(&frame, t);
+            self.engine.ingest(&frame, t, &self.calibration);
 
             let outputs = self.engine.tick(t, &self.calibration);
             let step = job.advance(t, &outputs);
@@ -113,7 +113,7 @@ fn recenter_zeroes_the_centered_value() {
     rig.calibration.items.insert("gaze".to_owned(), calib);
     let mut frame = RawFrame::new();
     frame.set("gaze", "left", "x", 0.13);
-    rig.engine.ingest(&frame, 100.0);
+    rig.engine.ingest(&frame, 100.0, &rig.calibration);
     let out = rig.engine.tick(100.0, &rig.calibration);
     let centered = out
         .get(&calib::AxisKey::new("gaze", "left", "x"))
@@ -239,11 +239,13 @@ fn job_step_json_shape() {
         phase: JobPhase::Recording,
         remaining_ms: 1500,
         phase_remaining_ms: 900,
+        vr: false,
+        stage: None,
     };
 
     assert_eq!(
         serde_json::to_value(JobStep::Running(status)).expect("json"),
-        serde_json::json!({"state":"running","kind":"lookAround","item":"gaze","phase":"recording","remainingMs":1500,"phaseRemainingMs":900})
+        serde_json::json!({"state":"running","kind":"lookAround","item":"gaze","phase":"recording","remainingMs":1500,"phaseRemainingMs":900,"vr":false})
     );
     assert_eq!(
         serde_json::to_value(JobStep::Failed {

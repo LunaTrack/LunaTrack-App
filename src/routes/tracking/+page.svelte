@@ -1,8 +1,10 @@
 <script lang="ts">
     import CameraTile from '$lib/components/tracking/CameraTile.svelte'
     import CaptureBar from '$lib/components/tracking/CaptureBar.svelte'
+    import RecordingBar from '$lib/components/tracking/RecordingBar.svelte'
     import SettingsPanel from '$lib/components/tracking/SettingsPanel.svelte'
     import { m } from '$lib/paraglide/messages'
+    import { settings } from '$lib/state/settings.svelte'
     import { SplitPane } from '$lib/ui'
 
     // Camera streams 0 to 2 in head order
@@ -29,6 +31,11 @@
         </div>
 
         <CaptureBar />
+
+        <!-- Recording and replay are for tuning the trackers, so only developers see them -->
+        {#if settings.value.developerMode}
+            <RecordingBar titles={cameras} />
+        {/if}
     </div>
 </SplitPane>
 

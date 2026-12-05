@@ -1,14 +1,18 @@
 <script lang="ts">
     import Crop from '@lucide/svelte/icons/crop'
+    import ScanEye from '@lucide/svelte/icons/scan-eye'
     import { m } from '$lib/paraglide/messages'
     import { client } from '$lib/state/client.svelte'
     import { cameraTiming } from '$lib/state/cameraTiming.svelte'
     import { captureOf } from '$lib/state/config'
+    import { FACE_STREAM } from '$lib/state/frames.svelte'
     import { settings } from '$lib/state/settings.svelte'
     import { cameraWarning, leftOutLabel } from '$lib/state/status'
-    import { Badge, Button } from '$lib/ui'
+    import { Badge, IconButton } from '$lib/ui'
     import CameraView from './CameraView.svelte'
-    import RoiPopup from './RoiPopup.svelte'
+    import CropPopup from './CropPopup.svelte'
+    import FlipButtons from './FlipButtons.svelte'
+    import LedButton from './LedButton.svelte'
 
     interface Props {
         /** Camera 0 to 2. */
@@ -27,6 +31,10 @@
     const margin = $derived(connected && cameraTiming.has(stream))
 
     let roiOpen = $state(false)
+
+    // Only the eye cameras have a model that places points.
+    const hasLandmarks = $derived(stream !== FACE_STREAM)
+    const showLandmarks = $derived(settings.value.showLandmarks)
 </script>
 
 <!--
@@ -67,15 +75,34 @@
         {/if}
     </dl>
 
-    <div class="crop">
-        <Button variant="secondary" disabled={!connected} onclick={() => (roiOpen = true)}>
-            {#snippet icon()}<Crop size="1em" aria-hidden="true" />{/snippet}
-            {m.config_crop()}
-        </Button>
+    <div class="toolbar">
+        <IconButton size="md" variant="quiet" aria-label={m.config_crop()} disabled={!connected} onclick={() => (roiOpen = true)}>
+            {#snippet children()}
+                <Crop size="1em" aria-hidden="true" />
+            {/snippet}
+        </IconButton>
+
+        <FlipButtons camera={stream} disabled={!connected} />
+        <LedButton camera={stream} disabled={!connected} />
+
+        {#if hasLandmarks}
+            <!-- One setting for both eyes: the outline is either wanted on the previews or not -->
+            <IconButton
+                size="md"
+                aria-label={m.tracking_show_landmarks()}
+                aria-pressed={showLandmarks}
+                variant={showLandmarks ? 'soft' : 'quiet'}
+                onclick={() => void settings.update({ showLandmarks: !showLandmarks })}
+            >
+                {#snippet children()}
+                    <ScanEye size="1em" aria-hidden="true" />
+                {/snippet}
+            </IconButton>
+        {/if}
     </div>
 
     {#if roiOpen}
-        <RoiPopup camera={stream} {title} bind:open={roiOpen} />
+        <CropPopup camera={stream} {title} bind:open={roiOpen} />
     {/if}
 </article>
 
@@ -158,10 +185,14 @@
         text-align: right;
     }
 
-    /* Above the stretched title, so a click lands on Crop and not on the tile */
-    .crop {
+    /* Above the stretched title, so a click lands on the toolbar and not on the tile. Icons only, and they wrap, so a
+       narrow tile never pushes them out of it */
+    .toolbar {
         position: relative;
         z-index: 1;
-        display: grid;
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--s-2);
     }
 </style>

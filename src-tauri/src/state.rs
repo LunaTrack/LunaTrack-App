@@ -73,10 +73,11 @@ impl AppState {
         // An empty `state_dir` makes the service keep everything in memory.
         let calibration = CalibrationService::new(&state_dir);
 
-        let tracking = TrackingService::new(&settings.camera_views, &state_dir);
+        let tracking = TrackingService::new(&settings.camera_crops, &state_dir);
         if let Some(client) = &client {
             client.set_frame_tap(tracking.tap());
         }
+        frames.hold_live_while(tracking.replaying_flag());
 
         Self {
             client: Mutex::new(client),
@@ -128,8 +129,8 @@ impl AppState {
         let settings = settings.normalized();
         *lock(&self.settings) = settings.clone();
 
-        // Models see each camera the way the Tracking page shows it.
-        self.tracking.set_views(&settings.camera_views);
+        // Models read each camera the way the Tracking page shows it.
+        self.tracking.set_crops(&settings.camera_crops);
 
         if !self.state_dir.as_os_str().is_empty() {
             settings

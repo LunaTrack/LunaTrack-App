@@ -9,8 +9,8 @@
         domain: Domain
         /** The two handles; without it the bar is a read-only meter. */
         range?: Range
-        /** The live value after the filter (grey lane) and after the whole pipeline (white lane). */
-        live?: { filtered: number; final: number } | null
+        /** The newest raw value (grey lane) and the value after the whole pipeline (white lane). */
+        live?: { raw: number; final: number } | null
         disabled?: boolean
         /** Accessible name of the bar. */
         label: string
@@ -86,7 +86,7 @@
     // Hatched only where the clamp actually cuts the track.
     const dead = $derived(outputBounds ? { lo: fraction(outputBounds[0]), hi: fraction(outputBounds[1]) } : null)
 
-    const filtered = $derived(live ? span(live.filtered) : null)
+    const raw = $derived(live ? span(live.raw) : null)
     const final = $derived(live ? span(live.final) : null)
 
     /** Value under a pointer position. */
@@ -227,7 +227,7 @@
         {#if domain === 'signed'}<span class="centre"></span>{/if}
 
         <span class="lane">
-            {#if filtered}<span class="fill raw" style:--from={filtered.from} style:--to={filtered.to}></span>{/if}
+            {#if raw}<span class="fill raw" style:--from={raw.from} style:--to={raw.to}></span>{/if}
         </span>
 
         <span class="lane output">

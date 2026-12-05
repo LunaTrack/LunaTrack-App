@@ -11,7 +11,7 @@
         actions?: Snippet
         /** A wider form with a close button; its body scrolls when it does not fit the window. */
         wide?: boolean
-        /** Twice as wide again, for a form beside a large picture. Implies `wide`. */
+        /** As wide as its content, up to twice `wide` and more, for a form beside a large picture that sizes itself. Implies `wide`. */
         extraWide?: boolean
     }
 
@@ -97,8 +97,10 @@
         }
     }
 
+    /* Fits its content, which sizes itself to the window, up to the window's width */
     :global(.lt-dialog-extra-wide) {
-        width: min(92rem, calc(100vw - 2 * var(--s-6)));
+        width: max-content;
+        max-width: min(92rem, calc(100vw - 2 * var(--s-6)));
     }
 
     :global(.lt-dialog-close) {

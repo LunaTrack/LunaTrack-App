@@ -19,7 +19,6 @@ use thiserror::Error;
 use crate::adapter::{self, ModelKind, TrackingSlot};
 use crate::osc::OutputSettings;
 use crate::runtime::{ModelSession, Provider, RuntimeError, SessionOptions};
-use crate::worker::Flips;
 
 /// The largest model accepted. The largest known one is 23.7 MB.
 pub const MAX_MODEL_BYTES: u64 = 64 * 1024 * 1024;
@@ -160,7 +159,6 @@ pub struct TrackingSettings {
     pub models: Vec<ModelEntry>,
     pub eye: SlotSettings,
     pub face: SlotSettings,
-    pub flips: Flips,
 
     /// The model type `calibration.json`'s items of each slot belong to.
     pub calibrated: CalibratedKinds,
@@ -176,6 +174,15 @@ pub struct TrackingSettings {
     /// Whether NEXT eyelid calibrations were cleared for the squeeze change. NEXT
     /// lids now count a squeeze, so calibrations from before no longer fit.
     pub next_lid_squeeze: bool,
+
+    /// Whether LEAP gaze calibrations were cleared for the sign change. LEAP gaze
+    /// now has one fixed sign for a picture that shows the eye as someone facing the
+    /// user sees it, so calibrations made before are mirrored.
+    pub leap_gaze_sign: bool,
+
+    /// Whether LEAP eyelid calibrations were cleared for the lid ratio. LEAP lids are
+    /// now the eye aspect ratio instead of a distance, a scale old values don't fit.
+    pub leap_lid_ratio: bool,
 }
 
 /// Reads a model file and checks that its slot can run it. Refuses a file over
@@ -344,14 +351,6 @@ impl ModelStore {
         self.commit(next)
     }
 
-    /// Sets which gaze directions to turn around.
-    pub fn set_flips(&mut self, flips: Flips) -> Result<(), StoreError> {
-        let mut next = self.settings.clone();
-        next.flips = flips;
-
-        self.commit(next)
-    }
-
     /// Sets where calibrated values are sent. The caller checks the settings first.
     pub fn set_output(&mut self, output: OutputSettings) -> Result<(), StoreError> {
         let mut next = self.settings.clone();
@@ -365,19 +364,47 @@ impl ModelStore {
     /// dropped. The caller clears the live eyelid first, so a failure here leaves the
     /// flag unset and the clearing runs again on the next start.
     pub fn finish_next_lid_squeeze(&mut self) -> Result<bool, StoreError> {
+        self.finish_clearing(ModelKind::EtvrNext, "eyelid", |settings| {
+            settings.next_lid_squeeze = true;
+        })
+    }
+
+    /// Finishes the one-time LEAP gaze clearing: drops the saved gaze of the LEAP
+    /// type and records that the clearing ran. Returns whether a saved gaze was
+    /// dropped. The caller clears the live gaze first, so a failure here leaves the
+    /// flag unset and the clearing runs again on the next start.
+    pub fn finish_leap_gaze_sign(&mut self) -> Result<bool, StoreError> {
+        self.finish_clearing(ModelKind::EtvrLeap, "gaze", |settings| {
+            settings.leap_gaze_sign = true;
+        })
+    }
+
+    /// Finishes the one-time LEAP eyelid clearing: drops the saved eyelid of the LEAP
+    /// type and records that the clearing ran, like [`Self::finish_leap_gaze_sign`].
+    pub fn finish_leap_lid_ratio(&mut self) -> Result<bool, StoreError> {
+        self.finish_clearing(ModelKind::EtvrLeap, "eyelid", |settings| {
+            settings.leap_lid_ratio = true;
+        })
+    }
+
+    /// Drops `item` from the saved calibration of `kind`, sets the flag with `mark`,
+    /// and saves. Returns whether there was a saved item to drop.
+    fn finish_clearing(
+        &mut self,
+        kind: ModelKind,
+        item: &str,
+        mark: impl FnOnce(&mut TrackingSettings),
+    ) -> Result<bool, StoreError> {
         let mut next = self.settings.clone();
 
-        let stash = next
-            .calibration_stash
-            .entry(ModelKind::EtvrNext)
-            .or_default();
-        let dropped = stash.remove("eyelid").is_some();
+        let stash = next.calibration_stash.entry(kind).or_default();
+        let dropped = stash.remove(item).is_some();
 
         if stash.is_empty() {
-            next.calibration_stash.remove(&ModelKind::EtvrNext);
+            next.calibration_stash.remove(&kind);
         }
 
-        next.next_lid_squeeze = true;
+        mark(&mut next);
 
         self.commit(next)?;
 

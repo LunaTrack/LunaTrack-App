@@ -12,7 +12,6 @@ use tracking::runtime;
 use tracking::store::{
     MAX_CPU_THREADS, ModelStore, Processor, SlotSettings, StoreError, read_model_file,
 };
-use tracking::worker::Flips;
 
 /// Points the runtime at the DLLs the build fetched. Every test calls this first,
 /// since any of them may open a session, and the first call is the one that counts.
@@ -237,7 +236,7 @@ fn select_refuses_wrong_slot_and_unknown_id() {
     assert_eq!(store.selected(TrackingSlot::Face), Some(&face));
 }
 
-// Processor, threads and flips are kept across a reload, so the app starts as the user left it.
+// Processor and threads are kept across a reload, so the app starts as the user left it.
 #[test]
 fn settings_survive_a_reload() {
     let dir = TempDir::new();
@@ -245,16 +244,10 @@ fn settings_survive_a_reload() {
     let entry = store
         .add(&fixture("face.onnx"), ModelKind::BabbleFace, "face.onnx")
         .expect("add");
-    let flips = Flips {
-        left_x: true,
-        right_y: true,
-        ..Flips::default()
-    };
 
     store
         .set_options(TrackingSlot::Face, Processor::Gpu, 4)
         .expect("options");
-    store.set_flips(flips).expect("flips");
 
     let (state, models) = dir.folders();
     let reloaded = ModelStore::load(&state, &models);
@@ -268,7 +261,6 @@ fn settings_survive_a_reload() {
             cpu_threads: 4,
         }
     );
-    assert_eq!(reloaded.settings().flips, flips);
 }
 
 // A settings file that can't be read is set aside, and the defaults take over.
@@ -448,6 +440,48 @@ fn calibration_stash_survives_a_reload() {
     assert!(text.contains("\"etvrLeap\": {"), "{text}");
 }
 
+// The one-time LEAP gaze clearing drops only the saved gaze of LEAP, keeps its
+// eyelid, and records that it ran, and the record survives a reload.
+#[test]
+fn leap_gaze_sign_clearing_drops_only_the_saved_gaze() {
+    let dir = TempDir::new();
+    let mut store = store_in(&dir);
+    let leap_values = BTreeMap::from([
+        ("gaze".to_owned(), ItemCalib::default()),
+        ("eyelid".to_owned(), ItemCalib::default()),
+    ]);
+
+    store
+        .adopt_calibration(TrackingSlot::Eye, ModelKind::EtvrLeap)
+        .expect("the first model adopts the calibration");
+    store
+        .finish_switch(
+            TrackingSlot::Eye,
+            ModelKind::EtvrLeap,
+            leap_values,
+            ModelKind::EtvrNext,
+        )
+        .expect("switch to NEXT");
+
+    assert!(store.finish_leap_gaze_sign().expect("clearing"));
+    assert!(store.settings().leap_gaze_sign);
+    assert!(
+        store
+            .stashed(ModelKind::EtvrLeap)
+            .is_some_and(|items| { items.contains_key("eyelid") && !items.contains_key("gaze") })
+    );
+
+    let (state, models) = dir.folders();
+    let reloaded = ModelStore::load(&state, &models);
+
+    assert!(reloaded.settings().leap_gaze_sign);
+    assert!(reloaded.stashed(ModelKind::EtvrLeap).is_some());
+
+    // A second run has nothing left to drop.
+    let mut again = reloaded;
+    assert!(!again.finish_leap_gaze_sign().expect("clearing"));
+}
+
 // Switching back to a type takes its saved calibration out of the stash, because
 // its values are live again, and the type left behind is saved in its place.
 #[test]
@@ -562,4 +596,37 @@ fn invalid_stored_output_becomes_the_default() {
     let store = ModelStore::load(&state, &models);
 
     assert_eq!(store.settings().output, OutputSettings::default());
+}
+
+// The one-time LEAP eyelid clearing drops only the saved eyelid of LEAP and records
+// that it ran.
+#[test]
+fn leap_lid_ratio_clearing_drops_only_the_saved_eyelid() {
+    let dir = TempDir::new();
+    let mut store = store_in(&dir);
+    let leap_values = BTreeMap::from([
+        ("gaze".to_owned(), ItemCalib::default()),
+        ("eyelid".to_owned(), ItemCalib::default()),
+    ]);
+
+    store
+        .adopt_calibration(TrackingSlot::Eye, ModelKind::EtvrLeap)
+        .expect("the first model adopts the calibration");
+    store
+        .finish_switch(
+            TrackingSlot::Eye,
+            ModelKind::EtvrLeap,
+            leap_values,
+            ModelKind::EtvrNext,
+        )
+        .expect("switch to NEXT");
+
+    assert!(store.finish_leap_lid_ratio().expect("clearing"));
+    assert!(store.settings().leap_lid_ratio);
+    assert!(
+        store
+            .stashed(ModelKind::EtvrLeap)
+            .is_some_and(|items| { items.contains_key("gaze") && !items.contains_key("eyelid") })
+    );
+    assert!(!store.finish_leap_lid_ratio().expect("clearing"));
 }

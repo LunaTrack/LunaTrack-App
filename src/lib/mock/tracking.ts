@@ -3,7 +3,6 @@ import type {
     AxisAvailability,
     AxisAvailabilityView,
     CalibrationSwap,
-    GazeFlips,
     Layout,
     ModelInfo,
     ModelKind,
@@ -66,7 +65,6 @@ const freshSlot = (): SlotView => ({
 export function createTrackingHandlers(): Record<string, (args: Args) => unknown> {
     let models: ModelInfo[] = []
     let slots: Record<TrackingSlot, SlotView> = { eye: freshSlot(), face: freshSlot() }
-    let flips: GazeFlips = { leftX: false, leftY: false, rightX: false, rightY: false }
     let counter = 0
     let swap: CalibrationSwap = { count: 0, slot: null, restored: false }
     let output: OutputSettings = { enabled: false, host: '127.0.0.1', port: 8888, prefix: '' }
@@ -124,10 +122,10 @@ export function createTrackingHandlers(): Record<string, (args: Args) => unknown
         models: [...models],
         eye: { ...slots.eye },
         face: { ...slots.face },
-        flips: { ...flips },
         axes: axesRows(),
         calibrationSwap: { ...swap },
         eyelidReset: false,
+        gazeReset: false,
         output: { ...output },
         outputStatus: outputStatusOf()
     })
@@ -193,10 +191,11 @@ export function createTrackingHandlers(): Record<string, (args: Args) => unknown
                 frameAge: { meanMs: 22, p95Ms: 41 },
                 inputHz: 30,
                 processedHz: 24.6,
-                dropped: 3
+                dropped: 3,
+                gazeRefused: 0.04
             }
 
-            return { eye: slotStats, face: { ...slotStats, processedHz: 18.2, dropped: 0 } }
+            return { eye: slotStats, face: { ...slotStats, processedHz: 18.2, dropped: 0, gazeRefused: null } }
         },
         import_model: args => {
             const kind = args.kind as ModelKind
@@ -246,11 +245,6 @@ export function createTrackingHandlers(): Record<string, (args: Args) => unknown
                 cpuThreads,
                 provider: slots[slot].state === 'running' ? providerOf(processor) : null
             }
-
-            return view()
-        },
-        set_gaze_flips: args => {
-            flips = { ...(args.flips as GazeFlips) }
 
             return view()
         },

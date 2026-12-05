@@ -20,6 +20,7 @@ use protocol::{
 };
 use serde::Serialize;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use tauri::State;
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::{AppHandle, Manager};
@@ -34,11 +35,14 @@ use crate::config::{
 };
 use crate::settings::UiSettings;
 use crate::state::AppState;
-use crate::tracking::{TrackingService, TrackingStateView, TrackingStatsView};
+use crate::steamvr::{GazeSource, VrService, VrStatus, VrTest};
+use crate::tracking::{
+    LandmarksView, RecordingStateView, TrackingService, TrackingStateView, TrackingStatsView,
+};
+use crate::vr_calibration::{self, VrCalibration};
 use tracking::adapter::{ModelKind, TrackingSlot};
 use tracking::osc::OutputSettings;
 use tracking::store::Processor;
-use tracking::worker::Flips;
 
 /// A command failure. It serializes to its message so `invoke` rejects with a
 /// plain string.
@@ -573,8 +577,9 @@ pub async fn filter_param_specs() -> CommandResult<FilterParamSpecs> {
 pub async fn resolve_filter_params(
     mode: FilterMode,
     tuning: FilterTuning,
+    fast: Option<bool>,
 ) -> CommandResult<BTreeMap<String, f32>> {
-    Ok(resolve_params(mode, &tuning))
+    Ok(resolve_params(mode, &tuning, fast.unwrap_or(false)))
 }
 
 /// Samples the monotone curve through `points` (normalized for `domain`
@@ -622,12 +627,52 @@ pub async fn start_calibration_job(
     Ok(state.calibration().start_job(&item, kind)?)
 }
 
-/// Abandons the running job without changing the calibration.
+/// Abandons the running job without changing the calibration, and takes down
+/// its show in the headset.
 #[tauri::command]
-pub async fn cancel_calibration_job(state: State<'_, AppState>) -> CommandResult<()> {
+pub async fn cancel_calibration_job(
+    state: State<'_, AppState>,
+    vr: State<'_, VrService>,
+) -> CommandResult<()> {
     state.calibration().cancel_job();
+    vr.stop_show().await;
 
     Ok(())
+}
+
+/// Starts a gaze calibration guided in the headset; SteamVR must be connected.
+#[tauri::command]
+pub async fn start_vr_calibration(
+    state: State<'_, AppState>,
+    vr: State<'_, VrService>,
+    kind: VrCalibration,
+) -> CommandResult<()> {
+    Ok(vr_calibration::start(state.calibration(), &vr, kind).await?)
+}
+
+/// Shows the last VR check's result in the headset for a few seconds.
+#[tauri::command]
+pub async fn show_vr_check(
+    state: State<'_, AppState>,
+    vr: State<'_, VrService>,
+) -> CommandResult<()> {
+    Ok(vr_calibration::show_check(state.calibration(), &vr).await?)
+}
+
+/// Turns the VR preview on or off: the dot grid with each eye's live gaze.
+#[tauri::command]
+pub async fn set_vr_preview(
+    state: State<'_, AppState>,
+    vr: State<'_, VrService>,
+    on: bool,
+) -> CommandResult<VrStatus> {
+    let source = on.then(|| {
+        let calibration = state.calibration().clone();
+
+        Arc::new(move || calibration.gaze()) as GazeSource
+    });
+
+    Ok(vr.preview(source).await)
 }
 
 /// Restores `item` to its calibration before the last job.
@@ -679,10 +724,105 @@ where
     .map_err(CommandError)
 }
 
-/// The tracking models, their slots, and the gaze flips.
+/// The tracking models, their slots, and the output settings.
 #[tauri::command]
 pub async fn get_tracking_state(app: AppHandle) -> CommandResult<TrackingStateView> {
     tracking_task(app, |tracking, _| Ok(tracking.state())).await
+}
+
+/// Sends each camera's landmarks to `channel` as they change. A second call replaces
+/// the first subscriber.
+#[tauri::command]
+pub async fn subscribe_landmarks(
+    state: State<'_, AppState>,
+    channel: Channel<Vec<LandmarksView>>,
+) -> CommandResult<()> {
+    state.tracking().subscribe_landmarks(channel);
+
+    Ok(())
+}
+
+/// Stops sending landmarks. Succeeds when nobody is subscribed.
+#[tauri::command]
+pub async fn unsubscribe_landmarks(state: State<'_, AppState>) -> CommandResult<()> {
+    state.tracking().unsubscribe_landmarks();
+
+    Ok(())
+}
+
+/// The last recording and replay, and where recordings go.
+#[tauri::command]
+pub async fn get_recording_state(state: State<'_, AppState>) -> CommandResult<RecordingStateView> {
+    Ok(state.tracking().recording_state())
+}
+
+/// Starts recording raw frames of `cameras` (streams 0 to 2) to a new file named after
+/// `name`, for at most `max_seconds`. `sensor` is kept in the file as it is.
+#[tauri::command]
+pub async fn start_recording(
+    app: AppHandle,
+    name: String,
+    cameras: Vec<u8>,
+    max_seconds: u32,
+    sensor: serde_json::Value,
+) -> CommandResult<RecordingStateView> {
+    tracking_task(app, move |tracking, _| {
+        tracking.start_recording(&name, cameras, max_seconds, sensor)
+    })
+    .await
+}
+
+/// Ends the recording, once its file is written out.
+#[tauri::command]
+pub async fn stop_recording(app: AppHandle) -> CommandResult<RecordingStateView> {
+    tracking_task(app, |tracking, _| Ok(tracking.stop_recording())).await
+}
+
+/// Lets the user pick a recording and plays it to the models in place of the live
+/// frames. `None` when the dialog was closed.
+#[tauri::command]
+pub async fn start_replay(
+    app: AppHandle,
+    looping: bool,
+) -> CommandResult<Option<RecordingStateView>> {
+    let (picked, chosen) = oneshot::channel();
+    let mut dialog = app
+        .dialog()
+        .file()
+        .add_filter("LunaTrack recording", &[tracking::recording::EXTENSION]);
+
+    let folder = app.state::<AppState>().tracking().recordings_dir();
+    if folder.is_dir() {
+        dialog = dialog.set_directory(folder);
+    }
+    if let Some(window) = app.get_webview_window("main") {
+        dialog = dialog.set_parent(&window);
+    }
+
+    dialog.pick_file(move |path| {
+        let _ = picked.send(path);
+    });
+
+    let Some(path) = chosen.await.ok().flatten() else {
+        return Ok(None);
+    };
+    let path = path
+        .into_path()
+        .map_err(|error| CommandError(error.to_string()))?;
+
+    let preview = app.state::<AppState>().frames.replay_preview();
+    let state = tracking_task(app, move |tracking, _| {
+        tracking.start_replay(&path, looping, preview)
+    })
+    .await?;
+
+    Ok(Some(state))
+}
+
+/// Ends the replay; live frames reach the models and the page again.
+#[tauri::command]
+pub async fn stop_replay(app: AppHandle) -> CommandResult<RecordingStateView> {
+    tracking_task(app, |tracking, _| Ok(tracking.stop_replay())).await
 }
 
 /// Timings of both tracking slots.
@@ -758,12 +898,6 @@ pub async fn set_slot_options(
     .await
 }
 
-/// Sets which gaze directions to turn around.
-#[tauri::command]
-pub async fn set_gaze_flips(app: AppHandle, flips: Flips) -> CommandResult<TrackingStateView> {
-    tracking_task(app, move |tracking, _| tracking.set_flips(flips)).await
-}
-
 /// Sets where calibrated values are sent over OSC, and whether they are.
 #[tauri::command]
 pub async fn set_output_settings(
@@ -771,4 +905,29 @@ pub async fn set_output_settings(
     output: OutputSettings,
 ) -> CommandResult<TrackingStateView> {
     tracking_task(app, move |tracking, _| tracking.set_output(output)).await
+}
+
+/// Whether SteamVR is there and connected.
+#[tauri::command]
+pub async fn get_vr_status(vr: State<'_, VrService>) -> CommandResult<VrStatus> {
+    Ok(vr.status())
+}
+
+/// Connects to SteamVR as an overlay app, starting it if needed. A failure is in
+/// the status's `error`.
+#[tauri::command]
+pub async fn connect_vr(vr: State<'_, VrService>) -> CommandResult<VrStatus> {
+    Ok(vr.connect().await)
+}
+
+/// Lets go of SteamVR and removes the overlays.
+#[tauri::command]
+pub async fn disconnect_vr(vr: State<'_, VrService>) -> CommandResult<VrStatus> {
+    Ok(vr.disconnect().await)
+}
+
+/// Switches the developer test overlay.
+#[tauri::command]
+pub async fn set_vr_test(vr: State<'_, VrService>, test: VrTest) -> CommandResult<VrStatus> {
+    Ok(vr.test(test).await)
 }

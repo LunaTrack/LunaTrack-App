@@ -4,6 +4,9 @@ import type { FrameMessage } from '../api/frames'
 /** Number of camera streams. */
 export const STREAM_COUNT = 3
 
+/** The face camera's stream; 0 and 1 are the left and right eye. */
+export const FACE_STREAM = 2
+
 // Pixel buffers live in plain variables, not reactive state: drawing is imperative and must not trigger Svelte updates per frame.
 const latest: (FrameMessage | null)[] = Array.from({ length: STREAM_COUNT }, () => null)
 const sequence: number[] = Array.from({ length: STREAM_COUNT }, () => 0)

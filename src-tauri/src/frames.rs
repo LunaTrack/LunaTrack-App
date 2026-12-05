@@ -19,14 +19,22 @@
 //! held up. Frames are dropped when no frontend is subscribed or a send fails.
 //! Tracking does not come through here: it taps the client's decode threads
 //! directly, so it sees every frame at full rate.
+//!
+//! While a recording is replayed, its frames take the live ones' place here too, so
+//! the pictures show what the models read. They go out at most 30 a second per camera,
+//! with epoch 0.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use client::FrameUpdate;
 use codec::FRAME_PIXELS;
 use tauri::ipc::{Channel, InvokeResponseBody};
+use tracking::frames::Pixels;
+use tracking::player::ReplaySink;
 
 use crate::state::lock;
 
@@ -36,25 +44,58 @@ pub const FRAME_HEADER_BYTES: usize = 12;
 /// Total size of one frame message.
 pub const FRAME_MESSAGE_BYTES: usize = FRAME_HEADER_BYTES + FRAME_PIXELS;
 
+/// The shortest gap between two replayed frames of one camera on their way to the page.
+const REPLAY_PREVIEW_GAP: Duration = Duration::from_millis(33);
+
 /// Where frames go: the channel of the latest subscriber, if any.
 type Sink = Arc<Mutex<Option<Channel<InvokeResponseBody>>>>;
 
+/// Set while a replay runs, which holds the live frames back. Given once the
+/// tracking service exists.
+type Hold = Arc<OnceLock<Arc<AtomicBool>>>;
+
 /// Serializes a frame into the message layout described in the module docs.
 pub fn pack_frame(frame: &FrameUpdate) -> Vec<u8> {
+    pack(
+        frame.stream,
+        frame.epoch,
+        frame.frame_index,
+        frame.pixels.as_slice(),
+    )
+}
+
+fn pack(stream: u8, epoch: u16, frame_index: u64, pixels: &[u8]) -> Vec<u8> {
     let mut message = Vec::with_capacity(FRAME_MESSAGE_BYTES);
 
-    message.push(frame.stream);
+    message.push(stream);
     message.push(0);
-    message.extend_from_slice(&frame.epoch.to_le_bytes());
-    message.extend_from_slice(&frame.frame_index.to_le_bytes());
-    message.extend_from_slice(frame.pixels.as_slice());
+    message.extend_from_slice(&epoch.to_le_bytes());
+    message.extend_from_slice(&frame_index.to_le_bytes());
+    message.extend_from_slice(pixels);
 
     message
+}
+
+/// Sends a message to the current subscriber, and forgets one whose webview went away.
+fn send(sink: &Sink, message: impl FnOnce() -> Vec<u8>) {
+    let mut guard = lock(sink);
+
+    // Nobody is watching: skip the copy.
+    let Some(channel) = guard.as_ref() else {
+        return;
+    };
+
+    // A failed send means the webview went away (reload, closed window).
+    // Forget the channel; the frontend subscribes again when it is back.
+    if channel.send(InvokeResponseBody::Raw(message())).is_err() {
+        *guard = None;
+    }
 }
 
 /// Fans decoded frames out to the frontend's current channel.
 pub struct FrameHub {
     sink: Sink,
+    hold: Hold,
 }
 
 impl FrameHub {
@@ -65,23 +106,53 @@ impl FrameHub {
     /// destination. It ends when the client is dropped.
     pub fn start(receiver: Receiver<FrameUpdate>) -> Self {
         let sink: Sink = Arc::new(Mutex::new(None));
+        let hold: Hold = Arc::default();
         let thread_sink = Arc::clone(&sink);
+        let thread_hold = Arc::clone(&hold);
 
         let spawned = thread::Builder::new()
             .name("frame-forwarder".to_owned())
-            .spawn(move || forward(&receiver, &thread_sink));
+            .spawn(move || forward(&receiver, &thread_sink, &thread_hold));
         if let Err(error) = spawned {
             tracing::error!("cannot start the frame forwarder: {error}");
         }
 
-        Self { sink }
+        Self { sink, hold }
     }
 
     /// A hub without a source, for an app whose client failed to start.
     pub fn idle() -> Self {
         Self {
             sink: Arc::new(Mutex::new(None)),
+            hold: Arc::default(),
         }
+    }
+
+    /// Holds the live frames back while `replaying` is set. Later calls change nothing.
+    pub fn hold_live_while(&self, replaying: Arc<AtomicBool>) {
+        let _ = self.hold.set(replaying);
+    }
+
+    /// Where a replay sends its frames, so the page shows them in place of the live ones.
+    pub fn replay_preview(&self) -> ReplaySink {
+        let sink = Arc::clone(&self.sink);
+        let mut last: [Option<Instant>; 3] = [None; 3];
+        let mut frame_index = 0_u64;
+
+        Box::new(move |stream: u8, pixels: &Pixels| {
+            let Some(last) = last.get_mut(usize::from(stream)) else {
+                return;
+            };
+
+            let now = Instant::now();
+            if last.is_some_and(|sent| now - sent < REPLAY_PREVIEW_GAP) {
+                return;
+            }
+            *last = Some(now);
+
+            frame_index += 1;
+            send(&sink, || pack(stream, 0, frame_index, pixels));
+        })
     }
 
     /// Makes `channel` the destination of all frames, replacing any earlier one.
@@ -96,23 +167,17 @@ impl FrameHub {
     }
 }
 
-/// Thread body: pack each frame and send it to the current subscriber.
-fn forward(receiver: &Receiver<FrameUpdate>, sink: &Sink) {
+/// Thread body: pack each frame and send it to the current subscriber, unless a
+/// replay holds the live frames back.
+fn forward(receiver: &Receiver<FrameUpdate>, sink: &Sink, hold: &Hold) {
     while let Ok(frame) = receiver.recv() {
-        let mut guard = lock(sink);
-
-        // Nobody is watching: skip the copy.
-        let Some(channel) = guard.as_ref() else {
-            continue;
-        };
-
-        // A failed send means the webview went away (reload, closed window).
-        // Forget the channel; the frontend subscribes again when it is back.
-        if channel
-            .send(InvokeResponseBody::Raw(pack_frame(&frame)))
-            .is_err()
+        if hold
+            .get()
+            .is_some_and(|replaying| replaying.load(Ordering::Acquire))
         {
-            *guard = None;
+            continue;
         }
+
+        send(sink, || pack_frame(&frame));
     }
 }

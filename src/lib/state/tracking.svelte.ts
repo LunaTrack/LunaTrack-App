@@ -4,12 +4,11 @@ import {
     importModel,
     removeModel,
     selectModel,
-    setGazeFlips,
     setOutputSettings,
     setSlotOptions,
     toError
 } from '../api/commands'
-import type { GazeFlips, ModelKind, OutputSettings, Processor, TrackingSlot, TrackingState, TrackingStats } from '../api/types'
+import type { ModelKind, OutputSettings, Processor, TrackingSlot, TrackingState, TrackingStats } from '../api/types'
 import { m } from '$lib/paraglide/messages'
 import { calibration } from './calibration.svelte'
 import { slotOfKind } from './tracking'
@@ -184,15 +183,6 @@ export class TrackingStore {
      */
     setSlotOptions(slot: TrackingSlot, processor: Processor, cpuThreads: number): Promise<void> {
         return this.#run(slot, () => setSlotOptions(slot, processor, cpuThreads))
-    }
-
-    /**
-     * Set which gaze axes are flipped.
-     *
-     * @param flips The new flips.
-     */
-    setGazeFlips(flips: GazeFlips): Promise<void> {
-        return this.#run('eye', () => setGazeFlips(flips))
     }
 
     /**

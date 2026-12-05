@@ -31,7 +31,7 @@
         domain: Domain
         /** The committed curve points, ordered by x. */
         points: Point[]
-        /** The live input (centered) and this side's output (mapped and clamped, not blended), marked on the graph. */
+        /** The live input (centered) and its place on the curve (mapped and clamped, before the filter and the blend). */
         live?: { x: number; y: number } | null
         /** Called with the whole new point list on every step of a drag or nudge, before it is final. */
         onInput?: (points: Point[]) => void

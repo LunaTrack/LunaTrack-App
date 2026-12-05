@@ -29,10 +29,10 @@ const state: TrackingState = {
     models: [],
     eye: slot,
     face: slot,
-    flips: { leftX: false, leftY: false, rightX: false, rightY: false },
     axes: [],
     calibrationSwap: { count: 0, slot: null, restored: false },
     eyelidReset: false,
+    gazeReset: false,
     output: { enabled: false, host: '127.0.0.1', port: 8888, prefix: '' },
     outputStatus: { sending: false, rateHz: 0, error: null }
 }
@@ -45,7 +45,8 @@ const slotStats: SlotStats = {
     frameAge: stage,
     inputHz: 30,
     processedHz: 24,
-    dropped: 0
+    dropped: 0,
+    gazeRefused: null
 }
 const stats: TrackingStats = { eye: slotStats, face: slotStats }
 

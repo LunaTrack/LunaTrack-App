@@ -1,10 +1,14 @@
 <script lang="ts">
+    import { onMount } from 'svelte'
+    import { showVrCheck, startVrCalibration, toError } from '$lib/api/commands'
     import type { Action, Item, JobKind } from '$lib/api/types'
     import { layoutLabel } from '$lib/calibration/labels'
     import { m } from '$lib/paraglide/messages'
     import { actionKey, DEFAULT_MAX_DIVERGENCE, hasMaxDivergence, jobKindOf } from '$lib/state/calibration'
     import { calibration } from '$lib/state/calibration.svelte'
+    import { settings } from '$lib/state/settings.svelte'
     import { toasts } from '$lib/state/toast.svelte'
+    import { vr } from '$lib/state/vr.svelte'
     import { Button, Switch, ValueSlider } from '$lib/ui'
     import SettingBlock from '$lib/components/settings/SettingBlock.svelte'
     import SettingGroup from '$lib/components/settings/SettingGroup.svelte'
@@ -17,7 +21,10 @@
 
     interface Props {
         item: Item
-        /** Simple mode: automatic calibration only makes sense there, since it sets what Simple mode shows. */
+        /**
+         * Simple mode: automatic calibration of the other items only makes sense there, since it sets what Simple mode
+         * shows. The gaze's runs in the headset in either mode and leaves the item on Advanced.
+         */
         simple: boolean
     }
 
@@ -35,6 +42,23 @@
     const recenters = $derived(item.actions.filter(action => action.kind === 'recenter'))
     const autos = $derived(item.actions.filter((action): action is AutoAction => action.kind === 'autoCalibrate'))
 
+    // The gaze is calibrated against dots in the headset, so its Auto calibrate needs SteamVR
+    const inVr = $derived(item.id === 'gaze')
+
+    onMount(() => vr.use())
+
+    /** Each side's dot fit and check, for the lines that say how well it landed. */
+    const fits = $derived(
+        inVr
+            ? item.sides.flatMap(side => {
+                  const calib = itemCalib?.sides[side.id]
+
+                  return calib?.gazeFit ? [{ side, fit: calib.gazeFit, check: calib.gazeCheck ?? null }] : []
+              })
+            : []
+    )
+    const hasCheck = $derived(fits.some(({ check }) => check))
+
     // What the last job did, kept after the snapshot stops carrying it, until the user changes something.
     let lastJob = $state<{ kind: JobKind; ok: boolean; message: string | null } | null>(null)
     let seen = false
@@ -51,6 +75,18 @@
 
         seen = true
         lastJob = result
+
+        if (result.kind !== 'gazeAuto' || !result.ok) return
+
+        // The check's result shows in the headset too, where the user is looking
+        void showCheck()
+
+        // What the headset's calibration made is a graph fit, which only Advanced shows
+        if (!settings.isAdvanced(item.id)) {
+            void settings.setAdvanced(item.id, true).then(error => {
+                if (error) toasts.error(error)
+            })
+        }
     })
 
     /** Forget what the last job did, because the user changed something since. */
@@ -111,6 +147,30 @@
         if (error) toasts.error(error)
     }
 
+    async function startInVr() {
+        clearResult()
+
+        try {
+            await startVrCalibration('auto')
+        } catch (error) {
+            toasts.error(toError(error).message)
+        }
+    }
+
+    async function showCheck() {
+        try {
+            await showVrCheck()
+        } catch (error) {
+            toasts.error(toError(error).message)
+        }
+    }
+
+    async function togglePreview() {
+        const error = await vr.setPreview(!vr.status?.preview)
+
+        if (error) toasts.error(error)
+    }
+
     async function undo() {
         const error = await calibration.undoJob(item.id)
 
@@ -131,14 +191,24 @@
             {#if item.actions.length > 0}
                 <div class="buttons">
                     {#each autos as action (actionKey(action))}
-                        <Button
-                            variant="primary"
-                            disabled={!simple || !available(action) || busy || noData}
-                            title={simple ? undefined : m.calib_auto_simple_only()}
-                            onclick={() => start(jobKindOf(action.method))}
-                        >
-                            {m.calib_action_auto()}
-                        </Button>
+                        {#if inVr}
+                            <Button
+                                variant="primary"
+                                disabled={!vr.connected || !available(action) || busy || noData}
+                                onclick={startInVr}
+                            >
+                                {m.calib_action_auto()}
+                            </Button>
+                        {:else}
+                            <Button
+                                variant="primary"
+                                disabled={!simple || !available(action) || busy || noData}
+                                title={simple ? undefined : m.calib_auto_simple_only()}
+                                onclick={() => start(jobKindOf(action.method))}
+                            >
+                                {m.calib_action_auto()}
+                            </Button>
+                        {/if}
                     {/each}
 
                     {#each recenters as action (actionKey(action))}
@@ -149,6 +219,18 @@
                         </Button>
                     {/each}
 
+                    <!-- The live gaze over the dot grid in the headset; a calibration that starts ends it -->
+                    {#if inVr}
+                        <Button
+                            variant="secondary"
+                            disabled={!vr.connected || busy}
+                            aria-pressed={vr.status?.preview ?? false}
+                            onclick={togglePreview}
+                        >
+                            {vr.status?.preview ? m.calib_vr_preview_stop() : m.calib_vr_preview()}
+                        </Button>
+                    {/if}
+
                     <!-- Offered only while the last job can be taken back -->
                     <Button variant="quiet" disabled={!lastJob?.ok} onclick={undo}>{m.calib_undo()}</Button>
 
@@ -157,6 +239,46 @@
                             <span class="later">{m.calib_action_coming_later()}</span>
                         {/if}
                     {/each}
+                </div>
+            {/if}
+
+            <!-- Without SteamVR the gaze's Auto calibrate stays off; this says why. The connection itself is automatic. -->
+            {#if inVr && autos.length > 0 && vr.status && !vr.connected}
+                <p class="note">
+                    {#if vr.status.runtime !== 'installed'}
+                        {m.calib_vr_auto_missing()}
+                    {:else if vr.status.autoConnect}
+                        {m.calib_vr_auto_waiting()}
+                    {:else}
+                        {m.calib_vr_auto_disconnected()}
+                    {/if}
+                </p>
+            {/if}
+
+            {#each fits as { side, fit, check } (side.id)}
+                <p class="note">
+                    {m.calib_vr_fit({
+                        side: layoutLabel(side.label),
+                        deg: fit.rmsDeg.toFixed(1),
+                        used: fit.dotsUsed,
+                        total: fit.dotsTotal
+                    })}
+                    {#if check}
+                        <br />
+                        {m.calib_vr_check({
+                            median: check.medianDeg.toFixed(1),
+                            max: check.maxDeg.toFixed(1),
+                            count: check.dots.length
+                        })}
+                    {/if}
+                </p>
+            {/each}
+
+            {#if hasCheck}
+                <div>
+                    <Button variant="quiet" size="sm" disabled={!vr.connected || busy} onclick={showCheck}>
+                        {m.calib_vr_check_show()}
+                    </Button>
                 </div>
             {/if}
 
@@ -250,6 +372,7 @@
     }
 
     .later,
+    .note,
     .result {
         color: var(--ink-dim);
         font-size: var(--fs-sm);

@@ -120,9 +120,9 @@ frame-forwarder ──tap──► FrameSlots ──► tracking-eye thread  ─
   instead of falling behind.
 - **Each slot has its own thread,** so a face run can't delay the eyes. The thread blocks
   while no model is loaded, so an idle app costs nothing.
-- **Views:** models read each camera the way the Tracking page shows it, with the same
-  rotation and zoom as `src/lib/render.ts`. The pad color becomes gray with the Rec. 601
-  weights.
+- **Crops:** models read each camera the way the Tracking page shows it: the crop
+  rectangle is stretched onto the whole square, with the same transform as `src/lib/render.ts`.
+  Outside the frame is the frame's mean brightness.
 - **Resizing** is bilinear over the four nearest pixels, like OpenCV's `INTER_LINEAR`,
   because that's how the models' authors fed them.
 
@@ -131,7 +131,7 @@ frame-forwarder ──tap──► FrameSlots ──► tracking-eye thread  ─
 | Type | Runs | Values |
 |---|---|---|
 | Babble face | Per new face frame | The registry's output or difference |
-| ETVR LEAP | Per new frame, one eye per run | Gaze is the pupil on -1..1, lid is a raw distance. No brow or squeeze |
+| ETVR LEAP | Per new frame, one eye per run | Gaze is the pupil on -1..1, lid is the eye aspect ratio. A quality gate can drop a frame's gaze. No brow or squeeze |
 | ETVR NEXT | Per new frame of either eye, both in one run | Named by the file's metadata. Curves apply to brow, lid and squeeze |
 
 - **NEXT and the other eye:** the cameras aren't synchronized and a waiting pair would
@@ -139,8 +139,67 @@ frame-forwarder ──tap──► FrameSlots ──► tracking-eye thread  ─
   Only eyes with a new frame report values, because repeating a value under a new time would
   make a filter see a change that didn't happen.
 - **NaN:** non-finite outputs are dropped per axis, because one sticks in a filter for good.
-- **Gaze flips** apply after the adapter, because calibration swaps range ends that are the
-  wrong way round and can't turn an axis around.
+- **Gaze direction:** the camera flips are set so the picture shows the eye as someone facing
+  the user sees it (for the left eye the nose is on the left of the picture, for the right eye on
+  the right, brow at the top). Each adapter gives gaze with positive x = right and positive y = up
+  for such a picture: LEAP is `1 - 2·p6`, and NEXT is as the model gives it (to be checked on the
+  rig). There are no gaze flips. Because the LEAP sign changed with this rule, LEAP gaze
+  calibrations saved before were cleared once, on the first start after the change, as the NEXT
+  eyelid calibration was cleared for the squeeze change. The saved LEAP gaze is dropped, the live
+  one is reset when LEAP is the calibrated type, and the UI asks the user to set the flips and
+  calibrate gaze again.
+
+### LEAP lid and quality gate
+
+- **Lid:** the eye aspect ratio, `(|p1−p5| + |p2−p4|) / (2·|p0−p3|)`: the two lid openings
+  over the corner-to-corner width, so it doesn't change with the eye's size in the crop.
+  About 0.3 open and near 0 closed. It replaced a raw lid distance on another scale, so LEAP
+  eyelid calibrations were cleared once, like the gaze for its sign change, and the UI asks
+  for a new eyelid calibration.
+- **Quality gate:** a frame's gaze is dropped when a point is outside [−0.1, 1.1], the eye's
+  width is more than 25% off the median of its last 90 frames (once there are 15), or the
+  pupil is outside the eye outline grown by 50% around its middle. The lid still goes
+  through, since a closing eye is exactly when the pupil goes away. Without new gaze keys the
+  engine holds the last gaze. The tile's landmarks turn to the warning color on such a
+  frame, and the slot's developer stats show the share of refused frames over 2 s
+  (`gazeRefused`, null for models without a gate). The thresholds are estimates.
+
+### Landmarks on the previews
+
+LEAP also returns its seven points (`EyeLandmarks`: 0 to 5 round the eye, 6 the pupil, on
+0..1 of the crop it read). The worker keeps each camera's newest set, numbered so a reader
+can tell a new one; a load or unload clears them. `Tracker::landmarks` hands out a set only
+while it is at most 500 ms old, so a stopped model or camera takes its outline away. The app's
+`subscribe_landmarks` runs a thread only while the frontend is subscribed: every 33 ms it sends
+the cameras whose set changed, with `null` once one has none. NEXT and the face model place no
+points.
+
+### Recording and replay
+
+For tuning, developer mode can record the raw 224 frames before the crop (`recording.rs`,
+`recorder.rs`) and play them back as the models' input (`player.rs`).
+
+- **File:** `LTREC` magic with a version byte, a JSON header (start time, cameras, each
+  camera's crop at the start, and the device's camera settings as the page knew them),
+  then frame records (stream, µs since the start, pixels) and crop-change records. A file
+  cut off by a crash reads up to its last whole record. Files go to `recordings/` in the
+  state folder, named after the local time; an existing one is never overwritten.
+- **Recording** copies each live frame of a chosen camera into a bounded queue that a
+  writer thread drains, so the decode threads never wait for the disk. A full queue drops
+  the frame and counts it. A recording ends at its time limit (10 s to 10 min) or when
+  stopped. Both eyes at full rate write about 6 MB a second.
+- **Replay** plays a file at its own pace, looping if asked. While it runs the live frames
+  reach neither the models nor the page: the replayed ones take their place (to the page
+  at most 30 a second per camera, with epoch 0), and calibration runs on them as on live
+  frames. The crops are the ones set now, not the recorded ones, so a crop can be tuned on
+  the same frames.
+- **`replay_eval`** runs an eye model over a file as fast as it goes, with the recorded
+  crops (or `--full`), and prints per eye the percentiles of gaze and lid, and how often
+  the quality gate dropped the gaze:
+
+  ```text
+  cargo run --release -p tracking --example replay_eval -- <recording.ltrec> <model.onnx> [--kind leap|next] [--full] [--dml]
+  ```
 
 ### Timing and missing cameras
 

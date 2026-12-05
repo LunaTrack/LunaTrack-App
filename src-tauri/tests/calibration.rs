@@ -557,7 +557,7 @@ fn the_developer_switch_changes_the_source_both_ways() {
                 .flat_map(|s| &s.axes)
                 .all(|a| a.output.active)
         );
-        assert!(last.sides[0].axes[0].output.filtered != 0.0);
+        assert!(last.sides[0].axes[0].output.raw != 0.0);
     }
 
     service.set_input_source(InputSource::Tracking);
@@ -573,7 +573,7 @@ fn the_developer_switch_changes_the_source_both_ways() {
             .flat_map(|s| &s.axes)
             .all(|a| !a.output.active)
     );
-    assert_eq!(last.sides[0].axes[0].output.filtered, 0.0);
+    assert_eq!(last.sides[0].axes[0].output.raw, 0.0);
 }
 
 #[test]
@@ -738,7 +738,7 @@ fn swapping_an_item_restarts_its_filter() {
         let snapshots = received.lock().expect("lock");
         let last = snapshots.last().expect("a snapshot");
 
-        last.sides[0].axes[0].output.filtered
+        last.sides[0].axes[0].output.value
     };
 
     // A change without a swap is smoothed, so the old value still shows in the result.
@@ -779,11 +779,14 @@ fn eye_settings_apply_persist_and_normalize() {
             max_converge_x: 9.0,
             max_gap_y: 0.2,
         },
+        gaze_full_scale_deg: 99.0,
     };
 
     let calibration = service
         .edit(CalibrationEdit::Eye { eye }, true)
         .expect("edits");
+
+    assert_eq!(calibration.eye.gaze_full_scale_deg, 60.0);
 
     assert_eq!(calibration.eye.gaze_mode, GazeMode::Fused);
     assert_eq!(calibration.eye.divergence_clamp.max_converge_x, 2.0);
@@ -859,4 +862,20 @@ fn after_eyelid_job() -> CalibrationService {
     drive(&mut runtime, 0.0, 25.0);
 
     service
+}
+
+#[test]
+fn the_gaze_tap_shows_each_tracked_eye() {
+    // Property: after ticks, the tap holds each eye's final gaze inside the output
+    // range, with the gaze full scale.
+    let service = in_memory();
+    let mut runtime = service.runtime(7);
+    drive(&mut runtime, 0.0, 0.5);
+
+    let (gaze, full_scale) = service.gaze();
+    assert_eq!(full_scale, 30.0);
+    for eye in gaze {
+        let [x, y] = eye.expect("the simulation tracks both eyes");
+        assert!((-1.0..=1.0).contains(&x) && (-1.0..=1.0).contains(&y));
+    }
 }

@@ -8,11 +8,20 @@ const RUNTIME_FILES: [&str; 6] = [
     "DirectML-ThirdPartyNotices.txt",
 ];
 
-/// Copies the files the `tracking` crate fetched to where the config can name them
-/// without knowing the profile or the target folder.
+/// The OpenVR files `tauri.windows.conf.json` bundles.
+const OPENVR_FILES: [&str; 2] = ["openvr_api.dll", "openvr-LICENSE.txt"];
+
+/// Copies the files the `tracking` and `vr` crates fetched to where the config can
+/// name them without knowing the profile or the target folder.
 fn copy_runtime_files() {
-    // Set only on Windows, the one system `tracking` fetches them for.
-    let Some(source) = std::env::var_os("DEP_LUNATRACK_ONNXRUNTIME_DIR") else {
+    copy_files("DEP_LUNATRACK_ONNXRUNTIME_DIR", &RUNTIME_FILES);
+    copy_files("DEP_LUNATRACK_OPENVR_DIR", &OPENVR_FILES);
+}
+
+/// Copies `names` from the folder a dependency's build script passed on as `variable`.
+fn copy_files(variable: &str, names: &[&str]) {
+    // Set only on Windows, the one system the crates fetch them for.
+    let Some(source) = std::env::var_os(variable) else {
         return;
     };
     let (source, destination) = (
@@ -22,7 +31,7 @@ fn copy_runtime_files() {
 
     std::fs::create_dir_all(destination).expect("cannot create src-tauri/runtime");
 
-    for name in RUNTIME_FILES {
+    for name in names {
         let (from, to) = (source.join(name), destination.join(name));
 
         // Skipped when unchanged, so `tauri dev` has no new file time to react to.

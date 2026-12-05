@@ -62,7 +62,7 @@ impl Adapter for FaceAdapter {
             set_finite(&mut frame, def, value);
         }
 
-        out.push((CameraRole::Face, frame));
+        out.push(CameraValues::new(CameraRole::Face, frame));
 
         Ok(())
     }

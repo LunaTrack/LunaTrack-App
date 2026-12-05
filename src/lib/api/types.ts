@@ -1,13 +1,17 @@
 // TypeScript mirrors of the Rust serde types. Keep in sync with crates/client/src/events.rs and src-tauri/src/{commands,sim}.rs.
 
-/** Display preferences, persisted by the backend (`UiSettings` in src-tauri/src/settings.rs). */
-export interface CameraViewSettings {
-    /** Clockwise, 0 to 359. */
-    rotationDeg: number
-    /** 100 is one frame pixel per canvas pixel. */
-    zoomPercent: number
-    /** Fills what the turned or shrunk frame leaves empty, as `#rrggbb`. */
-    padColor: string
+/** The part of one camera's frame the Tracking page shows and the models read, in frame pixels (`CameraCrop` in src-tauri/src/settings.rs). */
+export interface CameraCrop {
+    /** Center of the rectangle, x right, 0 to 224. */
+    centerX: number
+    /** Center of the rectangle, y down, 0 to 224. */
+    centerY: number
+    /** Width of the rectangle before its turn, 16 to 448. */
+    width: number
+    /** Height of the rectangle before its turn, 16 to 448. */
+    height: number
+    /** Clockwise turn of the rectangle, -180 to 180 degrees. */
+    angleDeg: number
 }
 
 export interface UiSettings {
@@ -19,8 +23,10 @@ export interface UiSettings {
     reduceMotion: boolean
     /** Show the tools and parameters meant for development. */
     developerMode: boolean
-    /** How each camera is shown on this PC. */
-    cameraViews: CameraViewSettings[]
+    /** The part of each camera's frame that the Tracking page shows and the models read. */
+    cameraCrops: CameraCrop[]
+    /** Draw the points the eye model placed over the camera pictures. */
+    showLandmarks: boolean
     /** Remembered size of each resizable pane in pixels, by pane id. */
     paneSizes: Record<string, number>
     /** Calibration items whose Simple/Advanced switch was left on Advanced. */
@@ -373,6 +379,8 @@ export interface Axis {
     domain: Domain
     /** Has a center offset. */
     centerable: boolean
+    /** The filter follows fast moves sooner (eyelids). */
+    fastFilter?: boolean
 }
 
 /** A calibratable thing: sides that each carry the same axes. */
@@ -488,6 +496,44 @@ export type AdvancedSnapshot = Record<
 export interface SideCalib {
     mode: MapMode
     axes: Record<string, AxisParams>
+    /** Gaze sides only: how that eye's lid open level follows its gaze, learned by the look-around. */
+    lidByGaze?: LidByGaze | null
+    /** Gaze sides only: the 2D correction the VR dot calibration learned, applied before the center. */
+    gazeFit?: GazeFit | null
+    /** Gaze sides only: how far the gaze landed from the check dots after the last VR calibration. */
+    gazeCheck?: GazeCheck | null
+}
+
+/** How far one eye's gaze landed from the check dots, through the whole calibration (`calib::GazeCheck`). */
+export interface GazeCheck {
+    medianDeg: number
+    maxDeg: number
+    dots: CheckDot[]
+}
+
+/** One check dot: its target and where the gaze landed, in output units. */
+export interface CheckDot {
+    target: [number, number]
+    got: [number, number]
+}
+
+/** One eye's gaze correction from the VR dot calibration (`calib::GazeFit`). */
+export interface GazeFit {
+    mean: [number, number]
+    scale: [number, number]
+    x: [number, number, number, number]
+    y: [number, number, number, number]
+    /** How far the dots kept are from their targets after the whole map, RMS, in degrees. */
+    rmsDeg: number
+    dotsUsed: number
+    dotsTotal: number
+}
+
+/** How an eye's lid open level changes with its gaze, as shares of the level straight ahead. */
+export interface LidByGaze {
+    up: number
+    upSquared: number
+    side: number
 }
 
 /**
@@ -530,6 +576,8 @@ export interface EyeSettings {
     /** The eye that both follow in `dominant` mode. */
     dominantEye: EyeSide
     divergenceClamp: DivergenceClamp
+    /** How many degrees a gaze output of ±1 stands for, 10 to 60. The VR calibration aims its dots with it. */
+    gazeFullScaleDeg: number
 }
 
 /** Engine-wide settings. */
@@ -578,7 +626,17 @@ export interface LayoutInfo {
 }
 
 /** What a job does. */
-export type JobKind = 'recenter' | 'lookAround' | 'eyelid' | 'expression'
+export type JobKind = 'recenter' | 'lookAround' | 'eyelid' | 'expression' | 'gazeDots' | 'gazeCheck' | 'gazeAuto'
+
+/** A gaze calibration guided in the headset (argument of `start_vr_calibration`): the quick recenter or the whole sequence. */
+export type VrCalibration = 'recenter' | 'auto'
+
+/** Where a sequence job is: its current step, counted from 0, of `count`. */
+export interface JobStage {
+    kind: JobKind
+    index: number
+    count: number
+}
 
 /** Which part of a job is running. */
 export type JobPhase = 'countdown' | 'recording' | 'keepOpen' | 'closeEyes'
@@ -592,6 +650,10 @@ export interface JobStatus {
     phaseRemainingMs: number
     /** Time until the whole job ends. */
     remainingMs: number
+    /** Whether the job guides the user in the headset. */
+    vr: boolean
+    /** A sequence job only: its current step. */
+    stage?: JobStage
 }
 
 /** Outcome of a finished job, present in snapshots for about a second. */
@@ -606,12 +668,15 @@ export interface JobResultView {
 /** One axis in every stage of the pipeline. */
 export interface AxisOutput {
     axis: string
-    filtered: number
+    /** The newest raw sample. */
+    raw: number
+    /** After the VR gaze correction; equals `raw` everywhere else. */
+    corrected: number
     centered: number
-    /** After the map (sensitivity or curve), before the blend and the clamp. */
+    /** After the map (sensitivity or curve), before the filter. */
+    mapped: number
+    /** After the filter, before the blend and the clamp. */
     value: number
-    /** `value` after this side's clamp, without the blend. */
-    clamped: number
     /** After the L/R blend and then the clamp, which comes last. Serialized as `final` (a reserved word in Rust). */
     final: number
     /** Whether the source provides this axis right now; otherwise the values above are old or never fed. */
@@ -702,14 +767,6 @@ export interface SlotView {
     gpuError: string | null
 }
 
-/** Which gaze axes are flipped. */
-export interface GazeFlips {
-    leftX: boolean
-    leftY: boolean
-    rightX: boolean
-    rightY: boolean
-}
-
 /** Availability of one axis of one side of one calibration item. */
 export interface AxisAvailabilityView {
     item: string
@@ -735,12 +792,16 @@ export interface TrackingState {
     models: ModelInfo[]
     eye: SlotView
     face: SlotView
-    flips: GazeFlips
     /** One row per axis of the registry. */
     axes: AxisAvailabilityView[]
     calibrationSwap: CalibrationSwap
     /** True when this app run cleared the NEXT eyelid calibration, because NEXT counts a squeeze as closing. */
     eyelidReset: boolean
+    /**
+     * True when this app run cleared the LEAP gaze calibration for the sign change.
+     * The UI asks the user to set the camera flips and calibrate gaze again.
+     */
+    gazeReset: boolean
     output: OutputSettings
     outputStatus: OutputStatus
 }
@@ -778,10 +839,71 @@ export interface SlotStats {
     inputHz: number
     processedHz: number
     dropped: number
+    /** Share of eye frames whose gaze the quality gate dropped, 0 to 1; null without a gate (models other than LEAP). */
+    gazeRefused: number | null
 }
 
 /** Statistics of both slots. */
 export interface TrackingStats {
     eye: SlotStats
     face: SlotStats
+}
+
+/** A recording of raw frames, running or ended (`RecorderStatus`). */
+export interface RecorderStatus {
+    path: string
+    /** Camera streams recorded, 0 to 2. */
+    cameras: number[]
+    elapsedMs: number
+    maxMs: number
+    /** Frames written per camera stream. */
+    frames: [number, number, number]
+    /** Frames the disk did not keep up with. */
+    dropped: number
+    bytes: number
+    /** Stopped, at its time limit, or by an error. */
+    done: boolean
+    error: string | null
+}
+
+/** A replay of a recording, running or ended (`ReplayStatus`). */
+export interface ReplayStatus {
+    path: string
+    positionMs: number
+    durationMs: number
+    looping: boolean
+    /** Times it reached the end. */
+    rounds: number
+    done: boolean
+    error: string | null
+}
+
+/** The last recording and replay, and where recordings go (`RecordingStateView`). */
+export interface RecordingState {
+    recording: RecorderStatus | null
+    replay: ReplayStatus | null
+    folder: string
+}
+
+/** Whether SteamVR can be used at all (`steamvr::VrRuntime`). */
+export type VrRuntime = 'unsupported' | 'missing' | 'installed'
+
+/** What the developer test overlay shows (`steamvr::VrTest`). */
+export type VrTest = 'off' | 'center' | 'grid'
+
+/** The SteamVR connection (`steamvr::VrStatus`). */
+export interface VrStatus {
+    runtime: VrRuntime
+    /** OpenVR's guess that a headset is plugged in, made without connecting. */
+    hmdPresent: boolean
+    connected: boolean
+    /** The distance between the eyes SteamVR reports, while connected. */
+    ipdMm: number | null
+    test: VrTest
+    /** Whether the preview shows the dot grid and each eye's live gaze in the headset. */
+    preview: boolean
+    /** Why the last connect or overlay call failed, until the next one succeeds. */
+    error: string | null
+    /** Whether the app connects by itself whenever SteamVR runs; a disconnect turns it off until the next connect. */
+    autoConnect: boolean
 }

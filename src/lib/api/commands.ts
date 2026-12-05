@@ -16,7 +16,6 @@ import type {
     FilterParamSpecs,
     FilterTuning,
     FirmwareFile,
-    GazeFlips,
     InputSource,
     JobKind,
     LayoutInfo,
@@ -28,6 +27,7 @@ import type {
     PolicyOutcome,
     Preset,
     Processor,
+    RecordingState,
     RestartResult,
     SessionEntryView,
     SessionView,
@@ -39,7 +39,10 @@ import type {
     TrackingState,
     TrackingStats,
     UiSettings,
-    UpdatePhase
+    UpdatePhase,
+    VrCalibration,
+    VrStatus,
+    VrTest
 } from './types'
 
 /**
@@ -249,9 +252,9 @@ export const editCalibration = (edit: CalibrationEdit, persist = true) => call<C
 /** Descriptions of the tunable filter parameters. */
 export const filterParamSpecs = () => call<FilterParamSpecs>('filter_param_specs')
 
-/** The concrete parameter values a tuning means for a mode. */
-export const resolveFilterParams = (mode: FilterMode, tuning: FilterTuning) =>
-    call<Record<string, number>>('resolve_filter_params', { mode, tuning })
+/** The concrete parameter values a tuning means for a mode; `fast` is the eyelid curve. */
+export const resolveFilterParams = (mode: FilterMode, tuning: FilterTuning, fast = false) =>
+    call<Record<string, number>>('resolve_filter_params', { mode, tuning, fast })
 
 /** Sample the monotone curve through points at n evenly spaced inputs (2 to 1024). */
 export const sampleCurve = (points: Point[], domain: Domain, n: number) => call<Point[]>('sample_curve', { points, domain, n })
@@ -264,6 +267,9 @@ export const unwatchCalibration = () => call<void>('unwatch_calibration')
 
 /** Start a job on an item; only one job runs at a time. */
 export const startCalibrationJob = (item: string, kind: JobKind) => call<void>('start_calibration_job', { item, kind })
+
+/** Start a gaze calibration guided in the headset; SteamVR must be connected. */
+export const startVrCalibration = (kind: VrCalibration) => call<void>('start_vr_calibration', { kind })
 
 /** Abandon the running job without changing the calibration. */
 export const cancelCalibrationJob = () => call<void>('cancel_calibration_job')
@@ -300,11 +306,60 @@ export async function watchCalibration(item: string, onSnapshot: (snapshot: Live
     }
 }
 
-/** The tracking state: models, slots, flips and axis availability. */
+/** The tracking state: models, slots, output settings and axis availability. */
 export const getTrackingState = () => call<TrackingState>('get_tracking_state')
 
 /** Timing and rates of both tracking slots. */
 export const getTrackingStats = () => call<TrackingStats>('get_tracking_stats')
+
+/** The last recording and replay, and where recordings go. */
+export const getRecordingState = () => call<RecordingState>('get_recording_state')
+
+/** What to record. */
+export interface RecordOptions {
+    /** The file name without folder or extension; the backend keeps letters, digits, - and _. */
+    name: string
+    /** Camera streams 0 to 2. */
+    cameras: number[]
+    maxSeconds: number
+    /** The device's camera settings, kept in the file. */
+    sensor: Record<string, Record<string, number>>
+}
+
+/** Start recording raw frames to a new file in the recordings folder. */
+export const startRecording = (options: RecordOptions) => call<RecordingState>('start_recording', { ...options })
+
+/** End the recording once its file is written out. */
+export const stopRecording = () => call<RecordingState>('stop_recording')
+
+/**
+ * Pick a recording in the file dialog on the backend and play it to the models in place of the live frames.
+ *
+ * @param looping Start again at the end.
+ * @returns The new state, or null when the user cancelled the dialog.
+ */
+export const startReplay = (looping: boolean) => call<RecordingState | null>('start_replay', { looping })
+
+/** End the replay; live frames reach the models again. */
+export const stopReplay = () => call<RecordingState>('stop_replay')
+
+/** Whether SteamVR is there and connected. */
+export const getVrStatus = () => call<VrStatus>('get_vr_status')
+
+/** Connect to SteamVR as an overlay app, starting it if needed. A failure is in the status's `error`. */
+export const connectVr = () => call<VrStatus>('connect_vr')
+
+/** Let go of SteamVR and remove the overlays. */
+export const disconnectVr = () => call<VrStatus>('disconnect_vr')
+
+/** Turn the preview on or off: the dot grid with each eye's live gaze in the headset. */
+export const setVrPreview = (on: boolean) => call<VrStatus>('set_vr_preview', { on })
+
+/** Show the last check's result in the headset for a few seconds. */
+export const showVrCheck = () => call<void>('show_vr_check')
+
+/** Switch the developer test overlay. */
+export const setVrTest = (test: VrTest) => call<VrStatus>('set_vr_test', { test })
 
 /**
  * Import a model file, chosen in the file dialog on the backend.
@@ -323,9 +378,6 @@ export const selectModel = (slot: TrackingSlot, id: string | null) => call<Track
 /** Set how a slot's model is processed. */
 export const setSlotOptions = (slot: TrackingSlot, processor: Processor, cpuThreads: number) =>
     call<TrackingState>('set_slot_options', { slot, processor, cpuThreads })
-
-/** Set which gaze axes are flipped. */
-export const setGazeFlips = (flips: GazeFlips) => call<TrackingState>('set_gaze_flips', { flips })
 
 /** Set where the tracking values are sent. Rejects with a message for a bad host, port or prefix. */
 export const setOutputSettings = (output: OutputSettings) => call<TrackingState>('set_output_settings', { output })

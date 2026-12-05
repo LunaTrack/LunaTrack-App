@@ -8,11 +8,11 @@ export const EXPOSURE_PARAMS: readonly number[] = [CP.AEC_ENABLE, CP.AEC_TARGET,
 /** Image: how the picture is rendered. */
 export const IMAGE_PARAMS: readonly number[] = [CP.BRIGHTNESS, CP.CONTRAST, CP.SHARPNESS, CP.DENOISE]
 
-/** Sensor and IR LED: the sensor's orientation and the LEDs next to it. */
-export const SENSOR_PARAMS: readonly number[] = [CP.FLIP_X, CP.FLIP_Y, CP.LED_DUTY]
+/** Set from the camera tile, not the panel: the sensor flips and the IR LED next to it. */
+export const TILE_PARAMS: readonly number[] = [CP.FLIP_X, CP.FLIP_Y, CP.LED_DUTY]
 
-/** Parameters of a camera that act at once, in the order the sections show them. */
-export const CAMERA_IMMEDIATE_PARAMS: readonly number[] = [...EXPOSURE_PARAMS, ...IMAGE_PARAMS, ...SENSOR_PARAMS]
+/** Parameters of a camera that act at once and sit in the panel, in the order the sections show them. */
+export const CAMERA_IMMEDIATE_PARAMS: readonly number[] = [...EXPOSURE_PARAMS, ...IMAGE_PARAMS]
 
 /** Developer parameters of a camera that wait for Apply (blanking, test image). */
 export const CAMERA_DEV_APPLIED = paramsOf('capture', 'camera', 'apply', true)

@@ -721,6 +721,20 @@ Every command is registered in `lib.rs` through `tauri::generate_handler!`. The 
 | `get_network_info` | none | `{ discoveryAddr: string; controlAddr: string; dataPort: number }` | Addresses as bound, for example `0.0.0.0:47530`. |
 | `subscribe_frames` | `channel: Channel<ArrayBuffer>` | `void` | Replaces the earlier subscriber. Frame layout in 10.4. |
 | `unsubscribe_frames` | none | `void` | Drops the current channel; frames are discarded until the next `subscribe_frames`. Succeeds when nobody is subscribed. |
+| `subscribe_landmarks` | `channel: Channel<{ camera: number; points: [number, number][] \| null }[]>` | `void` | Replaces the earlier subscriber. A thread sends the cameras whose landmarks changed, at most every 33 ms, until `unsubscribe_landmarks`, a new subscription or a failed send. See `docs/tracking.md`. |
+| `unsubscribe_landmarks` | none | `void` | Ends the landmark thread. Succeeds when nobody is subscribed. |
+| `get_recording_state` | none | `RecordingStateView` | The last recording and replay (running or ended) and the recordings folder. |
+| `start_recording` | `name: string; cameras: number[]; maxSeconds: number; sensor: object` | `RecordingStateView` | Records raw frames of the streams to `recordings/<name>.ltrec` in the state folder (letters, digits, `-` and `_` kept; a number added rather than overwrite), for 1 to 600 s. `sensor` goes into the header as it is. Rejects without a camera or a state folder. See `docs/tracking.md`. |
+| `stop_recording` | none | `RecordingStateView` | Ends the recording once its file is written out. |
+| `start_replay` | `looping: boolean` | `RecordingStateView \| null` | Opens the file dialog on the recordings folder and plays the chosen file to the models and the page in place of the live frames. Null when the dialog was closed. |
+| `stop_replay` | none | `RecordingStateView` | Ends the replay; live frames come back. |
+| `get_vr_status` | none | `VrStatus` | `{ runtime: 'unsupported' \| 'missing' \| 'installed'; hmdPresent; connected; ipdMm: number \| null; test: 'off' \| 'center' \| 'grid'; preview: boolean; error: string \| null; autoConnect: boolean }`. The thread connects by itself whenever SteamVR runs (`autoConnect`); `disconnect_vr` turns that off until the next `connect_vr`. While disconnected it checks SteamVR again without starting it. See `docs/vr.md`. |
+| `connect_vr` | none | `VrStatus` | Connects as an overlay app, starting SteamVR if it isn't running. A failure lands in `error`, not a rejection. |
+| `disconnect_vr` | none | `VrStatus` | Removes the overlays and lets go of SteamVR. |
+| `start_vr_calibration` | `kind: 'recenter' \| 'auto'` | `void` | Starts a gaze calibration guided in the headset, the quick recenter or the Auto calibrate sequence: the job on the gaze item and its show on the VR thread, on one clock. Fails when SteamVR isn't connected or a job runs. `cancel_calibration_job` also takes the show down. See `docs/vr.md` and `docs/calibration.md` 5.3. |
+| `show_vr_check` | none | `void` | Shows the gaze's last check in the headset for 6 s: the check dots, where each eye landed, and each eye's median miss. Fails without a check or without SteamVR. |
+| `set_vr_preview` | `on: boolean` | `VrStatus` | The VR preview: the 13-dot grid and each eye's live final gaze as dots, until turned off or replaced by a test, a show or a check result. |
+| `set_vr_test` | `test: 'off' \| 'center' \| 'grid'` | `VrStatus` | Developer test overlay: nothing, a dot straight ahead, or the 13-dot grid's choreography on the backdrop, looping (see `docs/vr.md`). `ipdMm` follows eye distance changes within a second. |
 | `start_embedded_sim` | `key?: string \| null` | `{ key: string; controlAddr: string }` | `embedded-sim` only. Empty or missing key generates one. |
 | `stop_embedded_sim` | none | `void` | `embedded-sim` only. |
 | `set_sim_faults` | `faults: FaultsArg` | `void` | `embedded-sim` only. Rejects with `the embedded simulator is not running` if none runs. |

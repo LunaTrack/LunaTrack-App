@@ -9,18 +9,20 @@ A tracker reports raw numbers, and every face is different. Calibration makes th
 Each axis of each side (for example gaze `x` of the left eye) runs through the same stages:
 
 ```text
-raw ──► filter ──► minus center ──► map ──► L/R sync ──► clamp ──► final
- │         │                                                          │
- input     engine rate                                        drives the avatar
- rate      (default 60 Hz)
+raw ──► (gaze fit) ──► minus center ──► map ──► filter ──► L/R sync ──► clamp ──► final
+ │                                                │                                  │
+ input rate                                       engine rate                drives the avatar
+                                                  (default 60 Hz)
 ```
 
 | Stage | What it does |
 | --- | --- |
 | Raw | The newest sample from the source. It arrives at the input rate, which is independent of the engine rate. |
-| Filter | Smooths the raw value (section 2). It is evaluated at the engine rate, so the output is smooth even when input is slower. |
+| Gaze fit | Gaze only, with a fit from the VR dot calibration: corrects the eye's raw `(x, y)` together, `u = c0·x + c1·y + c2·x·y + c3` per axis on the normalized raw gaze (section 5.3, VR dot calibration). It needs both axes, so it runs on the frame before the axes split; a frame with one axis uses the other's previous sample. The outputs show `raw` (the source's) and `corrected`. |
+| Lid stage | Eyelids only, with a lid model from the gaze look-around: moves the raw lid for the open level at the eye's gaze (section 5.3, eyelid open level by gaze). |
 | Minus center | Subtracts `center`. Only axes with `centerable: true` have a center; others pass through. |
-| Map | Turns the centered value into the output domain, by the side's mode (below). |
+| Map | Turns the centered value into the output domain, by the side's mode (below). Center and map run when a sample arrives, with the calibration of that moment, so the filter gets each sample at its own time. A calibration edit reaches the samples after it, and the filter glides over. |
+| Filter | Smooths the mapped value (section 2). It works in output units (gaze in ±1, lids in 0..1), so a strength means the same whatever the model's raw scale or the range. It is evaluated at the engine rate, so the output is smooth even when input is slower. |
 | L/R sync | For items with `lrSync`, blends each side toward the mean of both sides by the item's sync amount (0 to 1): `value + (mean - value) * sync`, from the unclamped mapped values. |
 | Clamp | Limits the result to the side's own `clamp`, `[lo, hi]`, in both modes. It is the last stage, so nothing (the blend included) can push the output out of its bounds. |
 
@@ -31,9 +33,9 @@ The two map modes:
 
 ### What the bars and dots show
 
-Every stage is sent to the UI in the live snapshot as `filtered`, `centered`, `value` (after the map), `clamped` (`value` inside this side's clamp, without the blend; the graph editor marks it on the curve) and `final` (after the blend and the clamp).
+Every stage is sent to the UI in the live snapshot as `raw`, `centered`, `mapped` (after the map, before the filter; the graph editor marks it on the curve, inside the clamp), `value` (after the filter) and `final` (after the blend and the clamp).
 
-- **Range bar.** The bar has two separate lanes: a barely visible grey lane on top for the `filtered` value and a white lane below, twice as high, for the `final` value. Signed bars fill from the centre line, unit bars from the left. The gold sign-shaped handles, pointing down at their value, are the editable range handles. The range is called "sensitivity" in the UI (the internal field is `range`): the centered span that maps to the whole output. Outside the clamp bounds the white lane is hatched with faint diagonal stripes, the part of the bar the final value cannot reach.
+- **Range bar.** The bar has two separate lanes: a barely visible grey lane on top for the `raw` value and a white lane below, twice as high, for the `final` value. Signed bars fill from the centre line, unit bars from the left. The gold sign-shaped handles, pointing down at their value, are the editable range handles. The range is called "sensitivity" in the UI (the internal field is `range`): the centered span that maps to the whole output. Outside the clamp bounds the white lane is hatched with faint diagonal stripes, the part of the bar the final value cannot reach.
 - **Gaze view.** The grey dot is the `centered` position (x and y), the white dot is the `final` position. The gap between them is what the map, clamp and sync did.
 
 ## 2. Filters
@@ -65,7 +67,7 @@ A classic One Euro filter moves only when a sample arrives, which makes a stairc
 
 A filter is tuned in one of two ways (`FilterTuning`):
 
-- **Strength.** One slider, `value` from 0 (light) to 1 (heavy), that maps along a fixed curve to every parameter. For example the minimum cutoff goes log-spaced from 10 Hz down to 0.3 Hz, and the lead from 0 to 50 ms.
+- **Strength.** One slider, `value` from 0 (light) to 1 (heavy), that maps along a fixed curve to every parameter. For example the minimum cutoff goes log-spaced from 10 Hz down to 0.3 Hz, `beta` from 1 down to 0.3, and the lead from 0 to 50 ms. Axes with `fastFilter` in the layout (the eyelids) use a curve with twice the `beta` and a `dCutoff` of 3 Hz, so a blink gets through sooner. These values are estimates until they are tuned on recordings.
 - **Custom.** A map of parameter id to value. Missing ids take their default, which is the value at strength 0.5. Values are clamped to the spec's range.
 
 The parameters come from `param_specs(mode)`. Each `ParamSpec` has `id`, `labelKey` (an i18n key), `unit`, `min`, `max`, `step` and `default`.
@@ -73,7 +75,7 @@ The parameters come from `param_specs(mode)`. Each `ParamSpec` has `id`, `labelK
 | Parameter | Modes | Range | Default | Meaning |
 | --- | --- | --- | --- | --- |
 | `minCutoff` | smooth, predict | 0.05 to 20 Hz | 1.73 Hz | Smoothing at rest; lower is smoother. |
-| `beta` | smooth, predict | 0 to 2 | 0.225 | How much speed raises the cutoff. |
+| `beta` | smooth, predict | 0 to 4 | 0.65 | How much speed (output units per second) raises the cutoff. |
 | `dCutoff` | smooth, predict | 0.1 to 10 Hz | 1 Hz | Smoothing of the measured speed. |
 | `leadMs` | predict | 0 to 100 ms | 25 ms | Look-ahead time. |
 | `maxStep` | predict | 0 to 1 | 0.15 | Largest lead offset, in domain units. |
@@ -149,6 +151,7 @@ Field names are camelCase. Unknown fields are ignored when the file is read.
 | `label` | string | none | i18n key or plain text. |
 | `domain` | `"unit"` or `"signed"` | none | `unit` is `[0, 1]`, `signed` is `[-1, 1]`. Input and output share it. |
 | `centerable` | bool | `false` | The axis has a center offset (gaze yes, eyelid no). |
+| `fastFilter` | bool | `false` | The filter uses the fast strength curve (eyelids), so a blink is not smoothed away. |
 
 **Action**
 
@@ -199,7 +202,7 @@ Because the labels are plain text here, no message is needed. To ship the item i
 A new item needs nothing else to appear and calibrate:
 
 - The saved calibration is filled in with defaults for it on the next load (section 4).
-- The synthetic source produces data for every axis of the layout (section 5.5).
+- The synthetic source produces data for every axis of the layout (section 5.3, eyelid open level by gaze).
 - The list row and the item page, in both modes, are built from the layout.
 - Saved entries of an item that was removed from the layout are kept, so editing the layout never destroys saved data.
 
@@ -223,6 +226,8 @@ The user's calibration lives in `calibration.json` in the state directory. It is
       "sides": {
         "<side id>": {
           "mode": "simple" | "graph",
+          "lidByGaze": { up, upSquared, side },   // gaze sides only, optional
+          "gazeFit": { mean, scale, x: [c0..c3], y: [c0..c3], rmsDeg, dotsUsed, dotsTotal },   // gaze sides only, optional
           "axes": {
             "<axis id>": { filter, center, range: [lo, hi], curve: [{x, y}, ...], clamp: [lo, hi], symmetric }
           }
@@ -298,7 +303,7 @@ An axis the source doesn't provide is inactive, and `AxisOutput.active` says so.
 The UI watches one item at a time with `watch_calibration`. On every engine tick the runtime sends a `LiveSnapshot` over a Tauri `Channel`:
 
 - `item`: the watched item;
-- `sides`: for each side, its axes with `filtered`, `centered`, `value`, `clamped`, `final` and `active`;
+- `sides`: for each side, its axes with `raw`, `centered`, `mapped`, `value`, `final` and `active`;
 - `job`: the running job (of any item, so the UI can disable its buttons);
 - `jobResult`: the job that just ended, only in snapshots of the job's own item;
 - `inputSource`: `tracking` or `simulated`, for the "Simulated input" badge.
@@ -307,12 +312,15 @@ Only the watched item is sent. A new `watch_calibration` replaces the old watche
 
 ### 5.3 Jobs
 
-One job runs at a time. A job is started on an item for a kind, and the item must offer the matching action in the layout. Jobs read the `filtered` values of the item's centerable axes on every tick.
+One job runs at a time. A job is started on an item for a kind, and the item must offer the matching action in the layout (the VR calibrations in section 5.3 start their jobs without one). Jobs read the `raw` values of the item's centerable axes on every tick. A gaze recenter puts each tick's raw pair through the gaze fit of the calibration it started from, so it moves the center under that fit (also inside a sequence, where the fit is the one the steps before found). They are unfiltered, and the fits use means, medians and percentiles, which the noise doesn't move much.
 
 | Kind | Duration | Result |
 | --- | --- | --- |
-| `recenter` | `recenterDelaySec`. The phase is `countdown`, then `recording` for the last 0.25 s. | `center` becomes the mean of the filtered value over the last 0.25 s. Skips inactive axes. Fails with "no samples received" if there were none on any axis. |
-| `lookAround` | `autoCalibrateSec`, always `recording`. | `center` is the median. `range` is the 2nd and 98th percentile minus the center. Fails with "not enough samples" below 10 samples, or "not enough movement on side/axis" when the spread is under 0.05. |
+| `recenter` | `recenterDelaySec`. The phase is `countdown`, then `recording` for the last 0.25 s. | `center` becomes the mean of the raw value over the last 0.25 s. Skips inactive axes. Fails with "no samples received" if there were none on any axis. |
+| `lookAround` | `autoCalibrateSec`, always `recording`. | `center` is the median. `range` is the 2nd and 98th percentile minus the center. Fails with "not enough samples" below 10 samples, or "not enough movement on side/axis" when the spread is under 0.05. On the gaze item it also learns each eye's lid model (section 5.3, eyelid open level by gaze), and drops a side's dot fit, putting that side back in Simple mode, since it measured the raw gaze. |
+| `gazeDots` | Until the last dot's capture ends; `recording` inside a capture window, `countdown` between. VR only. | Per eye, a gaze fit and a graph map (section 5.3, VR dot calibration). An eye without samples keeps its calibration; the job fails only when no eye could be fitted, saying why per eye. |
+| `gazeCheck` | Like `gazeDots`; VR only, the last step of `gazeAuto`. | Changes nothing but each eye's `gazeCheck` (section 5.3, VR dot calibration). Never fails. |
+| `gazeAuto` | The gaze's Auto calibrate, VR only: a 10 s countdown, then recenter (2 s), look-around (`autoCalibrateSec`), dots, recenter (2 s) and check, back to back. The status carries `stage: { kind, index, count }` and the phase of the running step; `remainingMs` counts to the end of the whole sequence. Before a step starts (the countdown) the phase is `countdown`, `phaseRemainingMs` counts to the step, and there is no `stage`; the page then says to get ready and counts down the same 10 s as the headset. | Each step starts from what the one before found; the result is applied once, at the end, with one undo snapshot. A failing step fails the whole sequence and changes nothing. The look-around's lid samples join the dots' when the lid model is fitted; its center and range, and the first recenter's center, are replaced by the dots and the last recenter. |
 
 When a job succeeds:
 
@@ -324,6 +332,36 @@ When a job succeeds:
 A failed job changes nothing. `cancel_calibration_job` drops the running job without changing anything. `undo_calibration_job` restores the item to its calibration before the last job. Any edit of the item (axis, mode, sync, reset) drops its undo snapshot.
 
 The look-around job is the one full-window moment of the UI: `AutoCalibrateOverlay` covers the window while it runs, with a countdown and Cancel (Escape also cancels).
+
+#### Eyelid open level by gaze
+
+The upper lid rides on the eye, so an open eye looking down reads lower than one looking ahead, and with one fixed open level it looks half closed. Each eye can have a lid model, `lidByGaze` on its side of the gaze item (it is in the gaze's units, so it lives and resets with the gaze):
+
+`open(g) = open · (1 + up·gy + upSquared·gy² + side·gx)`
+
+where `open` is the eyelid range's upper end (the eyelid job's open median, taken looking ahead) and `g` is the eye's mapped gaze on ±1. Applying it, the engine moves each raw lid `a` to `closed + (a − closed) · (open − closed) / (open(g) − closed)` before the map, so the map's `[closed, open]` range holds at every gaze. `centered` shows the moved value and `raw` the model's own.
+
+- **Which gaze.** A closing lid hides the pupil, so the engine keeps a held gaze per eye, moved 30% toward each new gaze sample, and only while that eye's lid (this frame's, when it has one) is at least 0.6 open. The vertical part comes from the more open eye, since both eyes look up and down together.
+- **Learning.** During a gaze look-around the job keeps each eye's raw lid with its raw gaze on every tick. At the end, the gaze is mapped with the new gaze calibration, samples under 60% of the median lid count as blinks and go, and `lid = c0 + c1·gy + c2·gy² + c3·gx` is fitted by least squares with a light ridge on c1..c3. The model is `c / c0`, with `up` and `upSquared` within ±0.6 and `side` within ±0.3, and the open level held between 0.3 and 2 times the level ahead. Fewer than 30 open samples give no model. An eye with samples gets the new model or none, since an old one would be in the old gaze units.
+- **Without a model** the open level is constant, as before.
+
+These limits and thresholds are estimates until they are tuned on recordings.
+
+#### VR dot calibration
+
+The look-around maps the range it saw to ±1, which can't undo a camera that sees the eye from below and to the side: there x and y mix, flip and bend. The dot calibration shows 13 dots at known angles in the headset (`docs/vr.md`) and fits, per eye:
+
+- **Targets.** Each eye's angle to the dot at 2 m, from SteamVR's eye positions, over `eye.gazeFullScaleDeg` (default 30, 10 to 60): the output units, +x right, +y up.
+- **Samples.** Raw gaze while the ring is closed on a dot (its capture window). Ticks whose raw lid is under 60% of the eye's median lid are blinks and go. Per dot, samples outside 1.5 IQR of either axis go, and the median is kept; a dot needs 5 samples.
+- **Stage A** (`gazeFit`): `u = c0·x + c1·y + c2·x·y + c3` per axis, on the raw gaze moved by its mean and divided by its spread, by least squares with a small ridge (more on the cross term). While the worst dot misses by more than 2.5 times the RMS and 2°, it is dropped and the fit runs again, down to 8 dots. Fewer than 8 dots, or an eye that didn't move, fails that eye.
+- **Stage B**: per axis, the dots are grouped by target (rows and columns), each group's median stage-A output is paired with its target, neighbours are pooled until they rise, and the ends carry on to ±1. That is the side's graph curve, with `symmetric` off and the side in Graph mode, so the user can still edit it. Fewer than 3 groups leave the straight line.
+- The axes get `center` 0 and `range` ±1, so Simple mode runs on stage A alone. A later recenter moves only the center. The lid model is learned again from the open ticks, with the gaze through both stages. `rmsDeg`, `dotsUsed` and `dotsTotal` report how well the dots land; the calibration page shows them.
+
+Without a fit the gaze is as before. Changing the full scale doesn't refit; run Auto calibrate again.
+
+- **Check** (`gazeCheck`). After the last recenter, five dots at random places measure the finished calibration. Each dot's median raw gaze, taken as for the fit, goes through the side's whole calibration: the correction, the center, the map and the clamp, without the filter. Its miss is the distance to the target times the full scale. Each eye stores `medianDeg`, `maxDeg` and the `dots` (`target`, `got`, in output units). An eye with fewer than 3 usable dots gets no check. A new dot fit or a gaze look-around drops the check, since it measured another calibration. The calibration page shows it under the fit line, and the headset shows it after the run (`docs/vr.md`).
+
+The gaze's Auto calibrate is this sequence and needs SteamVR; it runs in either page mode and switches the item to Advanced when it succeeds, since the graph fit is only shown there. The other items' Auto calibrate stays a Simple-mode action. The gaze's Recenter button runs the quick VR recenter (1 s) when SteamVR is connected, and the desktop countdown otherwise.
 
 ### 5.4 Stats
 
@@ -349,13 +387,16 @@ All are registered in [`src-tauri/src/lib.rs`](../src-tauri/src/lib.rs) and wrap
 | `get_calibration` | none | The whole `Calibration`, complete for the layout. |
 | `edit_calibration` | `edit: CalibrationEdit`, `persist` (optional, default `true`) | The whole normalised `Calibration`. The edit stays in memory even if saving fails. With `persist: false` the change is applied but the file is not written; the UI sends the frames of a drag this way and saves the last one normally. |
 | `filter_param_specs` | none | `{ smooth, predict }`: lists of `ParamSpec`. |
-| `resolve_filter_params` | `mode`, `tuning` | Map of parameter id to value. |
+| `resolve_filter_params` | `mode`, `tuning`, `fast` (optional, the eyelid curve) | Map of parameter id to value. |
 | `sample_curve` | `points`, `domain`, `n` | `n` evenly spaced points of the monotone curve (points normalised first; `n` clamped to 2..1024). |
 | `curve_presets` | `domain` | The presets (linear, easeIn, easeOut, easeInOut). |
 | `watch_calibration` | `item`, `channel` | Nothing. Snapshots arrive on the channel. Replaces any earlier watcher. |
 | `unwatch_calibration` | none | Nothing. Succeeds when nobody watches. |
 | `start_calibration_job` | `item`, `kind` | Nothing. Fails if another job runs, the item does not offer it, or the engine cannot run it. |
-| `cancel_calibration_job` | none | Nothing. |
+| `cancel_calibration_job` | none | Nothing. Also takes down a VR calibration's show. |
+| `start_vr_calibration` | `kind`: `recenter` or `auto` | Nothing. Starts the gaze's quick recenter or its `gazeAuto` sequence, with the show in the headset. Fails if SteamVR isn't connected or another job runs. |
+| `show_vr_check` | none | Nothing. Shows the stored check of each eye in the headset for 6 s. Fails without a check or without SteamVR. |
+| `set_vr_preview` | `on` | `VrStatus`. Turns the VR preview of the live gaze on or off (`docs/vr.md`). |
 | `undo_calibration_job` | `item` | The restored `Calibration`. |
 | `set_sim_tracker_rate` | `hz` | Nothing. Clamped to 5..120. |
 | `set_input_source` | `source` | Nothing. `tracking` or `simulated`, not saved. |

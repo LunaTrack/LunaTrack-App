@@ -1,75 +1,92 @@
 //! Turns a camera frame into what a model reads.
 //!
-//! The user turns and zooms each camera in the Tracking page, and the model sees
-//! exactly what that page shows, so [`apply_view`] uses the same transform as
+//! The user crops each camera in the Tracking page, and the model sees exactly
+//! what that page shows, so [`apply_crop`] uses the same transform as
 //! `FramePainter.paint` in `src/lib/render.ts`.
 
-use crate::frames::{FRAME_SIDE, Pixels};
+use serde::{Deserialize, Serialize};
 
-/// How a camera is shown on this PC.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct View {
-    /// Clockwise, 0 to 359.
-    pub rotation_deg: i32,
-    /// 100 is one frame pixel per output pixel.
-    pub zoom_percent: i32,
-    /// Fills what the turned or shrunk frame leaves empty.
-    pub pad_luma: u8,
+use crate::frames::{FRAME_PIXELS, FRAME_SIDE, Pixels};
+
+/// Side of a frame as a float, for the crop maths.
+const SIDE: f32 = FRAME_SIDE as f32;
+
+/// Half a frame: the center of the frame and of the output.
+const HALF: f32 = SIDE / 2.0;
+
+/// The part of a camera frame a model reads, in frame pixels: x right, y down, 0 to
+/// [`FRAME_SIDE`]. The rectangle is turned clockwise by `angle_deg` about its center,
+/// and what it covers is stretched onto the whole output, so a crop that isn't square
+/// changes the picture's proportions.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Crop {
+    pub center_x: f32,
+    pub center_y: f32,
+    pub width: f32,
+    pub height: f32,
+    /// Clockwise turn of the rectangle on the frame.
+    pub angle_deg: f32,
 }
 
-impl View {
-    /// The frame as it is.
-    pub const PLAIN: Self = Self {
-        rotation_deg: 0,
-        zoom_percent: 100,
-        pad_luma: 0,
+impl Crop {
+    /// The whole frame, as it is.
+    pub const FULL: Self = Self {
+        center_x: HALF,
+        center_y: HALF,
+        width: SIDE,
+        height: SIDE,
+        angle_deg: 0.0,
     };
 
-    /// Whether this view shows the frame as it is. The pad can't show then.
-    pub fn is_plain(self) -> bool {
-        self.rotation_deg == 0 && self.zoom_percent == 100
+    /// Whether this crop is the whole frame, which needs no resampling.
+    pub fn is_full(self) -> bool {
+        self == Self::FULL
     }
 }
 
-/// Draws `src` into `out` through `view`.
+/// Draws the part of `src` that `crop` covers into `out`, stretched onto the whole
+/// output.
 ///
-/// The forward transform turns a point about the center, clockwise, and scales
-/// it. Each output pixel center goes through the inverse to find where to read.
-/// Output pixels that land outside the frame get the pad.
-pub fn apply_view(src: &Pixels, view: View, out: &mut Pixels) {
-    if view.is_plain() {
+/// Each output pixel center goes through the crop's own axes to find where to read
+/// in the frame. Output pixels that land outside the frame get the frame's mean
+/// brightness.
+pub fn apply_crop(src: &Pixels, crop: Crop, out: &mut Pixels) {
+    if crop.is_full() {
         out.copy_from_slice(src);
 
         return;
     }
 
-    let side = FRAME_SIDE as f32;
-    let center = side / 2.0;
+    let (sin, cos) = crop.angle_deg.to_radians().sin_cos();
+    let outside = frame_mean(src);
 
-    let angle = (view.rotation_deg as f32).to_radians();
-    let (sin, cos) = angle.sin_cos();
+    for (oy, row) in out.as_chunks_mut::<FRAME_SIDE>().0.iter_mut().enumerate() {
+        // Position on the crop's own y axis, in frame pixels from its center.
+        let t = (oy as f32 + 0.5 - HALF) * (crop.height / SIDE);
 
-    // A zoom of 0 can't come from the settings, which clamp it, but it mustn't
-    // divide by zero here either.
-    let scale = 100.0 / (view.zoom_percent.max(1) as f32);
+        for (ox, pixel) in row.iter_mut().enumerate() {
+            // Position on the crop's own x axis, in frame pixels from its center.
+            let s = (ox as f32 + 0.5 - HALF) * (crop.width / SIDE);
 
-    for (y, row) in out.as_chunks_mut::<FRAME_SIDE>().0.iter_mut().enumerate() {
-        let dy = y as f32 + 0.5 - center;
+            let source_x = crop.center_x + s * cos - t * sin;
+            let source_y = crop.center_y + s * sin + t * cos;
 
-        for (x, pixel) in row.iter_mut().enumerate() {
-            let dx = x as f32 + 0.5 - center;
-
-            // The rotation's inverse is the same rotation with the sign of sin flipped.
-            let source_x = (dx * cos + dy * sin) * scale + center;
-            let source_y = (dy * cos - dx * sin) * scale + center;
-
-            *pixel = if (0.0..side).contains(&source_x) && (0.0..side).contains(&source_y) {
+            *pixel = if (0.0..SIDE).contains(&source_x) && (0.0..SIDE).contains(&source_y) {
                 sample_bilinear(src, source_x - 0.5, source_y - 0.5)
             } else {
-                view.pad_luma
+                outside
             };
         }
     }
+}
+
+/// The mean brightness of a frame, rounded to the nearest value.
+fn frame_mean(src: &Pixels) -> u8 {
+    let sum: u32 = src.iter().map(|&value| u32::from(value)).sum();
+    let count = FRAME_PIXELS as u32;
+
+    ((sum + count / 2) / count) as u8
 }
 
 /// Reads `src` at a position in pixel-index coordinates, between pixels too.
@@ -156,7 +173,6 @@ impl Resizer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::frames::FRAME_PIXELS;
 
     /// A frame with one bright pixel.
     fn dot(x: usize, y: usize) -> Box<Pixels> {
@@ -166,69 +182,100 @@ mod tests {
         frame
     }
 
-    fn view(rotation_deg: i32, zoom_percent: i32) -> View {
-        View {
-            rotation_deg,
-            zoom_percent,
-            pad_luma: 9,
-        }
-    }
-
-    fn applied(src: &Pixels, view: View) -> Box<Pixels> {
+    fn applied(src: &Pixels, crop: Crop) -> Box<Pixels> {
         let mut out = Box::new([0; FRAME_PIXELS]);
-        apply_view(src, view, &mut out);
+        apply_crop(src, crop, &mut out);
 
         out
     }
 
-    // The plain view is an exact copy, and the pad never shows.
+    // The whole-frame crop is an exact copy.
     #[test]
-    fn plain_view_copies() {
-        assert_eq!(applied(&dot(3, 5), view(0, 100)), dot(3, 5));
+    fn full_crop_copies() {
+        assert_eq!(applied(&dot(3, 5), Crop::FULL), dot(3, 5));
     }
 
-    // Golden values from the forward formula: a clockwise quarter turn takes the
-    // top-left corner to the top-right, which is what the canvas shows.
+    // Golden values from the formula: a 112 x 112 crop centered at (56, 56) reads
+    // source x = 50.25 at output x 100 and 100.25 at output x 200, so each value
+    // is the source column it lands on.
+    #[test]
+    fn offset_crop_reads_its_own_part() {
+        let mut src = Box::new([0; FRAME_PIXELS]);
+
+        for (index, value) in src.iter_mut().enumerate() {
+            *value = (index % FRAME_SIDE) as u8;
+        }
+
+        let out = applied(
+            &src,
+            Crop {
+                center_x: 56.0,
+                center_y: 56.0,
+                width: 112.0,
+                height: 112.0,
+                angle_deg: 0.0,
+            },
+        );
+
+        assert_eq!(out[40 * FRAME_SIDE + 100], 50);
+        assert_eq!(out[40 * FRAME_SIDE + 200], 100);
+    }
+
+    // A clockwise turn of the crop shows the picture turned counter-clockwise: the
+    // frame's top-right corner lands at the output's top-left, and its top-left
+    // corner at the bottom-left.
     #[test]
     fn quarter_turn_is_clockwise() {
-        assert_eq!(applied(&dot(0, 0), view(90, 100))[FRAME_SIDE - 1], 200);
+        let turned = Crop {
+            angle_deg: 90.0,
+            ..Crop::FULL
+        };
+
+        assert_eq!(applied(&dot(223, 0), turned)[0], 200);
+        assert_eq!(applied(&dot(0, 0), turned)[223 * FRAME_SIDE], 200);
     }
 
-    // A half turn sends a point through the center to the opposite corner.
+    // Where the crop reaches outside the frame, the output shows the frame's mean.
+    // The top half is 0 and the bottom half 200, so the mean is exactly 100.
     #[test]
-    fn half_turn_mirrors_through_the_center() {
-        let out = applied(&dot(10, 20), view(180, 100));
-        let (x, y) = (FRAME_SIDE - 1 - 10, FRAME_SIDE - 1 - 20);
-
-        assert_eq!(out[y * FRAME_SIDE + x], 200);
-    }
-
-    // Double zoom keeps the center fixed and moves a point twice as far from it.
-    // (100, 112) is 12 left of center, so it lands near 24 left of center.
-    #[test]
-    fn zoom_scales_about_the_center() {
+    fn outside_gets_the_frame_mean() {
         let mut src = Box::new([0; FRAME_PIXELS]);
-        src[100 + 112 * FRAME_SIDE..][..1].fill(200);
+        src[112 * FRAME_SIDE..].fill(200);
 
-        let out = applied(&src, view(0, 200));
-        let bright = out
-            .iter()
-            .enumerate()
-            .max_by_key(|&(_, value)| *value)
-            .map(|(index, _)| index % FRAME_SIDE)
-            .unwrap_or(0);
+        let out = applied(
+            &src,
+            Crop {
+                width: 448.0,
+                height: 448.0,
+                ..Crop::FULL
+            },
+        );
 
-        assert!((88..=89).contains(&bright), "{bright}");
+        assert_eq!(out[0], 100);
+        assert_eq!(out[150 * FRAME_SIDE + 112], 200);
     }
 
-    // Half zoom leaves a border, and that shows the pad color.
+    // A crop half as tall stretches the frame's rows over the whole output height.
+    // Golden values from the formula: output rows 0 and 223 read source rows 55.75
+    // and 167.25, which round to 56 and 167.
     #[test]
-    fn shrinking_shows_the_pad_outside_the_frame() {
-        let src = Box::new([100; FRAME_PIXELS]);
-        let out = applied(&src, view(0, 50));
+    fn wide_crop_stretches_vertically() {
+        let mut src = Box::new([0; FRAME_PIXELS]);
 
-        assert_eq!(out[0], 9);
-        assert_eq!(out[112 * FRAME_SIDE + 112], 100);
+        for (index, value) in src.iter_mut().enumerate() {
+            *value = (index / FRAME_SIDE) as u8;
+        }
+
+        let out = applied(
+            &src,
+            Crop {
+                height: 112.0,
+                ..Crop::FULL
+            },
+        );
+
+        assert_eq!(out[5], 56);
+        assert_eq!(out[223 * FRAME_SIDE + 5], 167);
     }
 
     // Golden values from the formula: at half size each output pixel is the mean of

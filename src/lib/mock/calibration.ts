@@ -55,12 +55,14 @@ interface MockJob {
     endsAt: number
     /** Set once the job is over; the result is shown until `holdUntil`. */
     holdUntil: number | null
+    /** Started from the VR buttons. */
+    vr: boolean
 }
 
 /** Parameter descriptions, copied from `param_specs` in crates/calib/src/filter/mod.rs (defaults are strength 0.5). */
 const SMOOTH_SPECS: ParamSpec[] = [
     { id: 'minCutoff', labelKey: 'filter_param_min_cutoff', unit: 'Hz', min: 0.05, max: 20, step: 0.05, default: 1.7320508 },
-    { id: 'beta', labelKey: 'filter_param_beta', unit: '', min: 0, max: 2, step: 0.01, default: 0.225 },
+    { id: 'beta', labelKey: 'filter_param_beta', unit: '', min: 0, max: 4, step: 0.01, default: 0.65 },
     { id: 'dCutoff', labelKey: 'filter_param_d_cutoff', unit: 'Hz', min: 0.1, max: 10, step: 0.1, default: 1 }
 ]
 
@@ -119,14 +121,14 @@ function sampleLinear(points: Point[], domain: Domain, n: number): Point[] {
  * @param mode Filter mode.
  * @param tuning How the parameters are chosen.
  */
-function resolveParams(mode: FilterMode, tuning: FilterTuning): Record<string, number> {
+function resolveParams(mode: FilterMode, tuning: FilterTuning, fast = false): Record<string, number> {
     const specs = mode === 'smooth' ? SMOOTH_SPECS : mode === 'predict' ? PREDICT_SPECS : []
 
     const s = tuning.kind === 'strength' ? Math.min(1, Math.max(0, tuning.value)) : 0.5
     const strength: Record<string, number> = {
         minCutoff: 10 * Math.pow(0.3 / 10, s),
-        beta: 0.3 * (1 - 0.5 * s),
-        dCutoff: 1,
+        beta: (fast ? 2 : 1) * (1 - 0.7 * s),
+        dCutoff: fast ? 3 : 1,
         leadMs: s * 50,
         maxStep: 0.15
     }
@@ -156,10 +158,11 @@ function runAxis(raw: number, domain: Domain, params: AxisParams, centerable: bo
 
     return {
         axis: id,
-        filtered: raw,
+        raw,
+        corrected: raw,
         centered,
+        mapped: value,
         value: clamp(value, domainRange(domain)),
-        clamped: clamp(value, params.clamp),
         final: clamp(value, params.clamp),
         active: true
     }
@@ -194,6 +197,15 @@ export function createCalibrationHandlers(): Record<string, (args: Args) => unkn
             ]
         }
         if (kind === 'expression') plan = [{ phase: 'recording', ms: 8000 }]
+        // The 13 dots of 2.5 s each after a 1 s lead-in, as src-tauri/src/vr_calibration.rs plays them
+        if (kind === 'gazeDots') plan = [{ phase: 'recording', ms: 1000 + 13 * 2500 }]
+        // A 10 s countdown, then recenter 2 s, look-around, 13 dots of 2.5 s, recenter 2 s and 5 check dots, as
+        // src-tauri/src/vr_calibration.rs plays them
+        if (kind === 'gazeAuto')
+            plan = [
+                { phase: 'countdown', ms: 10000 },
+                { phase: 'recording', ms: 4000 + calibration.global.autoCalibrateSec * 1000 + 18 * 2500 }
+            ]
 
         let end = start
 
@@ -228,7 +240,12 @@ export function createCalibrationHandlers(): Record<string, (args: Args) => unkn
                 item: job.item,
                 phase: current.phase,
                 phaseRemainingMs: Math.max(0, Math.round(current.endsAt - now)),
-                remainingMs: Math.max(0, Math.round(job.endsAt - now))
+                remainingMs: Math.max(0, Math.round(job.endsAt - now)),
+                vr: job.vr,
+                // The sequence reports no stage before its first step; after that the mock stays on the first one
+                ...(job.kind === 'gazeAuto' && current.phase !== 'countdown'
+                    ? { stage: { kind: 'recenter' as const, index: 0, count: 5 } }
+                    : {})
             },
             result: null
         }
@@ -295,7 +312,7 @@ export function createCalibrationHandlers(): Record<string, (args: Args) => unkn
         },
 
         filter_param_specs: (): FilterParamSpecs => ({ smooth: SMOOTH_SPECS, predict: PREDICT_SPECS }),
-        resolve_filter_params: args => resolveParams(args.mode as FilterMode, args.tuning as FilterTuning),
+        resolve_filter_params: args => resolveParams(args.mode as FilterMode, args.tuning as FilterTuning, args.fast === true),
         sample_curve: args => sampleLinear(args.points as Point[], args.domain as Domain, args.n as number),
         curve_presets: (args): Preset[] => {
             const domain = args.domain as Domain
@@ -335,7 +352,21 @@ export function createCalibrationHandlers(): Record<string, (args: Args) => unkn
 
             const phases = phasesOf(kind, Date.now())
 
-            job = { item: item.id, kind, phases, endsAt: phases[phases.length - 1].endsAt, holdUntil: null }
+            job = { item: item.id, kind, phases, endsAt: phases[phases.length - 1].endsAt, holdUntil: null, vr: false }
+        },
+        // Connection isn't checked here: the VR mock keeps that state, and the page only offers this when connected.
+        start_vr_calibration: args => {
+            if (jobView(Date.now()).status) throw 'a calibration job is already running'
+
+            const kinds: Record<string, JobKind> = { recenter: 'recenter', auto: 'gazeAuto' }
+            const kind = kinds[args.kind as string]
+            if (!kind) throw `unknown VR calibration ${String(args.kind)}`
+
+            // The headset's recenter is the quick one
+            const phases =
+                kind === 'recenter' ? [{ phase: 'recording' as const, endsAt: Date.now() + 1000 }] : phasesOf(kind, Date.now())
+
+            job = { item: 'gaze', kind, phases, endsAt: phases[phases.length - 1].endsAt, holdUntil: null, vr: true }
         },
         cancel_calibration_job: () => {
             job = null

@@ -1,0 +1,565 @@
+//! The VR dot calibration: the gaze fit, the engine's correction and the dots job.
+
+use calib::gaze_fit::{self, EyeFit};
+use calib::{
+    AxisKey, AxisOutput, Calibration, DotSample, DotWindow, Engine, FilterMode, FilterSettings,
+    FilterTuning, GazeCheck, GazeFit, Job, JobKind, JobPhase, JobStep, Layout, MapMode,
+    MonotoneCubic, Outputs, RawFrame,
+};
+
+const FULL_SCALE: f32 = 30.0;
+
+/// The default 13 dots, in output units.
+fn grid() -> Vec<[f32; 2]> {
+    [
+        (0.0, 0.0),
+        (-25.0, 18.0),
+        (0.0, 18.0),
+        (25.0, 18.0),
+        (25.0, 0.0),
+        (25.0, -18.0),
+        (0.0, -18.0),
+        (-25.0, -18.0),
+        (-25.0, 0.0),
+        (-12.5, 0.0),
+        (12.5, 0.0),
+        (0.0, 9.0),
+        (0.0, -9.0),
+    ]
+    .iter()
+    .map(|&(x, y)| [x / FULL_SCALE, y / FULL_SCALE])
+    .collect()
+}
+
+/// A camera that sees the eye turned, sheared, flipped in x and off center: the
+/// raw gaze of a target.
+fn camera(target: [f32; 2]) -> [f32; 2] {
+    let (s, c) = 20f32.to_radians().sin_cos();
+    let [x, y] = target;
+
+    [
+        -(c * x - s * y) * 0.4 + 0.1,
+        (s * x + c * y + 0.3 * x) * 0.3 - 0.05,
+    ]
+}
+
+/// Both stages of a fit on raw gaze `raw`.
+fn through(fit: &EyeFit, raw: [f32; 2]) -> [f32; 2] {
+    let u = fit.stage_a.apply(raw);
+    let curves = fit.curves.clone().map(|points| MonotoneCubic::new(&points));
+
+    [curves[0].eval(u[0]), curves[1].eval(u[1])]
+}
+
+fn miss_deg(a: [f32; 2], b: [f32; 2]) -> f32 {
+    (a[0] - b[0]).hypot(a[1] - b[1]) * FULL_SCALE
+}
+
+fn samples(raw_of: impl Fn([f32; 2]) -> [f32; 2]) -> Vec<DotSample> {
+    grid()
+        .into_iter()
+        .map(|target| DotSample {
+            raw: raw_of(target),
+            target,
+        })
+        .collect()
+}
+
+#[test]
+fn a_turned_and_flipped_camera_is_undone() {
+    // Property: stage A takes back a rotation, a shear, a flip and an offset, so
+    // every dot comes out where it was shown.
+    let fit = gaze_fit::fit(&samples(camera), FULL_SCALE).expect("fit");
+
+    for target in grid() {
+        let out = through(&fit, camera(target));
+
+        assert!(miss_deg(out, target) < 0.2, "{target:?} -> {out:?}");
+    }
+    assert_eq!(fit.stage_a.dots_used, 13);
+    assert!(fit.stage_a.rms_deg < 0.2, "{}", fit.stage_a.rms_deg);
+}
+
+#[test]
+fn a_bent_axis_is_straightened_by_the_curve() {
+    // Property: a raw y that flattens toward the edges is fixed by stage B, so the
+    // dots land closer than stage A alone puts them.
+    let bent = |target: [f32; 2]| [target[0] * 0.5, (target[1] * 2.0).tanh() * 0.3];
+    let dots = samples(bent);
+    let fit = gaze_fit::fit(&dots, FULL_SCALE).expect("fit");
+
+    let worst = |f: &dyn Fn([f32; 2]) -> [f32; 2]| {
+        dots.iter()
+            .map(|dot| miss_deg(f(dot.raw), dot.target))
+            .fold(0.0, f32::max)
+    };
+    let both = worst(&|raw| through(&fit, raw));
+    let stage_a = worst(&|raw| fit.stage_a.apply(raw));
+
+    assert!(both < 0.5, "{both}");
+    assert!(both < stage_a, "{both} vs {stage_a}");
+}
+
+#[test]
+fn a_dot_looked_away_from_is_dropped() {
+    // Property: one dot whose gaze was somewhere else doesn't pull the fit; it is
+    // left out and the rest still land.
+    let mut dots = samples(camera);
+    dots[3].raw = camera([-0.5, -0.5]);
+
+    let fit = gaze_fit::fit(&dots, FULL_SCALE).expect("fit");
+
+    assert_eq!(fit.stage_a.dots_used, 12);
+    assert_eq!(fit.stage_a.dots_total, 13);
+    for dot in dots
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| *i != 3)
+        .map(|(_, d)| d)
+    {
+        assert!(miss_deg(through(&fit, dot.raw), dot.target) < 0.3);
+    }
+}
+
+#[test]
+fn too_few_dots_or_no_movement_fail() {
+    // Property: a fit needs enough dots that moved the eye.
+    assert!(gaze_fit::fit(&samples(camera)[..5], FULL_SCALE).is_err());
+    assert!(gaze_fit::fit(&samples(|_| [0.1, 0.2]), FULL_SCALE).is_err());
+}
+
+#[test]
+fn the_default_fit_changes_nothing_and_a_broken_one_is_dropped() {
+    // Property: the default correction is the identity; NaNs or a zero scale make
+    // a fit from a file count as none.
+    assert_eq!(GazeFit::default().apply([0.3, -0.2]), [0.3, -0.2]);
+    assert!(
+        GazeFit {
+            scale: [0.0, 1.0],
+            ..GazeFit::default()
+        }
+        .normalized()
+        .is_none()
+    );
+    assert!(
+        GazeFit {
+            x: [f32::NAN, 0.0, 0.0, 0.0],
+            ..GazeFit::default()
+        }
+        .normalized()
+        .is_none()
+    );
+}
+
+fn unfiltered(layout: &Layout) -> Calibration {
+    let mut calibration = Calibration::default();
+    calibration.global.filter_defaults = FilterSettings {
+        mode: FilterMode::None,
+        tuning: FilterTuning::Strength { value: 0.5 },
+    };
+
+    calibration.resolve(layout)
+}
+
+#[test]
+fn the_engine_corrects_the_gaze_before_the_center() {
+    // Property: with a fit on the left eye, its outputs show the source's raw gaze
+    // and the corrected one, and center and map work on the corrected one. The
+    // right eye, without a fit, is left as it is.
+    let layout = Layout::embedded();
+    let mut calibration = unfiltered(&layout);
+    let fit = GazeFit {
+        x: [0.0, 1.0, 0.0, 0.0],
+        y: [-1.0, 0.0, 0.0, 0.1],
+        ..GazeFit::default()
+    };
+    let left = calibration
+        .items
+        .get_mut("gaze")
+        .and_then(|item| item.sides.get_mut("left"))
+        .expect("left");
+    left.gaze_fit = Some(fit);
+    left.axes.get_mut("x").expect("x").center = 0.05;
+
+    let mut engine = Engine::new(&layout);
+    let mut frame = RawFrame::new();
+    for side in ["left", "right"] {
+        frame.set("gaze", side, "x", 0.2);
+        frame.set("gaze", side, "y", 0.4);
+    }
+    engine.ingest(&frame, 0.0, &calibration);
+    let out = engine.tick(0.0, &calibration);
+    let get = |side: &str, axis: &str| *out.get(&AxisKey::new("gaze", side, axis)).expect("axis");
+
+    let (x, y) = (get("left", "x"), get("left", "y"));
+    assert_eq!((x.raw, y.raw), (0.2, 0.4));
+    assert!((x.corrected - 0.4).abs() < 1e-6 && (y.corrected + 0.1).abs() < 1e-6);
+    assert!((x.centered - 0.35).abs() < 1e-6);
+
+    let right = get("right", "x");
+    assert_eq!((right.raw, right.corrected), (0.2, 0.2));
+
+    // A frame with only y uses the x before it.
+    let mut only_y = RawFrame::new();
+    only_y.set("gaze", "left", "y", 0.0);
+    engine.ingest(&only_y, 0.1, &calibration);
+    let out = engine.tick(0.1, &calibration);
+    let y = out.get(&AxisKey::new("gaze", "left", "y")).expect("y");
+    assert!((y.corrected + 0.1).abs() < 1e-6, "{}", y.corrected);
+}
+
+/// Outputs of one tick: each eye's raw gaze and lid.
+fn tick_outputs(gaze: [[f32; 2]; 2], lid: [f32; 2]) -> Outputs {
+    let mut entries = Vec::new();
+
+    for (side, (g, l)) in ["left", "right"].iter().zip(gaze.iter().zip(lid)) {
+        for (axis, value) in ["x", "y"].iter().zip(g) {
+            entries.push((
+                AxisKey::new("gaze", side, axis),
+                AxisOutput {
+                    raw: *value,
+                    corrected: *value,
+                    ..AxisOutput::default()
+                },
+            ));
+        }
+        entries.push((
+            AxisKey::new("eyelid", side, "openness"),
+            AxisOutput {
+                raw: l,
+                ..AxisOutput::default()
+            },
+        ));
+    }
+
+    // Entries of one item must be adjacent.
+    entries.sort_by(|a, b| a.0.item.cmp(&b.0.item));
+
+    Outputs::from_entries(entries)
+}
+
+/// Runs a dots job over the grid, with `look(target, t)` as each eye's raw gaze.
+fn run_dots(
+    look: impl Fn(usize, [f32; 2], f64) -> Option<[f32; 2]>,
+    lid: impl Fn(f64) -> f32,
+) -> JobStep {
+    let layout = Layout::embedded();
+    let calibration = unfiltered(&layout);
+    let item = layout.item("gaze").expect("gaze").clone();
+    let targets = grid();
+    let windows: Vec<DotWindow> = targets
+        .iter()
+        .enumerate()
+        .map(|(i, &target)| DotWindow {
+            from: i as f64 * 2.0 + 1.5,
+            to: i as f64 * 2.0 + 2.0,
+            targets: [target, target],
+        })
+        .collect();
+    let mut job = Job::start_dots(&item, &calibration.items["gaze"], windows, FULL_SCALE, 0.0)
+        .expect("start");
+
+    for k in 0..10_000 {
+        let t = f64::from(k) / 60.0;
+        let index = ((t / 2.0) as usize).min(targets.len() - 1);
+        let gaze = [0, 1].map(|eye| look(eye, targets[index], t).unwrap_or([f32::NAN; 2]));
+
+        match job.advance(t, &tick_outputs(gaze, [lid(t); 2])) {
+            JobStep::Running(status) => {
+                assert_eq!(status.kind, JobKind::GazeDots);
+                assert!(status.vr);
+            }
+            step => return step,
+        }
+    }
+
+    panic!("the job never ended");
+}
+
+#[test]
+fn the_dots_job_fits_both_eyes_and_skips_blinks() {
+    // Property: the job turns each eye's capture windows into a fit, a graph map
+    // with no center and a lid model; blink frames with a wild gaze change nothing.
+    let blinking = |t: f64| (t * 60.0) as u32 % 10 == 0;
+    let step = run_dots(
+        |eye, target, t| {
+            let raw = camera(target);
+
+            Some(if blinking(t) {
+                [raw[0] + 0.5, raw[1] - 0.5]
+            } else {
+                [raw[0] + eye as f32 * 0.01, raw[1]]
+            })
+        },
+        |t| if blinking(t) { 0.05 } else { 0.3 },
+    );
+
+    let JobStep::Done(result) = step else {
+        panic!("{step:?}");
+    };
+    for side in ["left", "right"] {
+        let calib = &result.calib.sides[side];
+        let fit = calib.gaze_fit.expect("fit");
+
+        assert_eq!(calib.mode, MapMode::Graph);
+        assert_eq!(calib.axes["x"].center, 0.0);
+        assert!(!calib.axes["x"].symmetric);
+        assert!(fit.rms_deg < 0.3, "{side}: {}", fit.rms_deg);
+        assert_eq!(fit.dots_used, 13);
+    }
+}
+
+#[test]
+fn the_dots_job_keeps_a_missing_eye() {
+    // Property: with only the left camera, the left eye is fitted and the right
+    // keeps its calibration.
+    let step = run_dots(|eye, target, _| (eye == 0).then(|| camera(target)), |_| 0.3);
+
+    let JobStep::Done(result) = step else {
+        panic!("{step:?}");
+    };
+    assert!(result.calib.sides["left"].gaze_fit.is_some());
+    assert!(result.calib.sides["right"].gaze_fit.is_none());
+    assert_eq!(result.calib.sides["right"].mode, MapMode::Simple);
+}
+
+#[test]
+fn the_dots_job_fails_when_the_eye_never_moves() {
+    // Property: an eye that stared at one spot can't be fitted, and with no other
+    // eye the job fails and says why.
+    let step = run_dots(|eye, _, _| (eye == 0).then_some([0.1, 0.1]), |_| 0.3);
+
+    let JobStep::Failed { message } = step else {
+        panic!("{step:?}");
+    };
+    assert!(message.contains("left"), "{message}");
+}
+
+#[test]
+fn a_look_around_replaces_a_dot_fit() {
+    // Property: a look-around measures the raw gaze, so it drops the dot fit and
+    // the side goes back to the range map.
+    let layout = Layout::embedded();
+    let mut calibration = unfiltered(&layout);
+    calibration.global.auto_calibrate_sec = 10.0;
+    let left = calibration
+        .items
+        .get_mut("gaze")
+        .expect("gaze")
+        .sides
+        .get_mut("left")
+        .expect("left");
+    left.gaze_fit = Some(GazeFit::default());
+    left.mode = MapMode::Graph;
+
+    let item = layout.item("gaze").expect("gaze").clone();
+    let mut job = Job::start(
+        JobKind::LookAround,
+        &item,
+        &calibration.items["gaze"],
+        &calibration.global,
+        0.0,
+    )
+    .expect("start");
+
+    for k in 0.. {
+        let t = f64::from(k) / 60.0;
+        let v = (t * 2.0).sin() as f32 * 0.3;
+
+        if let JobStep::Done(result) = job.advance(t, &tick_outputs([[v, v]; 2], [0.3; 2])) {
+            let left = &result.calib.sides["left"];
+
+            assert!(left.gaze_fit.is_none());
+            assert_eq!(left.mode, MapMode::Simple);
+            break;
+        }
+    }
+}
+
+#[test]
+fn the_auto_sequence_chains_its_steps_and_applies_once() {
+    // Property: recenter, look-around, dots, recenter and check run one after
+    // another as one job; it reports each step, the dots fit what it learned, the
+    // last recenter centers the gaze under that fit, and the check measures the
+    // result, center included.
+    let layout = Layout::embedded();
+    let calibration = unfiltered(&layout);
+    let item = layout.item("gaze").expect("gaze").clone();
+    let base = calibration.items["gaze"].clone();
+    let targets = grid();
+
+    // Recenter 0..1, look-around 1..11, dots 11..37, recenter 37..39, check 39.5..49.5.
+    let dots_from = 11.0;
+    let check_from = 39.5;
+    let checks = [
+        [0.5, 0.3],
+        [-0.5, 0.3],
+        [0.3, -0.4],
+        [-0.3, -0.4],
+        [0.0, 0.0],
+    ];
+    let check_windows: Vec<DotWindow> = checks
+        .iter()
+        .enumerate()
+        .map(|(i, &target)| DotWindow {
+            from: check_from + i as f64 * 2.0 + 1.5,
+            to: check_from + i as f64 * 2.0 + 2.0,
+            targets: [target, target],
+        })
+        .collect();
+    let windows: Vec<DotWindow> = targets
+        .iter()
+        .enumerate()
+        .map(|(i, &target)| DotWindow {
+            from: dots_from + i as f64 * 2.0 + 1.5,
+            to: dots_from + i as f64 * 2.0 + 2.0,
+            targets: [target, target],
+        })
+        .collect();
+    let steps = vec![
+        Job::start_recenter(&item, &base, 1.0, 0.0).expect("recenter"),
+        Job::start(
+            JobKind::LookAround,
+            &item,
+            &base,
+            &{
+                let mut global = calibration.global.clone();
+                global.auto_calibrate_sec = 10.0;
+                global
+            },
+            1.0,
+        )
+        .expect("look around"),
+        Job::start_dots(&item, &base, windows, FULL_SCALE, dots_from).expect("dots"),
+        Job::start_recenter(&item, &base, 2.0, 37.0).expect("recenter"),
+        Job::start_check(&item, &base, check_windows, FULL_SCALE, check_from).expect("check"),
+    ];
+    let mut job = Job::start_sequence(JobKind::GazeAuto, steps).expect("sequence");
+
+    // Where the eye looks: around during the look-around, the grid's dots, a
+    // little right of the middle for the last recenter, then the check dots.
+    let look = |t: f64| -> [f32; 2] {
+        if (1.0..11.0).contains(&t) {
+            let a = t as f32 * 2.0;
+            [a.cos() * 0.8, a.sin() * 0.6]
+        } else if (dots_from..37.0).contains(&t) {
+            targets[(((t - dots_from) / 2.0) as usize).min(targets.len() - 1)]
+        } else if t >= check_from {
+            checks[(((t - check_from) / 2.0) as usize).min(checks.len() - 1)]
+        } else if t >= 37.0 {
+            [0.1, 0.0]
+        } else {
+            [0.0, 0.0]
+        }
+    };
+
+    let mut stages = Vec::new();
+    for k in 0..10_000 {
+        let t = f64::from(k) / 60.0;
+        let raw = camera(look(t));
+        // A lid that opens more looking up, so there is a model to learn.
+        let lid = 0.3 + 0.05 * look(t)[1];
+
+        match job.advance(t, &tick_outputs([raw, raw], [lid, lid])) {
+            JobStep::Running(status) => {
+                assert_eq!(status.kind, JobKind::GazeAuto);
+
+                // The wait before the check names no stage.
+                let Some(stage) = status.stage else {
+                    assert!((39.0..39.5).contains(&t), "{t}");
+                    continue;
+                };
+
+                if stages.last() != Some(&stage.kind) {
+                    stages.push(stage.kind);
+                }
+                assert_eq!(stage.count, 5);
+            }
+            JobStep::Done(result) => {
+                assert_eq!(result.kind, JobKind::GazeAuto);
+                assert_eq!(
+                    stages,
+                    [
+                        JobKind::Recenter,
+                        JobKind::LookAround,
+                        JobKind::GazeDots,
+                        JobKind::Recenter,
+                        JobKind::GazeCheck
+                    ]
+                );
+
+                let left = &result.calib.sides["left"];
+                let fit = left.gaze_fit.expect("fit");
+                assert_eq!(left.mode, MapMode::Graph);
+                assert!(fit.rms_deg < 0.3, "{}", fit.rms_deg);
+                assert!(left.lid_by_gaze.is_some());
+
+                // The last recenter: what the fit makes of the eye looking at 0.1.
+                let center = left.axes["x"].center;
+                assert!((center - 0.1).abs() < 0.01, "{center}");
+                assert!(left.axes["y"].center.abs() < 0.01);
+
+                // The check: that center moved every dot 0.1 left, which is 3°.
+                let check = left.gaze_check.as_ref().expect("check");
+                assert_eq!(check.dots.len(), 5);
+                assert!((check.median_deg - 3.0).abs() < 0.3, "{}", check.median_deg);
+                for dot in &check.dots {
+                    assert!((dot.target[0] - dot.got[0] - 0.1).abs() < 0.01, "{dot:?}");
+                }
+                return;
+            }
+            JobStep::Failed { message } => panic!("{message}"),
+        }
+    }
+
+    panic!("the sequence never ended");
+}
+
+#[test]
+fn a_dot_fit_or_a_look_around_drops_an_old_check() {
+    // Property: a stored check belongs to the calibration it measured, so a new
+    // dot fit or look-around removes it; a broken one from a file is dropped.
+    let check = GazeCheck {
+        median_deg: 1.0,
+        max_deg: 2.0,
+        dots: Vec::new(),
+    };
+    assert!(
+        GazeCheck {
+            median_deg: f32::NAN,
+            ..check.clone()
+        }
+        .normalized()
+        .is_none()
+    );
+
+    let JobStep::Done(result) = run_dots(|_, target, _| Some(camera(target)), |_| 0.3) else {
+        panic!("dots");
+    };
+    assert!(result.calib.sides["left"].gaze_check.is_none());
+}
+
+#[test]
+fn a_sequence_reports_no_stage_before_its_first_step() {
+    // Property: before the first step starts, the sequence counts down to it and
+    // names no stage, so the UI can tell the lead-in from the steps.
+    let layout = Layout::embedded();
+    let calibration = unfiltered(&layout);
+    let item = layout.item("gaze").expect("gaze").clone();
+    let base = calibration.items["gaze"].clone();
+    let steps = vec![Job::start_recenter(&item, &base, 2.0, 5.0).expect("recenter")];
+    let mut job = Job::start_sequence(JobKind::GazeAuto, steps).expect("sequence");
+    let outputs = tick_outputs([[0.0; 2]; 2], [0.3; 2]);
+
+    let JobStep::Running(waiting) = job.advance(1.0, &outputs) else {
+        panic!("not running");
+    };
+    assert_eq!(waiting.phase, JobPhase::Countdown);
+    assert_eq!(waiting.phase_remaining_ms, 4000);
+    assert!(waiting.stage.is_none());
+
+    let JobStep::Running(running) = job.advance(5.5, &outputs) else {
+        panic!("not running");
+    };
+    assert_eq!(running.stage.expect("stage").kind, JobKind::Recenter);
+}

@@ -37,8 +37,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use calib::{
-    Action, AutoMethod, Calibration, Engine, Global, ItemCalib, Job, JobKind, JobStatus, JobStep,
-    Layout, MapMode, Outputs, RawSource, SynthSource,
+    Action, AutoMethod, AxisKey, Calibration, Engine, Global, ItemCalib, Job, JobKind, JobStatus,
+    JobStep, Layout, MapMode, Outputs, RawSource, SynthSource,
 };
 use serde::{Deserialize, Serialize};
 use tauri::ipc::Channel;
@@ -252,7 +252,7 @@ pub struct AxisSnapshot {
     /// Axis id.
     pub axis: String,
 
-    /// The stages: `filtered`, `centered`, `value` and `final`.
+    /// The stages: `raw`, `centered`, `mapped`, `value` and `final`.
     #[serde(flatten)]
     pub output: calib::AxisOutput,
 }
@@ -335,6 +335,9 @@ struct Inner {
 
     /// `(time, duration in microseconds)` of the ticks in the stats window.
     tick_samples: VecDeque<(f64, u32)>,
+
+    /// Each eye's final gaze at the last tick; see [`CalibrationService::gaze`].
+    gaze: [Option<[f32; 2]>; 2],
 }
 
 /// State shared by the service handle and the runtime thread.
@@ -357,6 +360,7 @@ struct Shared {
 pub type OutputSink = Arc<dyn Fn(&Outputs) + Send + Sync>;
 
 /// Handle to the calibration state; cheap to share between commands.
+#[derive(Clone)]
 pub struct CalibrationService {
     shared: Arc<Shared>,
 }
@@ -411,10 +415,19 @@ impl CalibrationService {
                     sim_rate_hz: DEFAULT_SIM_RATE_HZ,
                     input_source: InputSource::Tracking,
                     tick_samples: VecDeque::new(),
+                    gaze: [None; 2],
                 }),
                 output_sink: OnceLock::new(),
             }),
         }
+    }
+
+    /// Each eye's gaze (left, right) as the avatar got it at the last tick, in output
+    /// units, with the gaze full scale in degrees; `None` for an eye not tracked.
+    pub fn gaze(&self) -> ([Option<[f32; 2]>; 2], f32) {
+        let inner = lock(&self.shared.inner);
+
+        (inner.gaze, inner.calibration.eye.gaze_full_scale_deg)
     }
 
     /// Sets where each tick's outputs go. Only the first call counts.
@@ -655,6 +668,21 @@ impl CalibrationService {
             return Err(format!("item {item:?} does not offer {kind:?}"));
         }
 
+        self.start_job_with(item, kind, |layout_item, base, calibration| {
+            Job::start(kind, layout_item, base, &calibration.global, t)
+        })
+    }
+
+    /// Starts the job `make` builds on `item`, from the item, its calibration and
+    /// the whole calibration. Unlike [`Self::start_job_at`] it doesn't ask the
+    /// layout, so the VR calibration can run jobs no action names.
+    pub fn start_job_with(
+        &self,
+        item: &str,
+        kind: JobKind,
+        make: impl FnOnce(&calib::Item, &ItemCalib, &Calibration) -> Result<Job, calib::JobError>,
+    ) -> Result<(), String> {
+        let layout_item = self.shared.require_item(item)?;
         let mut inner = lock(&self.shared.inner);
         if let Some(active) = &inner.job {
             return Err(format!(
@@ -669,8 +697,8 @@ impl CalibrationService {
             .get(item)
             .cloned()
             .unwrap_or_default();
-        let job = Job::start(kind, layout_item, &base, &inner.calibration.global, t)
-            .map_err(|error| error.to_string())?;
+        let job =
+            make(layout_item, &base, &inner.calibration).map_err(|error| error.to_string())?;
 
         inner.recent = None;
         inner.job = Some(ActiveJob {
@@ -929,8 +957,11 @@ impl Runtime {
 
         // The mask comes first, so a sample of an axis that just came back counts.
         self.engine.set_active(source.active());
+
+        // The engine maps samples as they come in, so it needs the calibration here.
+        let inner = lock(&self.shared.inner);
         for (time, frame) in &samples {
-            self.engine.ingest(frame, *time);
+            self.engine.ingest(frame, *time, &inner.calibration);
         }
     }
 
@@ -956,6 +987,17 @@ impl Runtime {
             if let Some(sink) = shared.output_sink.get() {
                 sink(&outputs);
             }
+
+            inner.gaze = ["left", "right"].map(|side| {
+                let axis = |axis: &str| {
+                    outputs
+                        .get(&AxisKey::new("gaze", side, axis))
+                        .filter(|out| out.active && out.final_value.is_finite())
+                        .map(|out| out.final_value)
+                };
+
+                axis("x").zip(axis("y")).map(|(x, y)| [x, y])
+            });
 
             advance_job(&shared, inner, t, &outputs);
 

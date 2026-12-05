@@ -7,6 +7,7 @@
     import { client } from '$lib/state/client.svelte'
     import { FrameReader, viewHold } from '$lib/state/frames.svelte'
     import { settings } from '$lib/state/settings.svelte'
+    import LandmarkOverlay from './LandmarkOverlay.svelte'
 
     interface Props {
         stream: number
@@ -38,23 +39,23 @@
         let lastDraw = 0
         let lastPixels: Uint8Array | null = null
 
-        // Untracked: a changed view is the draw loop's business, and rerunning this effect would lose the picture.
-        let lastView = untrack(() => settings.value.cameraViews[stream])
+        // Untracked: a changed crop is the draw loop's business, and rerunning this effect would lose the picture.
+        let lastCrop = untrack(() => settings.value.cameraCrops[stream])
 
         const draw = () => {
             handle = requestAnimationFrame(draw)
 
             // Skip the work unless a new frame arrived since the last tick.
             const frame = reader.next()
-            const view = settings.value.cameraViews[stream]
+            const crop = settings.value.cameraCrops[stream]
 
             if (frame === null) {
                 if (live && performance.now() - lastDraw > STALE_MS) {
                     live = false
-                } else if (live && lastPixels !== null && view !== lastView) {
-                    // A changed rotation shows at once, also at a low frame rate.
-                    painter.paint(lastPixels, view)
-                    lastView = view
+                } else if (live && lastPixels !== null && crop !== lastCrop) {
+                    // A changed crop shows at once, also at a low frame rate.
+                    painter.paint(lastPixels, crop)
+                    lastCrop = crop
                 }
 
                 return
@@ -67,10 +68,10 @@
                 return
             }
 
-            painter.paint(frame.pixels, view)
+            painter.paint(frame.pixels, crop)
 
             lastPixels = frame.pixels
-            lastView = view
+            lastCrop = crop
             lastDraw = performance.now()
             live = true
         }
@@ -82,6 +83,9 @@
 
 <div class="view">
     <canvas bind:this={canvas} width={FRAME_SIDE} height={FRAME_SIDE} aria-label={label} class:hidden={!live}></canvas>
+
+    <!-- The canvas shows the crop the model reads, so the points land on it as they are -->
+    <LandmarkOverlay camera={stream} visible={live && settings.value.showLandmarks} />
 
     {#if live}
         <span class="fps num">{m.status_fps({ fps })}</span>

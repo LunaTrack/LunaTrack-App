@@ -1,4 +1,4 @@
-//! Connects the tracking crate to the app: frames in, camera views, the model
+//! Connects the tracking crate to the app: frames in, camera crops, the model
 //! store, and thread lifetime.
 //!
 //! Every method that touches the store or reads a file blocks, so the commands run
@@ -6,30 +6,34 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use calib::Outputs;
 use client::FrameTap;
 use codec::FRAME_PIXELS;
 use serde::Serialize;
+use tauri::ipc::Channel;
 use tracking::adapter::{self, Availability, ModelKind, TrackingSlot};
 use tracking::frames::CameraRole;
 use tracking::osc::{OscSender, OutputSettings, OutputStatus};
-use tracking::preprocess::View;
+use tracking::player::{ReplaySink, ReplayStatus};
+use tracking::preprocess::Crop;
+use tracking::recorder::RecorderStatus;
+use tracking::recording::EXTENSION;
 use tracking::runtime::Provider;
-use tracking::service::Tracker;
+use tracking::service::{RecordRequest, Tracker};
 use tracking::source::TrackingSource;
 use tracking::stats::SlotStats;
 use tracking::store::{
     ModelEntry, ModelStore, Processor, SlotSettings, TrackingSettings, read_model_file,
 };
-use tracking::worker::{Flips, LoadRequest, SlotState};
+use tracking::worker::{Landmarks, LoadRequest, SlotState};
 
 use crate::calibration::{CalibrationService, OutputSink};
-use crate::settings::CameraView;
+use crate::settings::CameraCrop;
 use crate::state::lock;
 
 // Both crates name this size, so a change in one must not go unnoticed.
@@ -38,31 +42,26 @@ const _: () = assert!(FRAME_PIXELS == tracking::frames::FRAME_PIXELS);
 /// How long each worker gets to end when the app exits.
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
 
+/// How often the landmark thread looks for new points: the previews draw at most 30
+/// frames a second.
+const LANDMARK_INTERVAL: Duration = Duration::from_millis(33);
+
+/// The longest recording, in seconds. Both eyes at full rate write about 6 MB a second.
+pub const MAX_RECORDING_SECONDS: u32 = 600;
+
 /// What the UI shows when the app has no state folder to keep the models' settings in.
 const UNUSABLE: &str =
     "Tracking isn't available because the app couldn't open its settings folder.";
 
-/// How a camera view reads for a model: models are gray, so the pad color becomes
-/// the same gray the Tracking page's canvas would give it.
-pub fn view_of(view: &CameraView) -> View {
-    View {
-        rotation_deg: view.rotation_deg,
-        zoom_percent: view.zoom_percent,
-        pad_luma: pad_luma(&view.pad_color),
+/// How a camera crop reads for a model: the same rectangle the Tracking page shows.
+pub fn crop_of(crop: &CameraCrop) -> Crop {
+    Crop {
+        center_x: crop.center_x,
+        center_y: crop.center_y,
+        width: crop.width,
+        height: crop.height,
+        angle_deg: crop.angle_deg,
     }
-}
-
-/// The luma of a `#rrggbb` color, with the Rec. 601 weights. Settings normalize the
-/// color, so anything else reads as black.
-fn pad_luma(color: &str) -> u8 {
-    let channel = |range| {
-        color
-            .get(range)
-            .and_then(|hex| u8::from_str_radix(hex, 16).ok())
-            .map_or(0.0, f32::from)
-    };
-
-    (0.299 * channel(1..3) + 0.587 * channel(3..5) + 0.114 * channel(5..7) + 0.5) as u8
 }
 
 /// What a slot shows of its state. Serializes as `off`, `loading`, `running` or `failed`.
@@ -128,7 +127,6 @@ pub struct TrackingStateView {
     pub models: Vec<ModelEntry>,
     pub eye: SlotView,
     pub face: SlotView,
-    pub flips: Flips,
 
     /// One row per axis of the registry.
     pub axes: Vec<AxisAvailabilityView>,
@@ -142,9 +140,80 @@ pub struct TrackingStateView {
     /// What the OSC output is doing.
     pub output_status: OutputStatus,
 
-    /// True when this run cleared the NEXT eyelid calibration, because NEXT lids now
-    /// count a squeeze. The UI asks the user to calibrate the eyelids again.
+    /// True when this run cleared the eyelid calibration, because the NEXT or the LEAP
+    /// lid is now measured differently. The UI asks the user to calibrate the eyelids
+    /// again.
     pub eyelid_reset: bool,
+
+    /// True when this run cleared the LEAP gaze calibration for the sign change. The
+    /// UI asks the user to set the camera flips and calibrate gaze again.
+    pub gaze_reset: bool,
+}
+
+/// A camera's landmarks changed: new points, or `None` once there are none to show.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LandmarksView {
+    /// Camera 0 to 2.
+    pub camera: u8,
+
+    /// The points as (x, y) on 0..1 of the crop the model read, x right and y down.
+    pub points: Option<Vec<[f32; 2]>>,
+
+    /// The quality gate dropped the gaze of the frame the points came from.
+    pub refused: bool,
+}
+
+/// What changed since `last`, the sequence numbers already sent per camera, which
+/// this updates.
+pub fn landmark_changes(
+    last: &mut [Option<u64>; 3],
+    current: [Option<Landmarks>; 3],
+) -> Vec<LandmarksView> {
+    let mut changes = Vec::new();
+
+    for (camera, (sent, found)) in last.iter_mut().zip(current).enumerate() {
+        let seq = found.map(|found| found.seq);
+        if seq == *sent {
+            continue;
+        }
+
+        *sent = seq;
+        changes.push(LandmarksView {
+            camera: camera as u8,
+            points: found.map(|found| found.points.to_vec()),
+            refused: found.is_some_and(|found| found.refused),
+        });
+    }
+
+    changes
+}
+
+/// The last recording and the last replay, running or ended, and where recordings go.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecordingStateView {
+    pub recording: Option<RecorderStatus>,
+    pub replay: Option<ReplayStatus>,
+
+    /// Where new recordings are saved; empty without a state folder.
+    pub folder: PathBuf,
+}
+
+/// A file name of letters, digits, `-` and `_` only, so the name the page gives can't
+/// reach outside the recordings folder.
+fn safe_name(name: &str) -> String {
+    let kept: String = name
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .take(64)
+        .collect();
+
+    if kept.is_empty() {
+        "recording".to_owned()
+    } else {
+        kept
+    }
 }
 
 /// Timings of both slots.
@@ -170,6 +239,9 @@ struct Shared {
 
     /// Set by `start` when it cleared the NEXT eyelid calibration; not saved.
     eyelid_reset: AtomicBool,
+
+    /// Set by `start` when it cleared the LEAP gaze calibration; not saved.
+    gaze_reset: AtomicBool,
 }
 
 /// Owns the tracker and the model store for the app's lifetime.
@@ -178,11 +250,15 @@ pub struct TrackingService {
 
     /// Where `tracking.json` lives. Empty when the app failed to start.
     state_dir: PathBuf,
+
+    /// Bumped by every landmark subscription and unsubscription; a landmark thread
+    /// ends once it no longer holds the current value.
+    landmark_subscription: Arc<AtomicU64>,
 }
 
 impl TrackingService {
     /// Builds the service with no threads running yet and no store open.
-    pub fn new(views: &[CameraView; 3], state_dir: &Path) -> Self {
+    pub fn new(crops: &[CameraCrop; 3], state_dir: &Path) -> Self {
         let service = Self {
             shared: Arc::new(Shared {
                 tracker: Arc::default(),
@@ -190,10 +266,12 @@ impl TrackingService {
                 swap: Mutex::default(),
                 output: OscSender::new(),
                 eyelid_reset: AtomicBool::new(false),
+                gaze_reset: AtomicBool::new(false),
             }),
             state_dir: state_dir.to_path_buf(),
+            landmark_subscription: Arc::default(),
         };
-        service.set_views(views);
+        service.set_crops(crops);
 
         service
     }
@@ -211,7 +289,7 @@ impl TrackingService {
     /// unusable.
     ///
     /// `calibration` is the one the eye items live in, which the one-time NEXT eyelid
-    /// clearing may reset.
+    /// and LEAP gaze clearings may reset.
     pub fn start(&self, models_dir: PathBuf, calibration: &CalibrationService) {
         if self.state_dir.as_os_str().is_empty() {
             return;
@@ -225,10 +303,14 @@ impl TrackingService {
         let mut store = ModelStore::load(&self.state_dir, &models_dir);
         adopt_selected_kinds(&mut store);
 
-        let cleared = clear_next_eyelid(&mut store, calibration);
-        self.shared.eyelid_reset.store(cleared, Ordering::Relaxed);
+        let next = clear_next_eyelid(&mut store, calibration);
+        let leap = clear_leap_eyelid(&mut store, calibration);
+        self.shared
+            .eyelid_reset
+            .store(next || leap, Ordering::Relaxed);
 
-        self.shared.tracker.set_flips(store.settings().flips);
+        let cleared = clear_leap_gaze(&mut store, calibration);
+        self.shared.gaze_reset.store(cleared, Ordering::Relaxed);
 
         if let Err(error) = self.shared.output.spawn() {
             tracing::error!("cannot start the OSC output thread: {error}");
@@ -249,16 +331,155 @@ impl TrackingService {
         }
     }
 
-    /// Applies the camera views. Tile zoom and rotation change what models read.
-    pub fn set_views(&self, views: &[CameraView; 3]) {
-        for (role, view) in CameraRole::ALL.into_iter().zip(views) {
-            self.shared.tracker.set_view(role, view_of(view));
+    /// Where recordings are saved; empty without a state folder.
+    pub fn recordings_dir(&self) -> PathBuf {
+        if self.state_dir.as_os_str().is_empty() {
+            PathBuf::new()
+        } else {
+            self.state_dir.join("recordings")
+        }
+    }
+
+    /// The last recording and replay.
+    pub fn recording_state(&self) -> RecordingStateView {
+        RecordingStateView {
+            recording: self.shared.tracker.recording_status(),
+            replay: self.shared.tracker.replay_status(),
+            folder: self.recordings_dir(),
+        }
+    }
+
+    /// Starts recording `cameras` to a new file named after `name` in the recordings
+    /// folder, for at most `max_seconds`. `sensor` is the device's camera settings, kept
+    /// in the file's header.
+    pub fn start_recording(
+        &self,
+        name: &str,
+        cameras: Vec<u8>,
+        max_seconds: u32,
+        sensor: serde_json::Value,
+    ) -> Result<RecordingStateView, String> {
+        let folder = self.recordings_dir();
+        if folder.as_os_str().is_empty() {
+            return Err(UNUSABLE.to_owned());
+        }
+        if cameras.is_empty() || cameras.iter().any(|camera| *camera > 2) {
+            return Err("choose at least one camera to record".to_owned());
+        }
+
+        std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
+
+        // An existing file is never overwritten: the name gets a number instead.
+        let stem = safe_name(name);
+        let mut path = folder.join(format!("{stem}.{EXTENSION}"));
+        let mut number = 2;
+        while path.exists() {
+            path = folder.join(format!("{stem}-{number}.{EXTENSION}"));
+            number += 1;
+        }
+
+        let started_unix_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |since| {
+                u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+            });
+
+        let request = RecordRequest {
+            cameras,
+            max: Duration::from_secs(u64::from(max_seconds.clamp(1, MAX_RECORDING_SECONDS))),
+            started_unix_ms,
+            sensor,
+        };
+
+        self.shared
+            .tracker
+            .start_recording(&path, request)
+            .map_err(|error| error.to_string())?;
+
+        Ok(self.recording_state())
+    }
+
+    /// Ends the recording.
+    pub fn stop_recording(&self) -> RecordingStateView {
+        self.shared.tracker.stop_recording();
+
+        self.recording_state()
+    }
+
+    /// Plays `path` to the models in place of the live frames; `preview` gets them too.
+    pub fn start_replay(
+        &self,
+        path: &Path,
+        looping: bool,
+        preview: ReplaySink,
+    ) -> Result<RecordingStateView, String> {
+        self.shared
+            .tracker
+            .start_replay(path, looping, preview)
+            .map_err(|error| error.to_string())?;
+
+        Ok(self.recording_state())
+    }
+
+    /// Ends the replay; live frames reach the models again.
+    pub fn stop_replay(&self) -> RecordingStateView {
+        self.shared.tracker.stop_replay();
+
+        self.recording_state()
+    }
+
+    /// Set while a replay feeds the models.
+    pub fn replaying_flag(&self) -> Arc<AtomicBool> {
+        self.shared.tracker.replaying_flag()
+    }
+
+    /// Applies the camera crops. The crop changes what models read.
+    pub fn set_crops(&self, crops: &[CameraCrop; 3]) {
+        for (role, crop) in CameraRole::ALL.into_iter().zip(crops) {
+            self.shared.tracker.set_crop(role, crop_of(crop));
         }
     }
 
     /// The source for the calibration engine, on the clock that starts at `zero`.
     pub fn source(&self, zero: Instant) -> TrackingSource {
         self.shared.tracker.source(zero)
+    }
+
+    /// Sends each camera's landmarks to `channel` as they change, at most every
+    /// [`LANDMARK_INTERVAL`]. A second call replaces the first subscriber. The thread
+    /// runs only while someone is subscribed.
+    pub fn subscribe_landmarks(&self, channel: Channel<Vec<LandmarksView>>) {
+        let subscription = Arc::clone(&self.landmark_subscription);
+        let mine = subscription.fetch_add(1, Ordering::AcqRel) + 1;
+        let tracker = Arc::clone(&self.shared.tracker);
+
+        let spawned = thread::Builder::new()
+            .name("tracking-landmarks".to_owned())
+            .spawn(move || {
+                let mut last = [None; 3];
+
+                while subscription.load(Ordering::Acquire) == mine {
+                    let now = Instant::now();
+                    let current = CameraRole::ALL.map(|role| tracker.landmarks(role, now));
+                    let changes = landmark_changes(&mut last, current);
+
+                    // A failed send means the webview went away; it subscribes again when it is back.
+                    if !changes.is_empty() && channel.send(changes).is_err() {
+                        break;
+                    }
+
+                    thread::sleep(LANDMARK_INTERVAL);
+                }
+            });
+
+        if let Err(error) = spawned {
+            tracing::error!("cannot start the landmark thread: {error}");
+        }
+    }
+
+    /// Stops sending landmarks. Succeeds when nobody is subscribed.
+    pub fn unsubscribe_landmarks(&self) {
+        self.landmark_subscription.fetch_add(1, Ordering::AcqRel);
     }
 
     /// What the Tracking page shows. Without a store, `usable` is false and every
@@ -376,17 +597,6 @@ impl TrackingService {
         Ok(self.view_of(Some(&*store)))
     }
 
-    /// Sets which gaze directions to turn around. This applies from the next run.
-    pub fn set_flips(&self, flips: Flips) -> Result<TrackingStateView, String> {
-        let mut guard = lock(&self.shared.store);
-        let store = usable(&mut guard)?;
-
-        store.set_flips(flips).map_err(|error| error.to_string())?;
-        self.shared.tracker.set_flips(flips);
-
-        Ok(self.view_of(Some(&*store)))
-    }
-
     /// Checks, stores and applies the OSC output settings. Invalid settings change
     /// nothing.
     pub fn set_output(&self, output: OutputSettings) -> Result<TrackingStateView, String> {
@@ -421,6 +631,7 @@ impl TrackingService {
             swap,
             self.shared.output.status(),
             self.shared.eyelid_reset.load(Ordering::Relaxed),
+            self.shared.gaze_reset.load(Ordering::Relaxed),
         )
     }
 
@@ -446,6 +657,8 @@ impl TrackingService {
 
     /// Ends the threads and frees the sessions, then stops the OSC output.
     pub fn shutdown(&self) {
+        self.unsubscribe_landmarks();
+
         if !self.shared.tracker.shutdown(SHUTDOWN_TIMEOUT) {
             tracing::warn!("a tracking thread did not end in time");
         }
@@ -517,6 +730,71 @@ fn clear_next_eyelid(store: &mut ModelStore, calibration: &CalibrationService) -
 
     if let Err(error) = store.finish_next_lid_squeeze() {
         tracing::warn!("cannot record the NEXT eyelid clearing: {error}");
+    }
+
+    live || saved
+}
+
+/// Clears the LEAP gaze calibration once, after the sign change. LEAP gaze now has one
+/// fixed sign for a picture that shows the eye as someone facing the user sees it, so
+/// saved LEAP gaze values were made on the other sign and no longer fit. The saved
+/// gaze is dropped in any case, and the live one is reset when LEAP is the calibrated
+/// type. Runs once: the store records it.
+///
+/// Returns whether a calibration was cleared in this run.
+fn clear_leap_gaze(store: &mut ModelStore, calibration: &CalibrationService) -> bool {
+    if store.settings().leap_gaze_sign {
+        return false;
+    }
+
+    let live = store.calibrated(TrackingSlot::Eye) == Some(ModelKind::EtvrLeap);
+    let saved = store
+        .stashed(ModelKind::EtvrLeap)
+        .is_some_and(|items| items.contains_key("gaze"));
+
+    if live {
+        // A failed reset leaves the flag unset, so the next start tries again.
+        if let Err(error) = calibration.swap_items(&["gaze"], &BTreeMap::new()) {
+            tracing::warn!("cannot clear the LEAP gaze calibration: {error}");
+
+            return false;
+        }
+    }
+
+    if let Err(error) = store.finish_leap_gaze_sign() {
+        tracing::warn!("cannot record the LEAP gaze clearing: {error}");
+    }
+
+    live || saved
+}
+
+/// Clears the LEAP eyelid calibration once, after the lid became the eye aspect
+/// ratio. Saved LEAP eyelid values were distances on another scale, so they no longer
+/// fit. The saved eyelid is dropped in any case, and the live one is reset when LEAP
+/// is the calibrated type. Runs once: the store records it.
+///
+/// Returns whether a calibration was cleared in this run.
+fn clear_leap_eyelid(store: &mut ModelStore, calibration: &CalibrationService) -> bool {
+    if store.settings().leap_lid_ratio {
+        return false;
+    }
+
+    let live = store.calibrated(TrackingSlot::Eye) == Some(ModelKind::EtvrLeap);
+    let saved = store
+        .stashed(ModelKind::EtvrLeap)
+        .is_some_and(|items| items.contains_key("eyelid"));
+
+    if live {
+        // A failed reset leaves the flag unset, so the next start tries again.
+        if let Err(error) = calibration.swap_items(&["eyelid"], &BTreeMap::new()) {
+            tracing::warn!("cannot clear the LEAP eyelid calibration: {error}");
+
+            return false;
+        }
+    }
+
+    if let Err(error) = store.finish_leap_lid_ratio() {
+        tracing::warn!("cannot record the LEAP eyelid clearing: {error}");
     }
 
     live || saved
@@ -598,6 +876,7 @@ fn view(
     calibration_swap: CalibrationSwapView,
     output_status: OutputStatus,
     eyelid_reset: bool,
+    gaze_reset: bool,
 ) -> TrackingStateView {
     let defaults = TrackingSettings::default();
     let settings = store.map_or(&defaults, ModelStore::settings);
@@ -623,12 +902,12 @@ fn view(
         models: settings.models.clone(),
         eye,
         face,
-        flips: settings.flips,
         axes,
         calibration_swap,
         output: settings.output.clone(),
         output_status,
         eyelid_reset,
+        gaze_reset,
     }
 }
 

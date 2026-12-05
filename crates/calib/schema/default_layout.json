@@ -33,7 +33,7 @@
             { "id": "right", "label": "calib_side_right" }
           ],
           "axes": [
-            { "id": "openness", "label": "calib_axis_openness", "domain": "unit" }
+            { "id": "openness", "label": "calib_axis_openness", "domain": "unit", "fastFilter": true }
           ],
           "lrSync": true,
           "actions": [

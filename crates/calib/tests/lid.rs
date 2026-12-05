@@ -1,0 +1,255 @@
+//! The eyelid open level that follows the gaze: fitting, applying and learning it.
+
+use calib::lid::{BLINK_SHARE, MIN_FIT_SAMPLES, fit, rescale};
+use calib::{
+    AxisKey, Calibration, Engine, FilterMode, FilterSettings, FilterTuning, Job, JobKind, JobStep,
+    Layout, LidByGaze, RawFrame,
+};
+
+/// A lid that is 0.3 open straight ahead and follows `model`.
+fn open_lid(model: &LidByGaze, gaze: [f32; 2]) -> f32 {
+    0.3 * (1.0 + model.up * gaze[1] + model.up_squared * gaze[1] * gaze[1] + model.side * gaze[0])
+}
+
+/// Gaze points that cover the whole ±1 square, in a fixed pseudo-random order.
+fn gazes(count: usize) -> Vec<[f32; 2]> {
+    (0..count)
+        .map(|k| {
+            let a = (k as f32 * 0.618_034).fract() * 2.0 - 1.0;
+            let b = (k as f32 * 0.414_214).fract() * 2.0 - 1.0;
+
+            [a, b]
+        })
+        .collect()
+}
+
+#[test]
+fn the_fit_finds_the_model_and_skips_blinks() {
+    // Property: open-eye samples give back the coefficients they were made with,
+    // and blinks mixed in don't pull them off.
+    let truth = LidByGaze {
+        up: 0.3,
+        up_squared: -0.1,
+        side: 0.05,
+    };
+    let mut samples: Vec<(f32, [f32; 2])> = gazes(400)
+        .into_iter()
+        .map(|gaze| (open_lid(&truth, gaze), gaze))
+        .collect();
+
+    // A blink every tenth sample, with whatever the pupil seemed to do.
+    for k in (0..samples.len()).step_by(10) {
+        samples[k] = (0.02, [0.0, 1.0]);
+    }
+
+    let found = fit(&samples).expect("a fit");
+
+    assert!((found.up - truth.up).abs() < 0.05, "{found:?}");
+    assert!(
+        (found.up_squared - truth.up_squared).abs() < 0.05,
+        "{found:?}"
+    );
+    assert!((found.side - truth.side).abs() < 0.05, "{found:?}");
+}
+
+#[test]
+fn too_few_open_samples_give_no_fit() {
+    // Property: a fit needs enough open-eye samples; blinks don't count.
+    let few: Vec<(f32, [f32; 2])> = gazes(MIN_FIT_SAMPLES - 1)
+        .into_iter()
+        .map(|gaze| (0.3, gaze))
+        .collect();
+    assert!(fit(&few).is_none());
+
+    let mut blinky = few;
+    blinky.extend(vec![(0.3 * BLINK_SHARE * 0.5, [0.0, 0.0]); 10]);
+    assert!(fit(&blinky).is_none());
+}
+
+#[test]
+fn coefficients_and_factor_stay_in_bounds() {
+    // Property: wild coefficients are cut to their limits, a NaN becomes 0, and the
+    // open level never collapses.
+    let wild = LidByGaze {
+        up: 5.0,
+        up_squared: f32::NAN,
+        side: -5.0,
+    }
+    .normalized();
+
+    assert_eq!(wild.up_squared, 0.0);
+    assert!(wild.up <= 0.6 && wild.side >= -0.3);
+    assert!(wild.factor([1.0, -1.0]) >= 0.3);
+}
+
+#[test]
+fn rescale_moves_the_open_level() {
+    // Property: a lid at the open level of this gaze lands on the open level
+    // straight ahead, closed stays closed, and a factor of 1 changes nothing.
+    let range = [0.05, 0.3];
+
+    assert!((rescale(0.3 * 0.7, range, 0.7) - 0.3).abs() < 1e-6);
+    assert!((rescale(0.05, range, 0.7) - 0.05).abs() < 1e-6);
+    assert_eq!(rescale(0.2, range, 1.0), 0.2);
+}
+
+/// The embedded layout's calibration, unfiltered, with the lids calibrated to
+/// closed 0.05 and open 0.3, and the left eye's lid following `model`.
+fn calibration(model: Option<LidByGaze>) -> Calibration {
+    let layout = Layout::embedded();
+    let mut calibration = Calibration::default();
+
+    calibration.global.filter_defaults = FilterSettings {
+        mode: FilterMode::None,
+        tuning: FilterTuning::Strength { value: 0.5 },
+    };
+    let mut calibration = calibration.resolve(&layout);
+
+    for side in ["left", "right"] {
+        calibration
+            .items
+            .get_mut("eyelid")
+            .and_then(|item| item.sides.get_mut(side))
+            .and_then(|side| side.axes.get_mut("openness"))
+            .expect("lid")
+            .range = [0.05, 0.3];
+    }
+
+    calibration
+        .items
+        .get_mut("gaze")
+        .and_then(|item| item.sides.get_mut("left"))
+        .expect("gaze")
+        .lid_by_gaze = model;
+
+    calibration
+}
+
+/// A left-eye frame: gaze (when given) and lid.
+fn left_eye(gaze: Option<[f32; 2]>, lid: f32) -> RawFrame {
+    let mut frame = RawFrame::new();
+
+    if let Some([x, y]) = gaze {
+        frame.set("gaze", "left", "x", x);
+        frame.set("gaze", "left", "y", y);
+    }
+    frame.set("eyelid", "left", "openness", lid);
+    frame
+}
+
+/// The left lid's value after feeding `frames` one per 1/60 s.
+fn left_lid(calibration: &Calibration, frames: &[RawFrame]) -> f32 {
+    let mut engine = Engine::new(&Layout::embedded());
+    let mut value = f32::NAN;
+
+    for (k, frame) in frames.iter().enumerate() {
+        let t = k as f64 / 60.0;
+
+        engine.ingest(frame, t, calibration);
+        value = engine
+            .tick(t, calibration)
+            .get(&AxisKey::new("eyelid", "left", "openness"))
+            .expect("lid")
+            .value;
+    }
+
+    value
+}
+
+#[test]
+fn looking_down_is_not_closing() {
+    // Property: an open eye looking down has a lower lid reading, which the gaze
+    // model takes for open; without a model it reads as partly closed.
+    let model = LidByGaze {
+        up: 0.4,
+        up_squared: 0.0,
+        side: 0.0,
+    };
+    let down = [0.0, -0.8];
+    let frames = vec![left_eye(Some(down), open_lid(&model, down)); 5];
+
+    let with_model = left_lid(&calibration(Some(model)), &frames);
+    let without = left_lid(&calibration(None), &frames);
+
+    assert!((with_model - 1.0).abs() < 1e-3, "{with_model}");
+    assert!(without < 0.7, "{without}");
+}
+
+#[test]
+fn a_closed_eye_keeps_the_gaze_it_had() {
+    // Property: while the lid is closed its pupil's gaze is ignored, so an eye that
+    // reopens looking down still reads as open.
+    let model = LidByGaze {
+        up: 0.4,
+        up_squared: 0.0,
+        side: 0.0,
+    };
+    let down = [0.0, -0.8];
+    let open = open_lid(&model, down);
+
+    let mut frames = vec![left_eye(Some(down), open); 5];
+    frames.extend(vec![left_eye(Some([0.0, 1.0]), 0.05); 5]);
+    frames.push(left_eye(Some(down), open));
+
+    let value = left_lid(&calibration(Some(model)), &frames);
+
+    assert!((value - 1.0).abs() < 1e-3, "{value}");
+}
+
+#[test]
+fn a_gaze_look_around_learns_the_lid_model() {
+    // Property: a look-around on the gaze also learns how the left lid's open level
+    // follows the gaze, in the new gaze units.
+    let layout = Layout::embedded();
+    let mut calibration = calibration(None);
+    calibration.global.auto_calibrate_sec = 10.0;
+
+    let item = layout
+        .items()
+        .find(|item| item.id == "gaze")
+        .expect("gaze")
+        .clone();
+    let base = calibration.items["gaze"].clone();
+    let mut job =
+        Job::start(JobKind::LookAround, &item, &base, &calibration.global, 0.0).expect("start");
+    let mut engine = Engine::new(&layout);
+
+    let truth = LidByGaze {
+        up: 0.4,
+        up_squared: 0.0,
+        side: 0.0,
+    };
+
+    let mut result = None;
+    for k in 0..1000 {
+        let t = f64::from(k) / 60.0;
+        let angle = t * 2.0;
+
+        // The raw gaze spans ±0.5; the look-around maps it to about ±1.
+        let gaze = [angle.cos() as f32, (angle * 1.3).sin() as f32];
+        let raw = [gaze[0] * 0.5, gaze[1] * 0.5];
+
+        // Both eyes see the same, so neither side fails for lack of movement.
+        let mut frame = left_eye(Some(raw), open_lid(&truth, gaze));
+        frame.set("gaze", "right", "x", raw[0]);
+        frame.set("gaze", "right", "y", raw[1]);
+        frame.set("eyelid", "right", "openness", open_lid(&truth, gaze));
+        engine.ingest(&frame, t, &calibration);
+
+        let outputs = engine.tick(t, &calibration);
+        match job.advance(t, &outputs) {
+            JobStep::Running(_) => {}
+            JobStep::Done(done) => {
+                result = Some(done);
+                break;
+            }
+            JobStep::Failed { message } => panic!("{message}"),
+        }
+    }
+
+    let result = result.expect("the job ended");
+    let learned = result.calib.sides["left"].lid_by_gaze.expect("a lid model");
+
+    assert!((learned.up - truth.up).abs() < 0.08, "{learned:?}");
+    assert!(learned.side.abs() < 0.05, "{learned:?}");
+}
