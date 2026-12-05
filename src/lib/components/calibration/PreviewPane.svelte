@@ -18,6 +18,7 @@
     import { settings } from '$lib/state/settings.svelte'
     import { toasts } from '$lib/state/toast.svelte'
     import { IconButton } from '$lib/ui'
+    import AvatarView from './AvatarView.svelte'
 
     interface Props {
         /** The pane is dragged down to its heading. */
@@ -38,7 +39,7 @@
     <header style:height="{PREVIEW_HEADING_PX}px">
         <h2>{m.calib_preview_heading()}</h2>
 
-        <!-- Both wait for the 3D view, which comes later -->
+        <!-- Both come with the camera views -->
         <IconButton size="sm" aria-label={m.calib_preview_pause()} disabled>
             <Pause size="1em" aria-hidden="true" />
         </IconButton>
@@ -61,8 +62,11 @@
         </IconButton>
     </header>
 
+    <!-- A collapsed pane draws nothing and holds no graphics context -->
     <div class="body">
-        <p>{m.calib_preview_later()}</p>
+        {#if !collapsed}
+            <AvatarView />
+        {/if}
     </div>
 </section>
 
@@ -92,20 +96,11 @@
     }
 
     .body {
-        display: grid;
         flex: 1;
-        place-items: center;
         min-height: 0;
         margin-bottom: var(--s-3);
-        padding: var(--s-3);
         border-radius: var(--r-control);
         background: var(--void);
         overflow: hidden;
-    }
-
-    p {
-        color: var(--ink-dim);
-        font-size: var(--fs-xs);
-        text-align: center;
     }
 </style>
