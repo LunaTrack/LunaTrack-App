@@ -1,9 +1,10 @@
-//! Timed calibration jobs (recenter, look around) driven by engine outputs.
+//! Timed calibration jobs (recenter, look around, eyelid, expression) driven by
+//! engine outputs.
 
 use serde::{Deserialize, Serialize};
 
 use crate::engine::Outputs;
-use crate::layout::{Domain, Item};
+use crate::layout::{Axis, Domain, Item};
 use crate::params::{AxisParams, Global, ItemCalib};
 
 /// Window the recenter job averages over at the end of its countdown.
@@ -15,10 +16,36 @@ pub const MIN_LOOK_AROUND_SPAN: f32 = 0.05;
 /// Fewest samples a look-around needs to produce statistics.
 pub const MIN_LOOK_AROUND_SAMPLES: usize = 10;
 
-/// Lower percentile of the look-around range.
+/// Length of an expression capture. Shorter than a look-around, since the user
+/// can't hold a face expression for the 20 s look-around default.
+pub const EXPRESSION_SEC: f64 = 8.0;
+
+/// Smallest movement an expression must show to be trusted.
+pub const MIN_EXPRESSION_SPAN: f32 = 0.05;
+
+/// Countdown before the eyelid job records anything.
+pub const EYELID_PREPARE_SEC: f64 = 2.0;
+
+/// Length of the eyelid job's open window.
+pub const EYELID_OPEN_SEC: f64 = 3.0;
+
+/// Length of the eyelid job's closed window, settle time included.
+pub const EYELID_CLOSED_SEC: f64 = 3.0;
+
+/// Start of the closed window that is skipped: the lid still moves and the filter lags.
+pub const EYELID_SETTLE_SEC: f64 = 0.75;
+
+/// Fewest samples each eyelid window needs.
+pub const MIN_EYELID_SAMPLES: usize = 5;
+
+/// Smallest drop from open to closed an eyelid must show. Raw LEAP lids only
+/// span about 0 to 0.4, so this rejects a lid that never really closed.
+pub const MIN_EYELID_SPAN: f32 = 0.03;
+
+/// Lower percentile of the look-around and expression ranges.
 const RANGE_LOW_PERCENTILE: f32 = 0.02;
 
-/// Upper percentile of the look-around range.
+/// Upper percentile of the look-around and expression ranges.
 const RANGE_HIGH_PERCENTILE: f32 = 0.98;
 
 /// What a job does.
@@ -30,6 +57,12 @@ pub enum JobKind {
 
     /// Measures center and range while the user looks around.
     LookAround,
+
+    /// Measures the lid range while the user opens and then closes the eyes.
+    Eyelid,
+
+    /// Measures the range of an expression the user makes a few times.
+    Expression,
 }
 
 /// Which part of the job is running.
@@ -41,6 +74,12 @@ pub enum JobPhase {
 
     /// Samples are being taken for the result.
     Recording,
+
+    /// The eyes stay open.
+    KeepOpen,
+
+    /// The eyes close and stay closed.
+    CloseEyes,
 }
 
 /// Progress of a running job, for the UI.
@@ -58,6 +97,9 @@ pub struct JobStatus {
 
     /// Time until the job ends, in milliseconds.
     pub remaining_ms: u32,
+
+    /// Time until the current phase ends, in milliseconds.
+    pub phase_remaining_ms: u32,
 }
 
 /// The outcome of a finished job.
@@ -98,9 +140,13 @@ pub enum JobError {
     /// The item has no axis with a center to calibrate.
     #[error("item {0:?} has no centerable axis")]
     NoCenterableAxis(String),
+
+    /// The item has no axis in the unit range to measure the eyelid on.
+    #[error("item {0:?} has no unit axis")]
+    NoUnitAxis(String),
 }
 
-/// Samples collected for one centerable (side, axis).
+/// Samples collected for one (side, axis).
 struct Target {
     side: String,
     axis: String,
@@ -124,7 +170,8 @@ impl Job {
     /// Starts a job on `item` at time `t`.
     ///
     /// `base` is the item's current calibration (the result keeps everything
-    /// the job does not change) and `global` supplies the job's duration.
+    /// the job does not change) and `global` supplies the recenter and
+    /// look-around durations.
     pub fn start(
         kind: JobKind,
         item: &Item,
@@ -132,36 +179,27 @@ impl Job {
         global: &Global,
         t: f64,
     ) -> Result<Self, JobError> {
-        if !item.has_centerable_axis() {
-            return Err(JobError::NoCenterableAxis(item.id.clone()));
-        }
-
-        let seconds = match kind {
-            JobKind::Recenter => global.recenter_delay_sec,
-            JobKind::LookAround => global.auto_calibrate_sec,
+        let (seconds, targets) = match kind {
+            JobKind::Recenter => (
+                f64::from(global.recenter_delay_sec),
+                centerable_targets(item)?,
+            ),
+            JobKind::LookAround => (
+                f64::from(global.auto_calibrate_sec),
+                centerable_targets(item)?,
+            ),
+            JobKind::Eyelid => (
+                EYELID_PREPARE_SEC + EYELID_OPEN_SEC + EYELID_CLOSED_SEC,
+                unit_targets(item)?,
+            ),
+            JobKind::Expression => (EXPRESSION_SEC, targets_where(item, |_| true)),
         };
-
-        let targets = item
-            .sides
-            .iter()
-            .flat_map(|side| {
-                item.axes
-                    .iter()
-                    .filter(|axis| axis.centerable)
-                    .map(|axis| Target {
-                        side: side.id.clone(),
-                        axis: axis.id.clone(),
-                        domain: axis.domain,
-                        samples: Vec::new(),
-                    })
-            })
-            .collect();
 
         Ok(Self {
             kind,
             item: item.id.clone(),
             started: t,
-            duration: f64::from(seconds),
+            duration: seconds,
             base: base.clone(),
             targets,
         })
@@ -174,6 +212,11 @@ impl Job {
     pub fn advance(&mut self, t: f64, outputs: &Outputs) -> JobStep {
         // Collect first, so the final tick's sample counts.
         for (key, out) in outputs.item(&self.item) {
+            // An inactive axis repeats an old value, which isn't a measurement.
+            if !out.active {
+                continue;
+            }
+
             let target = self
                 .targets
                 .iter_mut()
@@ -181,30 +224,29 @@ impl Job {
 
             if let Some(target) = target {
                 target.samples.push((t, out.filtered));
-
-                // Recenter only needs the newest window, so older samples go.
-                if self.kind == JobKind::Recenter {
-                    target
-                        .samples
-                        .retain(|&(ts, _)| ts >= t - RECENTER_SAMPLE_WINDOW_SEC);
-                }
             }
         }
 
-        let remaining = (self.started + self.duration - t).max(0.0);
+        // Recenter only needs the newest window, so older samples go. This covers
+        // every target, because one that went inactive must not keep old samples.
+        if self.kind == JobKind::Recenter {
+            for target in &mut self.targets {
+                target
+                    .samples
+                    .retain(|&(ts, _)| ts >= t - RECENTER_SAMPLE_WINDOW_SEC);
+            }
+        }
+
+        let remaining = (self.end() - t).max(0.0);
         if remaining > 0.0 {
-            let phase = match self.kind {
-                JobKind::LookAround => JobPhase::Recording,
-                // The last moments of a recenter are the averaged ones.
-                JobKind::Recenter if remaining <= RECENTER_SAMPLE_WINDOW_SEC => JobPhase::Recording,
-                JobKind::Recenter => JobPhase::Countdown,
-            };
+            let (phase, phase_end) = self.phase_at(t);
 
             return JobStep::Running(JobStatus {
                 kind: self.kind,
                 item: self.item.clone(),
                 phase,
-                remaining_ms: (remaining * 1000.0).ceil() as u32,
+                remaining_ms: millis(remaining),
+                phase_remaining_ms: millis((phase_end - t).max(0.0)),
             });
         }
 
@@ -218,16 +260,61 @@ impl Job {
         }
     }
 
+    /// When the job ends.
+    fn end(&self) -> f64 {
+        self.started + self.duration
+    }
+
+    /// The phase at time `t`, and the time that phase ends.
+    fn phase_at(&self, t: f64) -> (JobPhase, f64) {
+        match self.kind {
+            JobKind::Recenter => {
+                // The last moments of a recenter are the averaged ones.
+                let recording_from = self.end() - RECENTER_SAMPLE_WINDOW_SEC;
+
+                if t >= recording_from {
+                    (JobPhase::Recording, self.end())
+                } else {
+                    (JobPhase::Countdown, recording_from)
+                }
+            }
+            JobKind::LookAround | JobKind::Expression => (JobPhase::Recording, self.end()),
+            JobKind::Eyelid => {
+                let open_from = self.started + EYELID_PREPARE_SEC;
+                let closed_from = open_from + EYELID_OPEN_SEC;
+
+                if t < open_from {
+                    (JobPhase::Countdown, open_from)
+                } else if t < closed_from {
+                    (JobPhase::KeepOpen, closed_from)
+                } else {
+                    (JobPhase::CloseEyes, self.end())
+                }
+            }
+        }
+    }
+
     /// Computes the new calibration from the collected samples.
     fn finish(&self) -> Result<ItemCalib, String> {
         let mut calib = self.base.clone();
 
-        for target in &self.targets {
-            let mut values: Vec<f32> = target
+        // With one eye's camera missing, the other eye can still be calibrated.
+        // The missing one keeps what it has.
+        if self.targets.iter().all(|target| target.samples.is_empty()) {
+            return Err("no samples received".to_owned());
+        }
+
+        for target in self
+            .targets
+            .iter()
+            .filter(|target| !target.samples.is_empty())
+        {
+            // A NaN from a model says nothing about the axis, so it is dropped first.
+            let timed: Vec<(f64, f32)> = target
                 .samples
                 .iter()
-                .map(|&(_, v)| v)
-                .filter(|v| v.is_finite())
+                .copied()
+                .filter(|&(_, v)| v.is_finite())
                 .collect();
 
             let params = calib
@@ -240,34 +327,35 @@ impl Job {
 
             match self.kind {
                 JobKind::Recenter => {
-                    if values.is_empty() {
+                    if timed.is_empty() {
                         return Err("no samples received".to_owned());
                     }
 
                     // Centering on the mean of the raw filtered value makes
                     // the centered value zero, whatever the old center was.
-                    params.center = values.iter().sum::<f32>() / values.len() as f32;
+                    let sum: f32 = timed.iter().map(|&(_, v)| v).sum();
+                    params.center = sum / timed.len() as f32;
                 }
                 JobKind::LookAround => {
-                    if values.len() < MIN_LOOK_AROUND_SAMPLES {
-                        return Err("not enough samples".to_owned());
-                    }
-
-                    values.sort_by(f32::total_cmp);
-
-                    let center = percentile(&values, 0.5);
-                    let lo = percentile(&values, RANGE_LOW_PERCENTILE) - center;
-                    let hi = percentile(&values, RANGE_HIGH_PERCENTILE) - center;
-
-                    if hi - lo < MIN_LOOK_AROUND_SPAN {
-                        return Err(format!(
-                            "not enough movement on {}/{}",
-                            target.side, target.axis
-                        ));
-                    }
+                    let mut values = values_of(&timed);
+                    let (center, range) = look_around_fit(&mut values, target)?;
 
                     params.center = center;
-                    params.range = [lo, hi];
+                    params.range = range;
+                }
+                JobKind::Expression => {
+                    let mut values = values_of(&timed);
+                    let range = expression_fit(&mut values, target, params.center)?;
+
+                    // Unit axes have no center; the range alone places the values.
+                    if target.domain == Domain::Unit {
+                        params.center = 0.0;
+                    }
+                    params.range = range;
+                }
+                JobKind::Eyelid => {
+                    params.center = 0.0;
+                    params.range = self.eyelid_fit(&timed, target)?;
                 }
             }
 
@@ -276,13 +364,159 @@ impl Job {
 
         Ok(calib)
     }
+
+    /// The closed and open values of an eyelid, as the `[closed, open]` range.
+    fn eyelid_fit(&self, timed: &[(f64, f32)], target: &Target) -> Result<[f32; 2], String> {
+        let open_from = self.started + EYELID_PREPARE_SEC;
+        let open_to = open_from + EYELID_OPEN_SEC;
+        let closed_from = open_to + EYELID_SETTLE_SEC;
+        let closed_to = self.end();
+
+        let open = window_median_values(timed, open_from, open_to);
+        let closed = window_median_values(timed, closed_from, closed_to);
+
+        let (Some(open), Some(closed)) = (open, closed) else {
+            return Err("not enough samples".to_owned());
+        };
+
+        // A reversed pair fails too: swapping it would turn the axis around.
+        if open - closed < MIN_EYELID_SPAN {
+            return Err(format!("the eye didn't seem to close on {}", target.side));
+        }
+
+        Ok([closed, open])
+    }
+}
+
+/// Every axis of the item that `keep` accepts, on every side.
+fn targets_where(item: &Item, keep: impl Fn(&Axis) -> bool) -> Vec<Target> {
+    item.sides
+        .iter()
+        .flat_map(|side| {
+            item.axes
+                .iter()
+                .filter(|axis| keep(axis))
+                .map(|axis| Target {
+                    side: side.id.clone(),
+                    axis: axis.id.clone(),
+                    domain: axis.domain,
+                    samples: Vec::new(),
+                })
+        })
+        .collect()
+}
+
+/// The centerable axes of the item, or an error when it has none.
+fn centerable_targets(item: &Item) -> Result<Vec<Target>, JobError> {
+    if !item.has_centerable_axis() {
+        return Err(JobError::NoCenterableAxis(item.id.clone()));
+    }
+
+    Ok(targets_where(item, |axis| axis.centerable))
+}
+
+/// The unit-range axes of the item, or an error when it has none.
+fn unit_targets(item: &Item) -> Result<Vec<Target>, JobError> {
+    let targets = targets_where(item, |axis| axis.domain == Domain::Unit);
+
+    if targets.is_empty() {
+        return Err(JobError::NoUnitAxis(item.id.clone()));
+    }
+
+    Ok(targets)
+}
+
+/// The values of timed samples, in their order.
+fn values_of(timed: &[(f64, f32)]) -> Vec<f32> {
+    timed.iter().map(|&(_, v)| v).collect()
+}
+
+/// The median of the values taken in `[from, to)`, or `None` when a window has
+/// fewer than [`MIN_EYELID_SAMPLES`] of them.
+fn window_median_values(timed: &[(f64, f32)], from: f64, to: f64) -> Option<f32> {
+    let mut values: Vec<f32> = timed
+        .iter()
+        .filter(|&&(t, _)| t >= from && t < to)
+        .map(|&(_, v)| v)
+        .collect();
+
+    if values.len() < MIN_EYELID_SAMPLES {
+        return None;
+    }
+
+    values.sort_by(f32::total_cmp);
+
+    Some(percentile(&values, 0.5))
+}
+
+/// The center (median) and range (2nd to 98th percentile around it) of a look-around.
+fn look_around_fit(values: &mut [f32], target: &Target) -> Result<(f32, [f32; 2]), String> {
+    if values.len() < MIN_LOOK_AROUND_SAMPLES {
+        return Err("not enough samples".to_owned());
+    }
+
+    values.sort_by(f32::total_cmp);
+
+    let center = percentile(values, 0.5);
+    let lo = percentile(values, RANGE_LOW_PERCENTILE) - center;
+    let hi = percentile(values, RANGE_HIGH_PERCENTILE) - center;
+
+    if hi - lo < MIN_LOOK_AROUND_SPAN {
+        return Err(format!(
+            "not enough movement on {}/{}",
+            target.side, target.axis
+        ));
+    }
+
+    Ok((center, [lo, hi]))
+}
+
+/// The range of an expression: the 2nd and 98th percentiles. A signed axis gets
+/// a symmetric range around its `center`, because a capture that moved only one
+/// way would otherwise saturate on the other side of the map.
+fn expression_fit(values: &mut [f32], target: &Target, center: f32) -> Result<[f32; 2], String> {
+    if values.len() < MIN_LOOK_AROUND_SAMPLES {
+        return Err("not enough samples".to_owned());
+    }
+
+    values.sort_by(f32::total_cmp);
+
+    let low = percentile(values, RANGE_LOW_PERCENTILE);
+    let high = percentile(values, RANGE_HIGH_PERCENTILE);
+
+    let (movement, range) = match target.domain {
+        Domain::Unit => (high - low, [low, high]),
+        Domain::Signed => {
+            let reach = (low - center).abs().max((high - center).abs());
+
+            (reach, [-reach, reach])
+        }
+    };
+
+    if movement < MIN_EXPRESSION_SPAN {
+        return Err(format!(
+            "not enough movement on {}/{}",
+            target.side, target.axis
+        ));
+    }
+
+    Ok(range)
+}
+
+/// Whole milliseconds, rounded up so a running job never shows zero.
+fn millis(seconds: f64) -> u32 {
+    (seconds * 1000.0).ceil() as u32
 }
 
 /// The `p` quantile (0 to 1) of ascending `sorted`, interpolating linearly.
+/// Every caller checks for enough samples first; an empty slice gives 0.
 fn percentile(sorted: &[f32], p: f32) -> f32 {
-    let position = p * (sorted.len() - 1) as f32;
+    let position = p * sorted.len().saturating_sub(1) as f32;
     let below = position.floor() as usize;
     let above = position.ceil() as usize;
 
-    sorted[below] + (sorted[above] - sorted[below]) * (position - below as f32)
+    match (sorted.get(below), sorted.get(above)) {
+        (Some(&low), Some(&high)) => low + (high - low) * (position - below as f32),
+        _ => 0.0,
+    }
 }

@@ -1,15 +1,20 @@
 import type {
     Action,
     AdvancedSnapshot,
+    AutoMethod,
     AxisParams,
     Calibration,
     CalibrationEdit,
+    DivergenceClamp,
     Domain,
+    EyeSettings,
     FilterSettings,
     Global,
     Item,
     ItemCalib,
+    JobKind,
     Layout,
+    MaxDivergence,
     SideCalib,
     UnavailableAction
 } from '../api/types'
@@ -25,6 +30,70 @@ export const DEFAULT_GLOBAL: Global = {
     filterDefaults: { mode: 'smooth', tuning: { kind: 'strength', value: 0.5 } },
     recenterDelaySec: 5,
     autoCalibrateSec: 20
+}
+
+/** Eye settings of a fresh install (mirrors `EyeSettings::default` in crates/calib). */
+export const DEFAULT_EYE: EyeSettings = {
+    gazeMode: 'independent',
+    dominantEye: 'left',
+    divergenceClamp: { enabled: true, maxConvergeX: 0.5, maxGapY: 0.15 }
+}
+
+/** Max divergence of a fresh item: off, at 0.3 (mirrors `MaxDivergence::default` in crates/calib). */
+export const DEFAULT_MAX_DIVERGENCE: MaxDivergence = { enabled: false, value: 0.3 }
+
+/** Range of the divergence clamp values. */
+const CLAMP_RANGE: [number, number] = [0, 2]
+
+/** Range of a max divergence value. */
+const MAX_DIVERGENCE_RANGE: [number, number] = [0.05, 2]
+
+/**
+ * A number in range, or the fallback when it is not finite. The backend normalizes edits the same way.
+ *
+ * @param value The number as sent.
+ * @param range Lower and upper bound.
+ * @param fallback Used for NaN and the infinities.
+ */
+function inRange(value: number, [lo, hi]: [number, number], fallback: number): number {
+    return Number.isFinite(value) ? Math.min(hi, Math.max(lo, value)) : fallback
+}
+
+/**
+ * Eye settings as the backend stores them: the two divergence limits clamped into range.
+ *
+ * @param eye The settings as edited.
+ */
+export function normalizeEye(eye: EyeSettings): EyeSettings {
+    const clampSettings: DivergenceClamp = {
+        enabled: eye.divergenceClamp.enabled,
+        maxConvergeX: inRange(eye.divergenceClamp.maxConvergeX, CLAMP_RANGE, DEFAULT_EYE.divergenceClamp.maxConvergeX),
+        maxGapY: inRange(eye.divergenceClamp.maxGapY, CLAMP_RANGE, DEFAULT_EYE.divergenceClamp.maxGapY)
+    }
+
+    return { ...eye, divergenceClamp: clampSettings }
+}
+
+/**
+ * Max divergence as the backend stores it: the value clamped into range.
+ *
+ * @param maxDivergence The setting as edited.
+ */
+export function normalizeMaxDivergence(maxDivergence: MaxDivergence): MaxDivergence {
+    return {
+        enabled: maxDivergence.enabled,
+        value: inRange(maxDivergence.value, MAX_DIVERGENCE_RANGE, DEFAULT_MAX_DIVERGENCE.value)
+    }
+}
+
+/**
+ * Whether an item can hold a max divergence: only items with L/R sync, and never the gaze, whose eyes
+ * are already kept apart by the gaze mode.
+ *
+ * @param item The item of the layout; undefined when the layout is not loaded.
+ */
+export function hasMaxDivergence(item: Item | undefined): boolean {
+    return item !== undefined && item.id !== 'gaze' && item.lrSync
 }
 
 /**
@@ -165,11 +234,11 @@ export function defaultCalibration(layout: Layout): Calibration {
                 sides[side.id] = { mode: 'simple', axes }
             }
 
-            items[item.id] = { lrSync: 0, sides }
+            items[item.id] = { lrSync: 0, maxDivergence: { ...DEFAULT_MAX_DIVERGENCE }, sides }
         }
     }
 
-    return { version: 1, global: DEFAULT_GLOBAL, items }
+    return { version: 1, global: DEFAULT_GLOBAL, eye: normalizeEye(DEFAULT_EYE), items }
 }
 
 /**
@@ -194,6 +263,15 @@ export function findItem(layout: Layout | null, id: string): Item | undefined {
  */
 export function actionKey(action: Action): string {
     return action.kind === 'autoCalibrate' ? `autoCalibrate:${action.method}` : action.kind
+}
+
+/**
+ * The job an automatic method starts. Each method has a job of the same name.
+ *
+ * @param method The method of an automatic action.
+ */
+export function jobKindOf(method: AutoMethod): JobKind {
+    return method
 }
 
 /**
@@ -267,6 +345,19 @@ export function applyEdit(calibration: Calibration, edit: CalibrationEdit, layou
 
             return { ...calibration, items: { ...calibration.items, [edit.item]: { ...item, lrSync: edit.value } } }
         }
+
+        case 'maxDivergence': {
+            // Refused for items without L/R sync, as the backend does; the preview then keeps the old value
+            const item = calibration.items[edit.item]
+            if (!item || !hasMaxDivergence(findItem(layout, edit.item))) return calibration
+
+            const maxDivergence = normalizeMaxDivergence(edit.maxDivergence)
+
+            return { ...calibration, items: { ...calibration.items, [edit.item]: { ...item, maxDivergence } } }
+        }
+
+        case 'eye':
+            return { ...calibration, eye: normalizeEye(edit.eye) }
 
         case 'mode': {
             const item = calibration.items[edit.item]

@@ -360,6 +360,14 @@ class CalibrationStore {
         if (result.ok) void this.#refresh()
     }
 
+    /**
+     * Fetch the calibration again, after the backend changed it outside an edit. A running job is left alone,
+     * and nothing happens before the first load.
+     */
+    async reload(): Promise<void> {
+        if (this.loaded) await this.#refresh()
+    }
+
     async #refresh(): Promise<void> {
         try {
             const calibration = await getCalibration()

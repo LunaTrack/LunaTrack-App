@@ -6,6 +6,7 @@
     import CalibrationEngineGroup from './CalibrationEngineGroup.svelte'
     import FaultsGroup from './FaultsGroup.svelte'
     import LogGroup from './LogGroup.svelte'
+    import SettingBlock from './SettingBlock.svelte'
     import SettingGroup from './SettingGroup.svelte'
     import SettingRow from './SettingRow.svelte'
     import SimulatorGroup from './SimulatorGroup.svelte'
@@ -45,7 +46,9 @@
                 {/snippet}
             </SettingRow>
         {:else}
-            <p class="note">{m.settings_addresses_unavailable()}</p>
+            <SettingBlock>
+                <p class="note">{m.settings_addresses_unavailable()}</p>
+            </SettingBlock>
         {/if}
     </SettingGroup>
 
@@ -54,7 +57,9 @@
         <FaultsGroup />
     {:else}
         <SettingGroup title={m.sim_heading()}>
-            <p class="note">{m.sim_not_built()}</p>
+            <SettingBlock>
+                <p class="note">{m.sim_not_built()}</p>
+            </SettingBlock>
         </SettingGroup>
     {/if}
 

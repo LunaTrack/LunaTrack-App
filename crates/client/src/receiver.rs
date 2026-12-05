@@ -30,7 +30,7 @@ use std::collections::VecDeque;
 use std::net::{IpAddr, SocketAddr, UdpSocket};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender, SyncSender, TrySendError};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -45,7 +45,7 @@ use protocol::{
 
 use crate::config::ClientConfig;
 use crate::error::ClientError;
-use crate::events::FrameUpdate;
+use crate::events::{FrameTap, FrameUpdate};
 use crate::util::{LogThrottle, lock};
 
 /// Number of camera streams.
@@ -168,6 +168,9 @@ struct Shared {
     superseded: [AtomicU64; STREAMS],
     bad_datagrams: AtomicU64,
     foreign_datagrams: AtomicU64,
+
+    /// Set once by the owner, before frames flow in practice; read by the decode threads.
+    tap: OnceLock<FrameTap>,
 }
 
 /// The newest undelivered frame of each stream.
@@ -211,6 +214,12 @@ pub(crate) struct DataReceiver {
 }
 
 impl DataReceiver {
+    /// Sets the tap that the decode threads call for every frame. Only the
+    /// first call counts.
+    pub(crate) fn set_tap(&self, tap: FrameTap) {
+        let _ = self.shared.tap.set(tap);
+    }
+
     /// Binds the data socket and starts the receiver, worker and forwarder
     /// threads. Restart requests arrive on `notices`.
     pub(crate) fn spawn(
@@ -984,6 +993,12 @@ impl Worker {
                         pixels: frame.pixels,
                     };
                     run.next_index += 1;
+
+                    // Before the slots, which drop frames the UI is not due
+                    // to see, so tracking gets every frame at full rate.
+                    if let Some(tap) = self.shared.tap.get() {
+                        tap(&update);
+                    }
                     self.slots.offer(update, &self.shared);
                 }
 

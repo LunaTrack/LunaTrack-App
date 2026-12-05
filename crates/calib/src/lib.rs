@@ -5,6 +5,7 @@
 
 pub mod curve;
 pub mod engine;
+pub mod eye;
 pub mod filter;
 pub mod jobs;
 pub mod layout;
@@ -19,5 +20,8 @@ pub use filter::{
 };
 pub use jobs::{Job, JobError, JobKind, JobPhase, JobResult, JobStatus, JobStep};
 pub use layout::{Action, AutoMethod, Axis, Domain, Group, Item, Layout, LayoutError, Side};
-pub use params::{AxisParams, Calibration, Global, ItemCalib, MapMode, SideCalib};
-pub use source::{RawSource, SynthSource};
+pub use params::{
+    AxisParams, Calibration, DivergenceClamp, EyeSettings, EyeSide, GazeMode, Global, ItemCalib,
+    MapMode, MaxDivergence, SideCalib,
+};
+pub use source::{IdleSource, RawSource, SynthSource};

@@ -66,6 +66,9 @@ pub enum AutoMethod {
 
     /// The user opens and closes the eyes.
     Eyelid,
+
+    /// The user makes the item's expression a few times.
+    Expression,
 }
 
 /// A button the UI shows for an item.

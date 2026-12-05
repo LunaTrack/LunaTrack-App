@@ -1,10 +1,16 @@
 //! Calibration service: files, edits, jobs with injected time, snapshots.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use calib::{AxisParams, Global, JobKind, MapMode};
-use lunatrack_lib::calibration::{CalibrationEdit, CalibrationService, LiveSnapshot, Runtime};
+use calib::{
+    AxisParams, DivergenceClamp, EyeSettings, EyeSide, GazeMode, Global, ItemCalib, JobKind,
+    MapMode, MaxDivergence,
+};
+use lunatrack_lib::calibration::{
+    CalibrationEdit, CalibrationService, InputSource, LiveSnapshot, Runtime,
+};
 use tauri::ipc::{Channel, InvokeResponseBody};
 
 /// Removes the temp directory when the test ends, also on a panic.
@@ -150,21 +156,25 @@ fn valid_layout_override_is_used() {
 
     let info = CalibrationService::new(&dir.0).layout_info();
 
-    assert!(info.warning.is_none());
+    // The override is used, and it says that tracking can't drive what it left out.
+    let warning = info.warning.expect("warns about the missing axes");
+    assert!(warning.contains("calibration_layout.json"), "{warning}");
+    assert!(warning.contains("gaze/left/x"), "{warning}");
     assert!(info.layout.item("only").is_some());
     assert!(info.layout.item("gaze").is_none());
 }
 
 #[test]
-fn unimplemented_eyelid_calibration_is_reported_unavailable() {
-    // Property: actions the engine cannot run are listed with their item, and
-    // starting a job on an item that does not offer it is rejected.
+fn every_layout_action_can_run() {
+    // Property: no action of the default layout is unavailable, the eyelid item
+    // offers its own job, and starting a job the item does not offer is rejected.
     let service = in_memory();
-    let info = service.layout_info();
 
-    assert_eq!(info.unavailable_actions.len(), 1);
-    assert_eq!(info.unavailable_actions[0].item, "eyelid");
+    assert!(service.layout_info().unavailable_actions.is_empty());
     assert!(service.start_job("eyelid", JobKind::LookAround).is_err());
+    service
+        .start_job("eyelid", JobKind::Eyelid)
+        .expect("the eyelid job starts");
 }
 
 #[test]
@@ -476,4 +486,377 @@ fn reset_center_zeroes_every_center_of_the_item() {
         assert_eq!(item.sides[side].axes["y"].center, 0.0);
         assert_eq!(item.sides[side].axes["y"].range, [-0.5, 0.5]);
     }
+}
+
+/// Collects the snapshots of `item`.
+fn watch_gaze(service: &CalibrationService) -> Arc<Mutex<Vec<LiveSnapshot>>> {
+    let received = Arc::new(Mutex::new(Vec::<LiveSnapshot>::new()));
+    let sink = Arc::clone(&received);
+
+    service
+        .watch(
+            "gaze",
+            Channel::new(move |body| {
+                if let InvokeResponseBody::Json(text) = body {
+                    sink.lock()
+                        .expect("lock")
+                        .push(serde_json::from_str(&text).expect("snapshot json"));
+                }
+
+                Ok(())
+            }),
+        )
+        .expect("watches");
+
+    received
+}
+
+#[test]
+fn tracking_is_the_default_source_and_shows_no_data_when_idle() {
+    // Property: with nothing feeding tracking, every axis says so, and generated
+    // motion never appears unless asked for.
+    let service = in_memory();
+    let mut runtime = service.runtime_with_tracking(7, Box::new(calib::IdleSource::default()));
+    let received = watch_gaze(&service);
+
+    assert_eq!(service.stats().input_source, InputSource::Tracking);
+
+    drive(&mut runtime, 0.0, 0.1);
+
+    let snapshots = received.lock().expect("lock");
+    let last = snapshots.last().expect("a snapshot");
+
+    assert_eq!(last.input_source, InputSource::Tracking);
+    assert!(
+        last.sides
+            .iter()
+            .flat_map(|s| &s.axes)
+            .all(|a| !a.output.active)
+    );
+}
+
+#[test]
+fn the_developer_switch_changes_the_source_both_ways() {
+    // Property: the switch reaches the snapshots, all axes come alive on generated
+    // motion, and going back drops its values instead of showing them as tracked.
+    let service = in_memory();
+    let mut runtime = service.runtime_with_tracking(7, Box::new(calib::IdleSource::default()));
+    let received = watch_gaze(&service);
+
+    service.set_input_source(InputSource::Simulated);
+    let t = drive(&mut runtime, 0.0, 0.5);
+
+    {
+        let snapshots = received.lock().expect("lock");
+        let last = snapshots.last().expect("a snapshot");
+
+        assert_eq!(last.input_source, InputSource::Simulated);
+        assert!(
+            last.sides
+                .iter()
+                .flat_map(|s| &s.axes)
+                .all(|a| a.output.active)
+        );
+        assert!(last.sides[0].axes[0].output.filtered != 0.0);
+    }
+
+    service.set_input_source(InputSource::Tracking);
+    drive(&mut runtime, t, 0.1);
+
+    let snapshots = received.lock().expect("lock");
+    let last = snapshots.last().expect("a snapshot");
+
+    assert_eq!(last.input_source, InputSource::Tracking);
+    assert!(
+        last.sides
+            .iter()
+            .flat_map(|s| &s.axes)
+            .all(|a| !a.output.active)
+    );
+    assert_eq!(last.sides[0].axes[0].output.filtered, 0.0);
+}
+
+#[test]
+fn a_job_with_idle_tracking_fails_with_a_reason() {
+    // Property: calibrating on no data is reported and changes nothing, and it
+    // doesn't leave the job running.
+    let service = in_memory();
+    let mut runtime = service.runtime_with_tracking(7, Box::new(calib::IdleSource::default()));
+    let received = watch_gaze(&service);
+
+    service.edit(short_recenter(), true).expect("edits");
+    service
+        .start_job_at("gaze", JobKind::Recenter, 0.0)
+        .expect("starts");
+    drive(&mut runtime, 0.0, 1.5);
+
+    assert_eq!(center_of(&service), 0.0);
+
+    let snapshots = received.lock().expect("lock");
+    assert!(snapshots.iter().any(|s| {
+        s.job_result
+            .as_ref()
+            .is_some_and(|r| !r.ok && r.message.is_some())
+    }));
+}
+
+/// A calibration of the eyelid item with a recognisable lid range.
+fn lid_calib(range: [f32; 2]) -> ItemCalib {
+    let mut eyelid = ItemCalib::default();
+    let params = AxisParams {
+        range,
+        ..AxisParams::default_for(calib::Domain::Unit)
+    };
+
+    eyelid
+        .sides
+        .entry("left".to_owned())
+        .or_default()
+        .axes
+        .insert("openness".to_owned(), params);
+
+    eyelid
+}
+
+#[test]
+fn swap_items_returns_the_old_values_and_applies_the_new() {
+    // Property: the swap returns what the items had, applies the replacement, and
+    // sends an item missing from the replacement back to its defaults.
+    let service = in_memory();
+    service.edit(center_edit(0.25), true).expect("edits");
+
+    let replacement = BTreeMap::from([("eyelid".to_owned(), lid_calib([0.1, 0.3]))]);
+    let old = service
+        .swap_items(&["gaze", "eyelid"], &replacement)
+        .expect("swaps");
+
+    assert_eq!(old["gaze"].sides["left"].axes["x"].center, 0.25);
+    assert_eq!(
+        service.calibration().items["eyelid"].sides["left"].axes["openness"].range,
+        [0.1, 0.3]
+    );
+    assert_eq!(center_of(&service), 0.0);
+}
+
+#[test]
+fn swap_items_skips_unknown_items() {
+    // Property: an id the layout does not have is skipped without an error.
+    let service = in_memory();
+    let before = service.calibration();
+
+    let old = service
+        .swap_items(&["nope"], &BTreeMap::new())
+        .expect("skips it");
+
+    assert!(old.is_empty());
+    assert_eq!(service.calibration(), before);
+}
+
+#[test]
+fn swapped_items_are_saved() {
+    // Property: a swap is written to the calibration file, so a restart sees it.
+    let dir = TempDir::new("swap_saved");
+    let service = CalibrationService::new(&dir.0);
+    service.edit(center_edit(0.25), true).expect("edits");
+
+    service
+        .swap_items(&["gaze"], &BTreeMap::new())
+        .expect("swaps");
+
+    assert_eq!(center_of(&CalibrationService::new(&dir.0)), 0.0);
+}
+
+#[test]
+fn swap_cancels_only_the_jobs_of_its_items() {
+    // Property: a job on a swapped item is canceled, while a job on another item
+    // keeps running.
+    let service = in_memory();
+
+    service
+        .start_job_at("gaze", JobKind::Recenter, 0.0)
+        .expect("starts");
+    service
+        .swap_items(&["eyelid"], &BTreeMap::new())
+        .expect("swaps the other item");
+    assert!(
+        service
+            .start_job_at("eyelid", JobKind::Eyelid, 0.0)
+            .is_err(),
+        "the gaze job still runs"
+    );
+
+    service
+        .swap_items(&["gaze"], &BTreeMap::new())
+        .expect("swaps the job's item");
+    service
+        .start_job_at("eyelid", JobKind::Eyelid, 0.0)
+        .expect("the gaze job was canceled");
+}
+
+#[test]
+fn swap_drops_the_undo_of_its_items() {
+    // Property: after a finished job, a swap of its item leaves nothing to undo.
+    let service = in_memory();
+    let mut runtime = service.runtime(7);
+
+    service.edit(short_recenter(), true).expect("edits");
+    service
+        .start_job_at("gaze", JobKind::Recenter, 0.0)
+        .expect("starts");
+    drive(&mut runtime, 0.0, 1.5);
+    assert_ne!(center_of(&service), 0.0);
+
+    service
+        .swap_items(&["gaze"], &BTreeMap::new())
+        .expect("swaps");
+
+    assert!(service.undo_job("gaze").is_err(), "the snapshot is gone");
+}
+
+/// Reports one value on the left gaze x, which a test can change.
+struct StepSource(Arc<Mutex<f32>>);
+
+impl calib::RawSource for StepSource {
+    fn sample(&mut self, _t: f64) -> calib::RawFrame {
+        let mut frame = calib::RawFrame::new();
+        frame.set("gaze", "left", "x", *self.0.lock().expect("lock"));
+
+        frame
+    }
+}
+
+#[test]
+fn swapping_an_item_restarts_its_filter() {
+    // Property: after a swap the filter takes the new value at once. Without the
+    // restart it would blend in the old model's values, which are on another scale.
+    let service = in_memory();
+    let value = Arc::new(Mutex::new(0.8));
+    let mut runtime = service.runtime_with_tracking(7, Box::new(StepSource(Arc::clone(&value))));
+    let received = watch_gaze(&service);
+
+    let left_x = |received: &Arc<Mutex<Vec<LiveSnapshot>>>| {
+        let snapshots = received.lock().expect("lock");
+        let last = snapshots.last().expect("a snapshot");
+
+        last.sides[0].axes[0].output.filtered
+    };
+
+    // A change without a swap is smoothed, so the old value still shows in the result.
+    let t = drive(&mut runtime, 0.0, 1.0);
+    *value.lock().expect("lock") = 0.0;
+    let t = drive(&mut runtime, t, 0.02);
+    assert!(left_x(&received) > 0.01, "{}", left_x(&received));
+
+    // The same change with a swap isn't.
+    *value.lock().expect("lock") = 0.8;
+    let t = drive(&mut runtime, t, 1.0);
+    *value.lock().expect("lock") = 0.0;
+    service
+        .swap_items(&["gaze"], &BTreeMap::new())
+        .expect("swaps");
+    drive(&mut runtime, t, 0.02);
+    assert_eq!(left_x(&received), 0.0);
+}
+
+/// A max divergence edit of `item`.
+fn max_divergence_edit(item: &str, enabled: bool, value: f32) -> CalibrationEdit {
+    CalibrationEdit::MaxDivergence {
+        item: item.to_owned(),
+        max_divergence: MaxDivergence { enabled, value },
+    }
+}
+
+#[test]
+fn eye_settings_apply_persist_and_normalize() {
+    // Property: the eye settings take effect, survive a reload, and come back in range.
+    let dir = TempDir::new("eye");
+    let service = CalibrationService::new(&dir.0);
+    let eye = EyeSettings {
+        gaze_mode: GazeMode::Fused,
+        dominant_eye: EyeSide::Right,
+        divergence_clamp: DivergenceClamp {
+            enabled: true,
+            max_converge_x: 9.0,
+            max_gap_y: 0.2,
+        },
+    };
+
+    let calibration = service
+        .edit(CalibrationEdit::Eye { eye }, true)
+        .expect("edits");
+
+    assert_eq!(calibration.eye.gaze_mode, GazeMode::Fused);
+    assert_eq!(calibration.eye.divergence_clamp.max_converge_x, 2.0);
+    assert_eq!(calibration.eye.divergence_clamp.max_gap_y, 0.2);
+
+    let reloaded = CalibrationService::new(&dir.0).calibration();
+    assert_eq!(reloaded.eye, calibration.eye);
+}
+
+#[test]
+fn max_divergence_applies_to_items_with_lr_sync_only() {
+    // Property: an item with L/R sync takes the setting and keeps it on disk. Gaze,
+    // an item without sync, and an unknown item are refused, and nothing changes.
+    let dir = TempDir::new("max_divergence");
+    let service = CalibrationService::new(&dir.0);
+
+    service
+        .edit(max_divergence_edit("eyelid", true, 0.4), true)
+        .expect("edits");
+
+    let expected = MaxDivergence {
+        enabled: true,
+        value: 0.4,
+    };
+    assert_eq!(
+        service.calibration().items["eyelid"].max_divergence,
+        expected
+    );
+    assert_eq!(
+        CalibrationService::new(&dir.0).calibration().items["eyelid"].max_divergence,
+        expected
+    );
+
+    for item in ["gaze", "jaw_x", "nope"] {
+        assert!(
+            service
+                .edit(max_divergence_edit(item, true, 0.9), true)
+                .is_err(),
+            "{item} must be refused"
+        );
+    }
+
+    let gaze = service.calibration().items.get("gaze").cloned();
+    assert!(gaze.is_none_or(|item| item.max_divergence == MaxDivergence::default()));
+}
+
+#[test]
+fn max_divergence_edit_drops_the_undo_of_its_item() {
+    // Property: editing max divergence drops the item's undo snapshot, as other edits
+    // of the item do. A control run shows the job left a snapshot to drop.
+    let control = after_eyelid_job();
+    assert!(
+        control.undo_job("eyelid").is_ok(),
+        "the job left a snapshot"
+    );
+
+    let service = after_eyelid_job();
+    service
+        .edit(max_divergence_edit("eyelid", true, 0.3), true)
+        .expect("edits");
+
+    assert!(service.undo_job("eyelid").is_err(), "the snapshot is gone");
+}
+
+/// A service on which the eyelid job has run to its end.
+fn after_eyelid_job() -> CalibrationService {
+    let service = in_memory();
+    let mut runtime = service.runtime(7);
+
+    service
+        .start_job_at("eyelid", JobKind::Eyelid, 0.0)
+        .expect("starts");
+    drive(&mut runtime, 0.0, 25.0);
+
+    service
 }

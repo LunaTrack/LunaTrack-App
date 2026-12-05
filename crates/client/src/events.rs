@@ -5,6 +5,7 @@
 //! the channel from [`Client::take_frame_receiver`](crate::Client::take_frame_receiver).
 
 use std::fmt;
+use std::sync::Arc;
 
 use codec::FRAME_PIXELS;
 use protocol::{
@@ -644,6 +645,9 @@ impl fmt::Debug for FrameUpdate {
             .finish_non_exhaustive()
     }
 }
+
+/// Sees every decoded frame on the decode threads, before UI pacing.
+pub type FrameTap = Arc<dyn Fn(&FrameUpdate) + Send + Sync>;
 
 #[cfg(test)]
 mod tests {

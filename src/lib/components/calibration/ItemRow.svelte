@@ -9,9 +9,11 @@
         item: Item
         /** The calibration of the item, for the L/R chip; without it there is none. */
         calib?: ItemCalib
+        /** No model gives any of the item; the row stays clickable, but it is marked. */
+        notProvided?: boolean
     }
 
-    let { item, calib }: Props = $props()
+    let { item, calib, notProvided = false }: Props = $props()
 
     const selected = $derived(page.params.item === item.id)
     const sync = $derived(Math.round((calib?.lrSync ?? 0) * 100))
@@ -20,11 +22,12 @@
     const advanced = $derived(settings.isAdvanced(item.id))
 </script>
 
-<a href="/calibration/{item.id}" aria-current={selected ? 'page' : undefined}>
+<a href="/calibration/{item.id}" class:unprovided={notProvided} aria-current={selected ? 'page' : undefined}>
     <span class="label">{layoutLabel(item.label)}</span>
 
     {#if advanced || sync > 0}
         <span class="chips">
+            {#if notProvided}<span class="tag">{m.calib_not_provided()}</span>{/if}
             {#if advanced}<span>{m.calib_advanced()}</span>{/if}
             {#if sync > 0}<span class="num">{m.calib_chip_sync({ percent: sync })}</span>{/if}
         </span>
@@ -59,6 +62,18 @@
             background: var(--moon-soft);
             color: var(--moon);
         }
+    }
+
+    /* Dimmed, not disabled: the page still explains why it has no data */
+    .unprovided .label {
+        color: var(--ink-dim);
+    }
+
+    .tag {
+        padding: 0 var(--s-1);
+        border: 1px solid var(--twilight-hi);
+        border-radius: var(--r-control);
+        color: var(--ink-dim);
     }
 
     .label {

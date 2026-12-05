@@ -23,10 +23,11 @@ fn embedded_layout_parses_and_validates() {
     let layout = Layout::embedded();
 
     layout.validate().expect("valid");
-    assert_eq!(layout.groups.len(), 2);
+    assert_eq!(layout.groups.len(), 6);
 
     let gaze = layout.item("gaze").expect("gaze item");
-    assert!(gaze.lr_sync && gaze.gaze_view);
+    // Gaze has no L/R sync: the eye post stage blends the two eyes instead.
+    assert!(!gaze.lr_sync && gaze.gaze_view);
     assert_eq!(gaze.sides.len(), 2);
     assert!(
         gaze.axes
@@ -43,6 +44,18 @@ fn embedded_layout_parses_and_validates() {
         Domain::Unit
     );
     assert!(layout.item("jaw_open").is_some());
+
+    // The eye group offers what NEXT provides beyond gaze and lids.
+    assert!(layout.item("brow").is_some_and(|item| item.lr_sync));
+    assert!(layout.item("squeeze").is_some_and(|item| item.lr_sync));
+
+    // The sides of a twist move opposite ways, so blending them would cancel both.
+    assert!(
+        layout
+            .item("tongue_twist")
+            .is_some_and(|item| !item.lr_sync)
+    );
+
     assert!(layout.item("nope").is_none());
 }
 
@@ -170,8 +183,8 @@ fn lr_sync_needs_exactly_two_sides() {
 
 #[test]
 fn center_actions_need_a_centerable_axis() {
-    // Property: recenter and look-around need a centerable axis; the eyelid
-    // method does not.
+    // Property: recenter and look-around need a centerable axis; the eyelid and
+    // expression methods do not.
     let build = |action: &str| {
         layout_with_item(&format!(
             r#"{{"id":"i","label":"i","sides":[{SIDE}],"axes":[{{"id":"x","label":"x","domain":"signed"}}],"actions":[{action}]}}"#
@@ -184,4 +197,35 @@ fn center_actions_need_a_centerable_axis() {
             .contains("centerable")
     );
     Layout::parse(&build(r#"{"kind":"autoCalibrate","method":"eyelid"}"#)).expect("valid");
+    Layout::parse(&build(r#"{"kind":"autoCalibrate","method":"expression"}"#)).expect("valid");
+}
+
+#[test]
+fn expression_action_is_parsed_in_camel_case() {
+    // Property: the method names of the layout file are camelCase, expression included.
+    let text = layout_with_item(&format!(
+        r#"{{"id":"i","label":"i","sides":[{SIDE}],"axes":[{{"id":"a","label":"a","domain":"unit"}}],"actions":[{{"kind":"autoCalibrate","method":"expression"}}]}}"#
+    ));
+    let layout = Layout::parse(&text).expect("valid");
+
+    assert_eq!(
+        layout.item("i").expect("item").actions,
+        [Action::AutoCalibrate {
+            method: AutoMethod::Expression
+        }]
+    );
+}
+
+#[test]
+fn embedded_item_ids_are_safe_in_a_route() {
+    // Property: routes address an item by id, so an id never needs escaping.
+    for item in Layout::embedded().items() {
+        assert!(
+            item.id
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_'),
+            "{}",
+            item.id
+        );
+    }
 }

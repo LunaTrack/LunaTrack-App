@@ -17,6 +17,7 @@
         type FaultPresetId,
         type FaultRateField
     } from './faults'
+    import SettingBlock from './SettingBlock.svelte'
     import SettingGroup from './SettingGroup.svelte'
     import SettingRow from './SettingRow.svelte'
 
@@ -123,46 +124,48 @@
         {/snippet}
     </SettingRow>
 
-    <Collapsible>
-        {#snippet title()}{m.faults_fine_tune()}{/snippet}
+    <SettingBlock>
+        <Collapsible>
+            {#snippet title()}{m.faults_fine_tune()}{/snippet}
 
-        <div class="rates">
-            {#each FAULT_RATE_FIELDS as field (field)}
-                <div class="rate">
-                    <span class="name">{rateLabels[field]()}</span>
+            <div class="rates">
+                {#each FAULT_RATE_FIELDS as field (field)}
+                    <div class="rate">
+                        <span class="name">{rateLabels[field]()}</span>
 
-                    <!-- The stepper is the exact value here: the slider's cubic travel cannot land on every rate -->
-                    <NumberStepper
-                        value={sim.faults[field] * 100}
-                        min={0}
-                        max={100}
-                        step={0.05}
-                        decimals={2}
-                        suffix="%"
-                        {disabled}
-                        aria-label={rateLabels[field]()}
-                        decreaseLabel={m.faults_rate_decrease()}
-                        increaseLabel={m.faults_rate_increase()}
-                        onCommit={percent => commitPercent(field, percent)}
-                    />
-
-                    <!-- Cubic travel: fine steps below 1 %, still able to reach 100 % -->
-                    <div class="slider">
-                        <Slider
-                            bind:value={
-                                () => rateToSlider(sim.faults[field]), v => setFromSlider(field, Array.isArray(v) ? v[0] : v)
-                            }
-                            {disabled}
+                        <!-- The stepper is the exact value here: the slider's cubic travel cannot land on every rate -->
+                        <NumberStepper
+                            value={sim.faults[field] * 100}
                             min={0}
-                            max={SLIDER_MAX}
-                            format={position => `${(sliderToRate(position) * 100).toFixed(2)}%`}
+                            max={100}
+                            step={0.05}
+                            decimals={2}
+                            suffix="%"
+                            {disabled}
                             aria-label={rateLabels[field]()}
+                            decreaseLabel={m.faults_rate_decrease()}
+                            increaseLabel={m.faults_rate_increase()}
+                            onCommit={percent => commitPercent(field, percent)}
                         />
+
+                        <!-- Cubic travel: fine steps below 1 %, still able to reach 100 % -->
+                        <div class="slider">
+                            <Slider
+                                bind:value={
+                                    () => rateToSlider(sim.faults[field]), v => setFromSlider(field, Array.isArray(v) ? v[0] : v)
+                                }
+                                {disabled}
+                                min={0}
+                                max={SLIDER_MAX}
+                                format={position => `${(sliderToRate(position) * 100).toFixed(2)}%`}
+                                aria-label={rateLabels[field]()}
+                            />
+                        </div>
                     </div>
-                </div>
-            {/each}
-        </div>
-    </Collapsible>
+                {/each}
+            </div>
+        </Collapsible>
+    </SettingBlock>
 
     {#if error}
         <p class="error" role="alert">{error}</p>

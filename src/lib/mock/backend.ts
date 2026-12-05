@@ -15,6 +15,7 @@ import type {
 } from '../api/types'
 import { DEFAULT_SETTINGS } from '../state/settings'
 import { createCalibrationHandlers } from './calibration'
+import { createTrackingHandlers } from './tracking'
 
 type Args = Record<string, unknown>
 
@@ -247,6 +248,7 @@ export function installBackend(scenario: string | null): void {
         },
 
         ...createCalibrationHandlers(),
+        ...createTrackingHandlers(),
 
         'plugin:app|version': () => '0.1.0',
         'plugin:window|is_maximized': () => maximized,

@@ -27,6 +27,8 @@ export interface UiSettings {
     advancedItems: string[]
     /** What Advanced held for each item now on Simple, by item id. */
     advancedSnapshots: Record<string, AdvancedSnapshot>
+    /** Groups of the calibration list that were left collapsed, by group id. */
+    collapsedGroups: string[]
 }
 
 /** One device as seen by the client (`DeviceView`). */
@@ -351,7 +353,7 @@ export const NO_FAULTS: Required<SimFaults> = {
 export type Domain = 'unit' | 'signed'
 
 /** How an item can be calibrated automatically. */
-export type AutoMethod = 'lookAround' | 'eyelid'
+export type AutoMethod = 'lookAround' | 'eyelid' | 'expression'
 
 /** A button of an item, internally tagged by `kind`. */
 export type Action = { kind: 'recenter' } | { kind: 'autoCalibrate'; method: AutoMethod }
@@ -488,11 +490,46 @@ export interface SideCalib {
     axes: Record<string, AxisParams>
 }
 
+/**
+ * Max divergence of one item: L/R sync lets go when the two sides differ by more than `value`, so a wink gets
+ * through. Only items with L/R sync have one.
+ */
+export interface MaxDivergence {
+    enabled: boolean
+    /** 0.05 to 2. */
+    value: number
+}
+
 /** Calibration of one item, keyed by side id. */
 export interface ItemCalib {
     /** Left/right blend, 0 to 1. */
     lrSync: number
+    /** Divergence limit of the L/R sync; off by default. */
+    maxDivergence: MaxDivergence
     sides: Record<string, SideCalib>
+}
+
+/** How the two eyes follow the gaze: each on its own, both on the average, or both on one eye. */
+export type GazeMode = 'independent' | 'fused' | 'dominant'
+
+/** One eye of the avatar. */
+export type EyeSide = 'left' | 'right'
+
+/** Limits on how far the eyes may turn apart, used in independent mode only. */
+export interface DivergenceClamp {
+    enabled: boolean
+    /** How far the eyes may turn in toward each other, 0 to 2. */
+    maxConvergeX: number
+    /** Largest vertical difference between the eyes, 0 to 2. */
+    maxGapY: number
+}
+
+/** How the avatar's eyes follow the gaze. */
+export interface EyeSettings {
+    gazeMode: GazeMode
+    /** The eye that both follow in `dominant` mode. */
+    dominantEye: EyeSide
+    divergenceClamp: DivergenceClamp
 }
 
 /** Engine-wide settings. */
@@ -508,6 +545,8 @@ export interface Global {
 export interface Calibration {
     version: number
     global: Global
+    /** How the eyes follow the gaze. */
+    eye: EyeSettings
     items: Record<string, ItemCalib>
 }
 
@@ -516,6 +555,8 @@ export type CalibrationEdit =
     | { kind: 'axis'; item: string; side: string; axis: string; params: AxisParams }
     | { kind: 'mode'; item: string; side: string; mode: MapMode }
     | { kind: 'lrSync'; item: string; value: number }
+    | { kind: 'maxDivergence'; item: string; maxDivergence: MaxDivergence }
+    | { kind: 'eye'; eye: EyeSettings }
     | { kind: 'global'; global: Global }
     | { kind: 'resetSide'; item: string; side: string }
     | { kind: 'resetItem'; item: string }
@@ -537,16 +578,19 @@ export interface LayoutInfo {
 }
 
 /** What a job does. */
-export type JobKind = 'recenter' | 'lookAround'
+export type JobKind = 'recenter' | 'lookAround' | 'eyelid' | 'expression'
 
 /** Which part of a job is running. */
-export type JobPhase = 'countdown' | 'recording'
+export type JobPhase = 'countdown' | 'recording' | 'keepOpen' | 'closeEyes'
 
 /** Progress of the running job. */
 export interface JobStatus {
     kind: JobKind
     item: string
     phase: JobPhase
+    /** Time until this phase ends. */
+    phaseRemainingMs: number
+    /** Time until the whole job ends. */
     remainingMs: number
 }
 
@@ -570,7 +614,12 @@ export interface AxisOutput {
     clamped: number
     /** After the L/R blend and then the clamp, which comes last. Serialized as `final` (a reserved word in Rust). */
     final: number
+    /** Whether the source provides this axis right now; otherwise the values above are old or never fed. */
+    active: boolean
 }
+
+/** Where the calibration engine's samples come from. */
+export type InputSource = 'tracking' | 'simulated'
 
 /** The axes of one side. */
 export interface SideSnapshot {
@@ -586,6 +635,8 @@ export interface LiveSnapshot {
     job: JobStatus | null
     /** The job that just ended, only in snapshots of its own item. */
     jobResult: JobResultView | null
+    /** Where the values come from. */
+    inputSource: InputSource
 }
 
 /** Engine timing figures for the Developer view. */
@@ -594,4 +645,143 @@ export interface CalibrationStats {
     tickMaxUs: number
     engineRateHz: number
     simRateHz: number
+    /** The source chosen for the engine. */
+    inputSource: InputSource
+}
+
+// Real tracking (T4). Mirrors the contract in the T4 brief; keep in sync with the Rust side (src-tauri/src/tracking.rs).
+
+/** What a tracking model is for, by its file type. */
+export type ModelKind = 'babbleFace' | 'etvrLeap' | 'etvrNext'
+
+/** Which tracker a model feeds: the eyes or the face. */
+export type TrackingSlot = 'eye' | 'face'
+
+/** Which processor the user asked for. `auto` runs on the CPU for now. */
+export type Processor = 'auto' | 'cpu' | 'gpu'
+
+/** Where a slot's model stands. */
+export type SlotRunState = 'off' | 'loading' | 'running' | 'failed'
+
+/** Where a running model really runs. */
+export type TrackingProvider = 'cpu' | 'directMl'
+
+/**
+ * provided: the slot's model gives this axis.
+ * notProvided: the slot's model doesn't give this axis, for example LEAP and brow.
+ * noModel: the slot has no model selected.
+ * notRunning: the slot's model gives it, but the model is loading or failed.
+ */
+export type AxisAvailability = 'provided' | 'notProvided' | 'noModel' | 'notRunning'
+
+/** An imported model file. */
+export interface ModelInfo {
+    id: string
+    kind: ModelKind
+    /** File stem, unique in the list, shown to the user. */
+    name: string
+    /** The imported file's name. */
+    fileName: string
+    sizeBytes: number
+    /** Unix seconds. */
+    importedAt: number
+}
+
+/** One tracking slot as the backend reports it. */
+export interface SlotView {
+    modelId: string | null
+    processor: Processor
+    /** 1 to 8. */
+    cpuThreads: number
+    state: SlotRunState
+    /** Set while the state is `failed`. */
+    error: string | null
+    /** Where it really runs; null unless running. */
+    provider: TrackingProvider | null
+    /** Why the GPU isn't used although it was asked for. */
+    gpuError: string | null
+}
+
+/** Which gaze axes are flipped. */
+export interface GazeFlips {
+    leftX: boolean
+    leftY: boolean
+    rightX: boolean
+    rightY: boolean
+}
+
+/** Availability of one axis of one side of one calibration item. */
+export interface AxisAvailabilityView {
+    item: string
+    side: string
+    axis: string
+    availability: AxisAvailability
+}
+
+/** A model type change that swapped the calibration of a slot. */
+export interface CalibrationSwap {
+    /** Goes up by one on every swap. */
+    count: number
+    /** The slot that was swapped, or null before any swap. */
+    slot: TrackingSlot | null
+    /** Whether a saved calibration came back, rather than the defaults. */
+    restored: boolean
+}
+
+/** Everything the tracking settings show. */
+export interface TrackingState {
+    /** False when the app has no state folder; import is refused then. */
+    usable: boolean
+    models: ModelInfo[]
+    eye: SlotView
+    face: SlotView
+    flips: GazeFlips
+    /** One row per axis of the registry. */
+    axes: AxisAvailabilityView[]
+    calibrationSwap: CalibrationSwap
+    /** True when this app run cleared the NEXT eyelid calibration, because NEXT counts a squeeze as closing. */
+    eyelidReset: boolean
+    output: OutputSettings
+    outputStatus: OutputStatus
+}
+
+/** Where the tracking values are sent: an OSC receiver, such as the Babble module of VRCFaceTracking. */
+export interface OutputSettings {
+    enabled: boolean
+    host: string
+    port: number
+    /** Added before every address; empty for most setups. */
+    prefix: string
+}
+
+/** What the output does now. */
+export interface OutputStatus {
+    /** Values are going out now; false until a model runs or the simulated input is on. */
+    sending: boolean
+    rateHz: number
+    /** Why the output stopped, or null. */
+    error: string | null
+}
+
+/** Timing of one stage, in milliseconds. */
+export interface StageStats {
+    meanMs: number
+    p95Ms: number
+}
+
+/** Timing and rates of one slot. */
+export interface SlotStats {
+    prepare: StageStats
+    run: StageStats
+    adapter: StageStats
+    frameAge: StageStats
+    inputHz: number
+    processedHz: number
+    dropped: number
+}
+
+/** Statistics of both slots. */
+export interface TrackingStats {
+    eye: SlotStats
+    face: SlotStats
 }

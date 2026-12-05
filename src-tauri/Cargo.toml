@@ -32,6 +32,8 @@ tauri-build = { version = "2", features = [] }
 [features]
 # Dev-only: lets the app host a simulated C5 (`start_embedded_sim`). Not a default feature.
 embedded-sim = ["dep:sim"]
+# Test-only: `LUNATRACK_RUNTIME_SELFTEST=<report file>` opens the ONNX Runtime sessions, writes the result and exits. Proves an installed copy finds its DLLs. Not a default feature.
+runtime-selftest = []
 
 [dependencies]
 tauri = { version = "2", features = [] }
@@ -41,6 +43,7 @@ calib = { path = "../crates/calib" }
 client = { path = "../crates/client" }
 codec = { path = "../crates/codec" }
 protocol = { path = "../crates/protocol" }
+tracking = { path = "../crates/tracking" }
 sim = { path = "../crates/sim", optional = true }
 tokio = { version = "1.53", features = ["sync", "time"] }
 tracing = "0.1"

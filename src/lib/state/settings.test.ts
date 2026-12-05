@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { clampFontScale, normalizeLocale, withAdvancedItem } from './settings'
+import { clampFontScale, normalizeLocale, withMember } from './settings'
 
 describe('clampFontScale', () => {
     it('keeps in-range values and clamps the rest to the bounds', () => {
@@ -24,12 +24,12 @@ describe('normalizeLocale', () => {
     })
 })
 
-describe('withAdvancedItem', () => {
+describe('withMember', () => {
     it('holds an item at most once and leaves the others alone', () => {
         // The Advanced chip reads this list, so switching twice must not leave a stray entry.
-        expect(withAdvancedItem(['a'], 'b', true)).toEqual(['a', 'b'])
-        expect(withAdvancedItem(['a', 'b'], 'b', true)).toEqual(['a', 'b'])
-        expect(withAdvancedItem(['a', 'b'], 'a', false)).toEqual(['b'])
-        expect(withAdvancedItem([], 'a', false)).toEqual([])
+        expect(withMember(['a'], 'b', true)).toEqual(['a', 'b'])
+        expect(withMember(['a', 'b'], 'b', true)).toEqual(['a', 'b'])
+        expect(withMember(['a', 'b'], 'a', false)).toEqual(['b'])
+        expect(withMember([], 'a', false)).toEqual([])
     })
 })

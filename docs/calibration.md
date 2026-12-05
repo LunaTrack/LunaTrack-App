@@ -156,7 +156,8 @@ Field names are camelCase. Unknown fields are ignored when the file is read.
 | --- | --- |
 | `{ "kind": "recenter" }` | Sets the center to where the user looks after a countdown. |
 | `{ "kind": "autoCalibrate", "method": "lookAround" }` | Measures center and range while the user looks around. |
-| `{ "kind": "autoCalibrate", "method": "eyelid" }` | Reserved. The layout accepts it, but the engine cannot run it yet, so the UI shows the button disabled. |
+| `{ "kind": "autoCalibrate", "method": "eyelid" }` | Guided: keep the eyes open, then close them. The range is the closed median to the open median. Unit axes only. |
+| `{ "kind": "autoCalibrate", "method": "expression" }` | Make the expression a few times for 8 s. Unit axes get p2 to p98. Signed axes get a symmetric range, because a capture that moved one way would saturate the other. |
 
 A broken layout reports the culprit with a path such as `groups[0].items[2].axes: at least one axis is required`.
 
@@ -171,37 +172,40 @@ The file `calibration_layout.json` in the app config directory (the state direct
 - Missing file: the embedded layout is used, silently.
 - Unreadable file, invalid JSON or a rule broken: the embedded layout is used and a warning is returned with the layout (`LayoutInfo.warning`). The Calibration page shows it in a banner, and the warning is also logged. The bad file is left untouched.
 - Actions the engine cannot run are listed in `LayoutInfo.unavailableActions`, and the UI disables those buttons.
+- A valid file that lacks axes tracking provides is used, and also gets a warning, because the engine ignores values for axes its layout doesn't have. The list of tracked axes is the registry in `crates/tracking/src/axes.rs`.
 
 The layout is read once at startup. Restart the app after editing the file.
 
 ### 3.4 How to add an item
 
-Say you want a cheek puff item with a left and a right side. Add it to a group in `calibration_layout.json`. Copy the whole embedded layout first, because the override replaces it.
+Say you want an ear wiggle item with a left and a right side. Add it to a group in `calibration_layout.json`. Copy the whole embedded layout first, because the override replaces it.
 
 ```json
 {
-  "id": "cheek",
-  "label": "Cheeks",
+  "id": "ear_wiggle",
+  "label": "Ear wiggle",
   "sides": [
     { "id": "left", "label": "Left" },
     { "id": "right", "label": "Right" }
   ],
-  "axes": [{ "id": "puff", "label": "Puff", "domain": "unit" }],
+  "axes": [{ "id": "amount", "label": "Amount", "domain": "unit" }],
   "lrSync": true,
   "advanced": true
 }
 ```
 
-Because the labels are plain text here, no message is needed. To ship the item in the default layout instead, put it in `default_layout.json`, use keys such as `calib_item_cheek`, and add them to `messages/en.json`.
+Because the labels are plain text here, no message is needed. To ship the item in the default layout instead, put it in `default_layout.json`, use keys such as `calib_item_ear_wiggle`, and add them to `messages/en.json`. A test checks that every key in the embedded layout has a message, because a missing one would show as raw text.
 
-A new item needs nothing else:
+A new item needs nothing else to appear and calibrate:
 
 - The saved calibration is filled in with defaults for it on the next load (section 4).
 - The synthetic source produces data for every axis of the layout (section 5.5).
 - The list row and the item page, in both modes, are built from the layout.
 - Saved entries of an item that was removed from the layout are kept, so editing the layout never destroys saved data.
 
-Run `cargo test -p calib` after changing the embedded file: a test checks that it is valid.
+For tracking to drive it, its axes also need rows in the registry (`crates/tracking/src/axes.rs`), which say where each raw value comes from and which OSC address it goes to. Until then the item shows as having no data, except on the synthetic source.
+
+Run `cargo test -p calib -p tracking` after changing the embedded file: tests check that it is valid and that it matches the registry in both directions.
 
 ## 4. `calibration.json`
 
@@ -266,23 +270,38 @@ With no state directory (the client failed to start) everything stays in memory 
 
 ### 5.1 The engine thread
 
-`CalibrationService::spawn` starts one thread that owns the `Runtime`: the `Engine`, the source and the job stepping. It never blocks exit and lives for the whole process. The thread runs on two deadlines:
+`CalibrationService::spawn` starts one thread that owns the `Runtime`: the `Engine`, both sources and the job stepping. It never blocks exit and lives for the whole process. The thread runs on two deadlines:
 
-- the next source sample, at the source rate (30 Hz by default, set by `set_sim_tracker_rate`, 5 to 120 Hz, not saved);
+- the next source sample: every 1/120 s on the tracking source, which only hands over what's ready, or at the synthetic rate (30 Hz by default, set by `set_sim_tracker_rate`, 5 to 120 Hz, not saved);
 - the next engine tick, at `engineRateHz` (60 Hz by default, set in Settings).
 
 If a tick runs late, the missed ticks are skipped instead of run in a burst. The longest sleep is 50 ms, so a rate change takes effect quickly even at a slow rate. Time `t` is in seconds since the service was created. The engine and every filter take `t` as an argument, so tests drive them with an injected clock.
 
 The service itself is plain shared state behind a mutex. Commands and tests use it with no async runtime.
 
+`RawSource::drain` hands over everything new, each frame with its own time, because when a source is polled says nothing about when its data was captured. `RawSource::active` says which axes the source provides right now.
+
+The source is tracking by default. `set_input_source` switches it, and Settings > Developer has the switch. The choice isn't saved, so generated motion can't reach an avatar by surprise after a restart. Switching clears every filter, because the values of one source mean nothing to the other.
+
+### Axes without data
+
+An axis the source doesn't provide is inactive, and `AxisOutput.active` says so. One Euro would otherwise hold its last value forever, and a never-fed axis would read 0.
+
+- Samples for an inactive axis are ignored, so it keeps the values it had.
+- The L/R blend leaves out an item's axis when either side is inactive, so a missing eye can't drag the live one.
+- Jobs skip inactive axes. A job with one side still alive calibrates that side and leaves the other as it was. With no samples at all it fails with "no samples received".
+- An axis that comes back starts from a clean filter, so it doesn't glide in from an old value. `Engine::reset_item` and `Engine::reset_all` do the same on request.
+- The UI doesn't show the values of an inactive axis as live, says that there is no data, and disables Auto calibrate and Recenter when no side has data.
+
 ### 5.2 Live snapshots
 
 The UI watches one item at a time with `watch_calibration`. On every engine tick the runtime sends a `LiveSnapshot` over a Tauri `Channel`:
 
 - `item`: the watched item;
-- `sides`: for each side, its axes with `filtered`, `centered`, `value` and `final`;
+- `sides`: for each side, its axes with `filtered`, `centered`, `value`, `clamped`, `final` and `active`;
 - `job`: the running job (of any item, so the UI can disable its buttons);
-- `jobResult`: the job that just ended, only in snapshots of the job's own item.
+- `jobResult`: the job that just ended, only in snapshots of the job's own item;
+- `inputSource`: `tracking` or `simulated`, for the "Simulated input" badge.
 
 Only the watched item is sent. A new `watch_calibration` replaces the old watcher, and a failed send to an old channel cannot clear a newer watcher. The page store keeps the newest snapshot and publishes it once per animation frame, so the canvas loops read the latest one without causing renders.
 
@@ -292,7 +311,7 @@ One job runs at a time. A job is started on an item for a kind, and the item mus
 
 | Kind | Duration | Result |
 | --- | --- | --- |
-| `recenter` | `recenterDelaySec`. The phase is `countdown`, then `recording` for the last 0.25 s. | `center` becomes the mean of the filtered value over the last 0.25 s. Fails with "no samples received" if there were none. |
+| `recenter` | `recenterDelaySec`. The phase is `countdown`, then `recording` for the last 0.25 s. | `center` becomes the mean of the filtered value over the last 0.25 s. Skips inactive axes. Fails with "no samples received" if there were none on any axis. |
 | `lookAround` | `autoCalibrateSec`, always `recording`. | `center` is the median. `range` is the 2nd and 98th percentile minus the center. Fails with "not enough samples" below 10 samples, or "not enough movement on side/axis" when the spread is under 0.05. |
 
 When a job succeeds:
@@ -304,21 +323,21 @@ When a job succeeds:
 
 A failed job changes nothing. `cancel_calibration_job` drops the running job without changing anything. `undo_calibration_job` restores the item to its calibration before the last job. Any edit of the item (axis, mode, sync, reset) drops its undo snapshot.
 
-The look-around job is the one full-window moment of the UI: `LookAroundOverlay` covers the window while it runs, with a countdown and Cancel (Escape also cancels).
+The look-around job is the one full-window moment of the UI: `AutoCalibrateOverlay` covers the window while it runs, with a countdown and Cancel (Escape also cancels).
 
 ### 5.4 Stats
 
-`get_calibration_stats` returns the mean and longest tick duration over the last second, in microseconds, and the configured engine and source rates. The duration is measured before the snapshot is sent, so a slow webview does not look like a slow engine. Settings > Developer shows these figures. They are the basis for deciding whether the engine needs more threads (section 7).
+`get_calibration_stats` returns the mean and longest tick duration over the last second, in microseconds, the configured engine and source rates, and the chosen source. The duration is measured before the snapshot is sent, so a slow webview does not look like a slow engine. Settings > Developer shows these figures. They are the basis for deciding whether the engine needs more threads (section 7).
 
 ### 5.5 The synthetic source
 
-Until the real tracker exists, `SynthSource` (in `crates/calib/src/source.rs`) produces the raw data. It is deterministic: the same seed gives the same motion, and the app uses a fixed seed.
+`SynthSource` (in `crates/calib/src/source.rs`) produces raw data for working without hardware. It is deterministic: the same seed gives the same motion, and the app uses a fixed seed.
 
 - Centerable signed axes act like a gaze: fixations and quick saccades, with a constant bias and a range that is too small, so recentering and look-around visibly help.
 - Other signed axes wander slowly.
 - Unit axes of two-sided items blink, with shared blinks and a small fixed difference per side.
 
-It works for any layout, and the UI marks the page with a "Simulated" badge. Real ML input will replace it later behind the same `RawSource` trait: it only has to produce a `RawFrame` for a time `t`.
+It works for any layout, and the UI marks the page with a "Simulated input" badge. `IdleSource` provides nothing and marks every axis inactive; it stands in for tracking until the models are connected.
 
 ## 6. Commands
 
@@ -339,6 +358,7 @@ All are registered in [`src-tauri/src/lib.rs`](../src-tauri/src/lib.rs) and wrap
 | `cancel_calibration_job` | none | Nothing. |
 | `undo_calibration_job` | `item` | The restored `Calibration`. |
 | `set_sim_tracker_rate` | `hz` | Nothing. Clamped to 5..120. |
+| `set_input_source` | `source` | Nothing. `tracking` or `simulated`, not saved. |
 | `get_calibration_stats` | none | `CalibrationStats`. |
 
 `CalibrationEdit` is tagged by `kind`:
@@ -358,12 +378,30 @@ Edits that name an unknown item, side or axis are rejected before anything chang
 
 ## 7. Deferred
 
-- Eyelid auto-calibration: a guided close and open, plus passive blink capture, with sound cues. The layout already allows the `eyelid` method and the UI shows a disabled button.
+- Passive blink capture for the eyelid range, between guided runs.
 - More filters: Kalman, moving average (section 2.4 describes the steps).
 - Multithreading the engine, only after the figures in section 5.4 show a need.
-- Real tracker input from the ML model, replacing the synthetic source.
 - An OpenVR guide app.
 - The preview and its popup window.
 - Output to other programs (OSC, VRCFT).
 - Profiles.
 - A JSON Schema for the layout file, so editors can check it.
+
+## 8. Eye post-processing
+
+After L/R sync, a stage works on the two gazes and lids together. The plan is in
+`real-tracking/EYE_POSTPROCESS_PLAN.md`.
+
+- **One eye closing** follows the open eye's gaze plus the left/right difference learned while both
+  were open. **Both closed** holds the last gaze. An inactive lid counts as open.
+- **Gaze mode** (`eye.gazeMode` in `calibration.json`): independent, fused (the mean) or dominant.
+- **Divergence clamp** (`eye.divergenceClamp`), in independent mode only: no turning outward, a cap
+  on turning in, and a cap on the vertical gap. +x is assumed to look to the user's right.
+- **Gaze has no L/R sync**, whatever a layout says.
+- **Max divergence** (`maxDivergence` per item with L/R sync): sync lets go at once when the sides
+  differ by more than the value, and comes back over about 0.2 s.
+
+With a NEXT model, the lid is `eyelid * (1 - squeeze)`, so a strong squint reads as more closed.
+Lid calibrations made before that were cleared once.
+
+The thresholds are guesses until real captures exist.

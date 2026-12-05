@@ -1,6 +1,10 @@
 //! The calibration service: layout and calibration files, the background
-//! engine that turns synthetic raw samples into calibrated values, timed
-//! calibration jobs, and the live snapshots the UI watches.
+//! engine that turns raw samples into calibrated values, timed calibration
+//! jobs, and the live snapshots the UI watches.
+//!
+//! Samples come from tracking, or from a synthetic source that the Developer
+//! section can switch to. The choice lasts until the app restarts, so generated
+//! motion can never reach an avatar by surprise.
 //!
 //! Files in the state directory:
 //!
@@ -17,18 +21,18 @@
 //! [`CalibrationService`] is plain shared state behind a mutex, so commands
 //! and tests use it without any runtime. [`CalibrationService::spawn`] starts
 //! ONE thread that owns the [`Runtime`] (engine, source, job stepping) and
-//! drives it from two deadlines: the next source sample (`sim_rate_hz`) and
-//! the next engine tick (`engineRateHz`). A tick that runs late never causes a
+//! drives it from two deadlines: the next source sample and the next engine
+//! tick (`engineRateHz`). A tick that runs late never causes a
 //! burst: the missed ticks are skipped. The thread lives for the whole
 //! process and never blocks exit.
 //!
 //! Time `t` is in seconds since the service was created.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -59,6 +63,10 @@ pub const SIM_RATE_RANGE: (f32, f32) = (5.0, 120.0);
 /// Rate of the synthetic source until a command changes it.
 pub const DEFAULT_SIM_RATE_HZ: f32 = 30.0;
 
+/// How often the tracking source is checked for new results. Each result brings
+/// its own time, so this only limits how late it can reach the filter.
+const TRACKING_POLL_HZ: f64 = 120.0;
+
 /// Seed of the synthetic source, so every run shows the same motion.
 const SYNTH_SEED: u64 = 0x5EED;
 
@@ -71,6 +79,17 @@ const STATS_WINDOW_SEC: f64 = 1.0;
 /// Longest the runtime thread sleeps in one go, so a rate change takes effect
 /// quickly even at a slow rate.
 const MAX_SLEEP: Duration = Duration::from_millis(50);
+
+/// Where the engine's samples come from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum InputSource {
+    /// The models, on the cameras' frames.
+    Tracking,
+
+    /// Generated motion, for working without hardware.
+    Simulated,
+}
 
 /// An action of the layout that the engine cannot run (yet).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -141,6 +160,22 @@ pub enum CalibrationEdit {
         global: Global,
     },
 
+    /// Replaces the settings of the eye post stage.
+    #[serde(rename_all = "camelCase")]
+    Eye {
+        /// The new settings.
+        eye: calib::EyeSettings,
+    },
+
+    /// Sets the max divergence of an item, which must have left/right sync.
+    #[serde(rename_all = "camelCase")]
+    MaxDivergence {
+        /// Item id.
+        item: String,
+        /// The new setting.
+        max_divergence: calib::MaxDivergence,
+    },
+
     /// Resets one side of an item to the defaults.
     #[serde(rename_all = "camelCase")]
     ResetSide {
@@ -191,6 +226,9 @@ pub struct CalibrationStats {
 
     /// Configured rate of the synthetic source.
     pub sim_rate_hz: f32,
+
+    /// The source chosen for the engine.
+    pub input_source: InputSource,
 }
 
 /// Outcome of a finished job, shown to the UI for [`RESULT_HOLD_SEC`].
@@ -249,6 +287,9 @@ pub struct LiveSnapshot {
 
     /// The job that just ended, if any.
     pub job_result: Option<JobOutcome>,
+
+    /// Where the values come from.
+    pub input_source: InputSource,
 }
 
 /// Who receives the live snapshots.
@@ -282,11 +323,15 @@ struct Inner {
     /// The item's calibration before the last job changed it.
     undo: BTreeMap<String, ItemCalib>,
 
+    /// Items whose filters the runtime must restart before its next tick.
+    reset_items: BTreeSet<String>,
+
     watcher: Option<Watcher>,
     next_watcher_id: u64,
     job: Option<ActiveJob>,
     recent: Option<RecentResult>,
     sim_rate_hz: f32,
+    input_source: InputSource,
 
     /// `(time, duration in microseconds)` of the ticks in the stats window.
     tick_samples: VecDeque<(f64, u32)>,
@@ -303,7 +348,13 @@ struct Shared {
 
     epoch: Instant,
     inner: Mutex<Inner>,
+
+    /// Set once, before the engine starts. Only the first call counts.
+    output_sink: OnceLock<OutputSink>,
 }
+
+/// Receives each tick's outputs. The OSC sender is one.
+pub type OutputSink = Arc<dyn Fn(&Outputs) + Send + Sync>;
 
 /// Handle to the calibration state; cheap to share between commands.
 pub struct CalibrationService {
@@ -321,6 +372,7 @@ impl CalibrationService {
         } else {
             (Layout::embedded(), None)
         };
+        let warning = warning.or_else(|| untracked_axes_warning(&layout));
         let calibration = if persistent {
             load_calibration(dir)
         } else {
@@ -351,15 +403,23 @@ impl CalibrationService {
                 inner: Mutex::new(Inner {
                     calibration,
                     undo: BTreeMap::new(),
+                    reset_items: BTreeSet::new(),
                     watcher: None,
                     next_watcher_id: 0,
                     job: None,
                     recent: None,
                     sim_rate_hz: DEFAULT_SIM_RATE_HZ,
+                    input_source: InputSource::Tracking,
                     tick_samples: VecDeque::new(),
                 }),
+                output_sink: OnceLock::new(),
             }),
         }
+    }
+
+    /// Sets where each tick's outputs go. Only the first call counts.
+    pub fn set_output_sink(&self, sink: OutputSink) {
+        let _ = self.shared.output_sink.set(sink);
     }
 
     /// The layout, its warning and the actions that cannot run.
@@ -374,6 +434,11 @@ impl CalibrationService {
     /// The current calibration.
     pub fn calibration(&self) -> Calibration {
         lock(&self.shared.inner).calibration.clone()
+    }
+
+    /// When the engine's clock started.
+    pub fn epoch(&self) -> Instant {
+        self.shared.epoch
     }
 
     /// Seconds since the service was created.
@@ -434,6 +499,19 @@ impl CalibrationService {
                 inner.calibration.items.entry(item).or_default().lr_sync = value;
             }
             CalibrationEdit::Global { global } => inner.calibration.global = global,
+            CalibrationEdit::Eye { eye } => inner.calibration.eye = eye,
+            CalibrationEdit::MaxDivergence {
+                item,
+                max_divergence,
+            } => {
+                inner.undo.remove(&item);
+                inner
+                    .calibration
+                    .items
+                    .entry(item)
+                    .or_default()
+                    .max_divergence = max_divergence;
+            }
             CalibrationEdit::ResetSide { item, side } => {
                 inner.undo.remove(&item);
 
@@ -509,6 +587,11 @@ impl CalibrationService {
         Ok(())
     }
 
+    /// Chooses where the engine's samples come from.
+    pub fn set_input_source(&self, source: InputSource) {
+        lock(&self.shared.inner).input_source = source;
+    }
+
     /// Timing figures of the engine over the last second.
     pub fn stats(&self) -> CalibrationStats {
         let inner = lock(&self.shared.inner);
@@ -526,6 +609,7 @@ impl CalibrationService {
             tick_max_us: max,
             engine_rate_hz: inner.calibration.global.engine_rate_hz,
             sim_rate_hz: inner.sim_rate_hz,
+            input_source: inner.input_source,
         }
     }
 
@@ -625,20 +709,95 @@ impl CalibrationService {
         Ok(stored)
     }
 
-    /// Builds the runtime that runs the engine; [`Runtime::tick`] and
+    /// Replaces the calibration of `items` and returns what they had. An item
+    /// missing from `replacement` goes back to its default. Items the layout
+    /// does not have are skipped.
+    ///
+    /// A running job on one of the items is canceled, its undo snapshot is
+    /// dropped, and its filters restart, so a replayed value from the old model
+    /// can't come back. Nothing changes when saving fails.
+    pub fn swap_items(
+        &self,
+        items: &[&str],
+        replacement: &BTreeMap<String, ItemCalib>,
+    ) -> Result<BTreeMap<String, ItemCalib>, String> {
+        let shared = &self.shared;
+        let known: Vec<&str> = items
+            .iter()
+            .copied()
+            .filter(|id| shared.layout.item(id).is_some())
+            .collect();
+
+        let mut guard = lock(&shared.inner);
+        let inner = &mut *guard;
+
+        // Built on a copy first, so a failed save leaves the live calibration alone.
+        let mut next = inner.calibration.clone();
+        let mut previous = BTreeMap::new();
+
+        for &id in &known {
+            if let Some(calib) = next.items.get(id) {
+                previous.insert(id.to_owned(), calib.clone());
+            }
+
+            next.items.insert(
+                id.to_owned(),
+                replacement.get(id).cloned().unwrap_or_default(),
+            );
+        }
+
+        let next = std::mem::take(&mut next).resolve(&shared.layout);
+        shared.persist(&next)?;
+
+        inner.calibration = next;
+
+        for &id in &known {
+            inner.undo.remove(id);
+            inner.reset_items.insert(id.to_owned());
+        }
+
+        if inner
+            .job
+            .as_ref()
+            .is_some_and(|active| known.contains(&active.item.as_str()))
+        {
+            inner.job = None;
+        }
+        if inner
+            .recent
+            .as_ref()
+            .is_some_and(|recent| known.contains(&recent.item.as_str()))
+        {
+            inner.recent = None;
+        }
+
+        Ok(previous)
+    }
+
+    /// Builds a runtime with only the synthetic source; [`Runtime::tick`] and
     /// [`Runtime::sample`] can be driven by hand with injected time.
     pub fn runtime(&self, seed: u64) -> Runtime {
         Runtime {
             shared: Arc::clone(&self.shared),
             engine: Engine::new(&self.shared.layout),
-            source: Box::new(SynthSource::new(&self.shared.layout, seed)),
+            synth: Box::new(SynthSource::new(&self.shared.layout, seed)),
+            tracking: None,
+            current: InputSource::Simulated,
+        }
+    }
+
+    /// Builds a runtime that can also take its samples from `tracking`.
+    pub fn runtime_with_tracking(&self, seed: u64, tracking: Box<dyn RawSource>) -> Runtime {
+        Runtime {
+            tracking: Some(tracking),
+            ..self.runtime(seed)
         }
     }
 
     /// Starts the background thread that runs the engine on the real clock.
     /// Call it once.
-    pub fn spawn(&self) {
-        let runtime = self.runtime(SYNTH_SEED);
+    pub fn spawn(&self, tracking: Box<dyn RawSource>) {
+        let runtime = self.runtime_with_tracking(SYNTH_SEED, tracking);
 
         let spawned = thread::Builder::new()
             .name("calibration-engine".to_owned())
@@ -689,6 +848,19 @@ impl Shared {
                     Err(format!("item {:?} has no left/right sync", item.id))
                 }
             }
+            CalibrationEdit::MaxDivergence { item, .. } => {
+                let item = self.require_item(item)?;
+
+                // Gaze is blended by the eye stage, not by left/right sync.
+                if item.id == "gaze" {
+                    Err("gaze has no max divergence: the eye settings control it".to_owned())
+                } else if item.lr_sync {
+                    Ok(())
+                } else {
+                    Err(format!("item {:?} has no left/right sync", item.id))
+                }
+            }
+            CalibrationEdit::Eye { .. } => Ok(()),
             CalibrationEdit::ResetAxis { item, side, axis } => {
                 let item = self.require_item(item)?;
 
@@ -719,15 +891,47 @@ impl Shared {
 pub struct Runtime {
     shared: Arc<Shared>,
     engine: Engine,
-    source: Box<dyn RawSource>,
+    synth: Box<dyn RawSource>,
+
+    /// `None` when built for tests that only use the synthetic source.
+    tracking: Option<Box<dyn RawSource>>,
+
+    /// The source the engine's filters hold values from.
+    current: InputSource,
 }
 
 impl Runtime {
-    /// Takes one raw sample from the source at time `t` into the engine.
+    /// Takes what the chosen source has at time `t` into the engine.
     pub fn sample(&mut self, t: f64) {
-        let frame = self.source.sample(t);
+        let wanted = lock(&self.shared.inner).input_source;
 
-        self.engine.ingest(&frame, t);
+        // Values of one source mean nothing to the filters of the other.
+        let source = match (&mut self.tracking, wanted) {
+            (Some(tracking), InputSource::Tracking) => {
+                if self.current != InputSource::Tracking {
+                    self.current = InputSource::Tracking;
+                    self.engine.reset_all();
+                }
+
+                tracking
+            }
+            _ => {
+                if self.current != InputSource::Simulated {
+                    self.current = InputSource::Simulated;
+                    self.engine.reset_all();
+                }
+
+                &mut self.synth
+            }
+        };
+
+        let samples = source.drain(t);
+
+        // The mask comes first, so a sample of an axis that just came back counts.
+        self.engine.set_active(source.active());
+        for (time, frame) in &samples {
+            self.engine.ingest(frame, *time);
+        }
     }
 
     /// Runs one engine tick at time `t`: evaluates the pipeline, advances the
@@ -741,7 +945,17 @@ impl Runtime {
             let mut guard = lock(&shared.inner);
             let inner = &mut *guard;
 
+            // Filters of swapped items restart before this tick samples them.
+            for id in std::mem::take(&mut inner.reset_items) {
+                self.engine.reset_item(&id);
+            }
+
             let outputs = self.engine.tick(t, &inner.calibration);
+
+            // Safe under the lock: the sink copies the values and does no socket work.
+            if let Some(sink) = shared.output_sink.get() {
+                sink(&outputs);
+            }
 
             advance_job(&shared, inner, t, &outputs);
 
@@ -753,7 +967,7 @@ impl Runtime {
             let snapshot = inner
                 .watcher
                 .as_ref()
-                .map(|watcher| snapshot_of(&watcher.item, &outputs, inner));
+                .map(|watcher| snapshot_of(&watcher.item, &outputs, inner, self.current));
 
             // Rolling window of tick durations, measured before the send so a
             // slow webview does not look like a slow engine.
@@ -787,8 +1001,9 @@ impl Runtime {
         snapshot
     }
 
-    /// Runs forever on the real clock: samples at `sim_rate_hz`, ticks at
-    /// `engineRateHz`, skipping missed deadlines instead of bursting.
+    /// Runs forever on the real clock: samples at `sim_rate_hz` or
+    /// [`TRACKING_POLL_HZ`], ticks at `engineRateHz`, skipping missed deadlines
+    /// instead of bursting.
     pub fn run(mut self) {
         let shared = Arc::clone(&self.shared);
         let mut next_sample = 0.0_f64;
@@ -799,12 +1014,16 @@ impl Runtime {
         loop {
             let t = shared.epoch.elapsed().as_secs_f64();
 
-            let (sim_hz, engine_hz) = {
+            let (sample_hz, engine_hz) = {
                 let inner = lock(&shared.inner);
+                let sample_hz = match inner.input_source {
+                    InputSource::Tracking => TRACKING_POLL_HZ,
+                    InputSource::Simulated => f64::from(inner.sim_rate_hz),
+                };
 
-                (inner.sim_rate_hz, inner.calibration.global.engine_rate_hz)
+                (sample_hz, inner.calibration.global.engine_rate_hz)
             };
-            let new_sample_period = 1.0 / f64::from(sim_hz);
+            let new_sample_period = 1.0 / sample_hz;
             let new_tick_period = 1.0 / f64::from(engine_hz);
 
             // A changed rate pulls the next deadline in, never pushes it out,
@@ -893,7 +1112,12 @@ fn advance_job(shared: &Shared, inner: &mut Inner, t: f64, outputs: &Outputs) {
 }
 
 /// Builds the snapshot of `item` from this tick's outputs.
-fn snapshot_of(item: &str, outputs: &Outputs, inner: &Inner) -> LiveSnapshot {
+fn snapshot_of(
+    item: &str,
+    outputs: &Outputs,
+    inner: &Inner,
+    input_source: InputSource,
+) -> LiveSnapshot {
     let mut sides: Vec<SideSnapshot> = Vec::new();
 
     // Outputs of an item are stored side-major in layout order.
@@ -922,6 +1146,7 @@ fn snapshot_of(item: &str, outputs: &Outputs, inner: &Inner) -> LiveSnapshot {
             .as_ref()
             .filter(|recent| recent.item == item)
             .map(|recent| recent.outcome.clone()),
+        input_source,
     }
 }
 
@@ -929,13 +1154,27 @@ fn snapshot_of(item: &str, outputs: &Outputs, inner: &Inner) -> LiveSnapshot {
 fn job_kind_of(action: &Action) -> Option<JobKind> {
     match action {
         Action::Recenter => Some(JobKind::Recenter),
-        Action::AutoCalibrate {
-            method: AutoMethod::LookAround,
-        } => Some(JobKind::LookAround),
-        Action::AutoCalibrate {
-            method: AutoMethod::Eyelid,
-        } => None,
+        Action::AutoCalibrate { method } => Some(match method {
+            AutoMethod::LookAround => JobKind::LookAround,
+            AutoMethod::Eyelid => JobKind::Eyelid,
+            AutoMethod::Expression => JobKind::Expression,
+        }),
     }
+}
+
+/// A warning when `layout` lacks axes that tracking provides. Their values would
+/// be dropped without a word, so a layout override that leaves them out says so.
+fn untracked_axes_warning(layout: &Layout) -> Option<String> {
+    let missing = tracking::axes::missing_from(layout);
+    let first = missing.first()?;
+
+    let warning = format!(
+        "{LAYOUT_FILE}: {} tracked axes are missing or have another value range, such as {first}. Tracking can't drive them.",
+        missing.len()
+    );
+    tracing::warn!("{warning}");
+
+    Some(warning)
 }
 
 /// Reads the layout override, falling back to the embedded layout with a

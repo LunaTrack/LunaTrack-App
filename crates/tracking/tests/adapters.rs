@@ -1,0 +1,482 @@
+//! Each adapter run directly on the fixture graphs, without the worker threads.
+
+use std::path::PathBuf;
+
+use calib::{AxisKey, RawFrame};
+use tracking::adapter::{CameraValues, Input, ModelKind, create, provided};
+use tracking::axes::{AXES, AxisSource, FaceValue};
+use tracking::frames::{CameraRole, FRAME_PIXELS, Pixels};
+use tracking::runtime::{self, ModelSession, Provider, RuntimeError, SessionOptions};
+
+const CPU: SessionOptions = SessionOptions {
+    provider: Provider::Cpu,
+    cpu_threads: 1,
+};
+
+fn fixture(name: &str) -> Vec<u8> {
+    // Cargo runs tests from its own folders, so the DLLs aren't beside them.
+    if let Some(dir) = option_env!("TRACKING_RUNTIME_DIR") {
+        runtime::set_library_dir(dir);
+    }
+
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(format!("{name}.onnx"));
+
+    std::fs::read(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+}
+
+/// A frame where every pixel has the same value.
+fn uniform(value: u8) -> Box<Pixels> {
+    vec![value; FRAME_PIXELS]
+        .into_boxed_slice()
+        .try_into()
+        .unwrap()
+}
+
+/// A frame where pixel `i` is `i * 5`, wrapping past 255.
+fn ramp() -> Box<Pixels> {
+    let pixels: Vec<u8> = (0..FRAME_PIXELS).map(|i| (i * 5) as u8).collect();
+
+    pixels.into_boxed_slice().try_into().unwrap()
+}
+
+/// A LEAP frame whose resized row 0 holds `outputs`, so output `i` is `outputs[i]`.
+/// The resize averages each 2 x 2 block, so setting a whole block sets one pixel.
+fn leap_frame(outputs: [u8; 14]) -> Box<Pixels> {
+    let mut pixels = uniform(0);
+
+    for (x, value) in outputs.into_iter().enumerate() {
+        for (row, col) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+            pixels[row * 224 + 2 * x + col] = value;
+        }
+    }
+
+    pixels
+}
+
+/// An input with only the face camera, new.
+fn face_input(frame: &Pixels) -> Input<'_> {
+    Input {
+        frames: [None, None, Some(frame)],
+        updated: [false, false, true],
+    }
+}
+
+/// An input with the two eyes, each with its own frame and updated flag.
+fn eye_input<'a>(
+    left: Option<&'a Pixels>,
+    right: Option<&'a Pixels>,
+    updated: [bool; 2],
+) -> Input<'a> {
+    Input {
+        frames: [left, right, None],
+        updated: [updated[0], updated[1], false],
+    }
+}
+
+/// Opens a fixture, runs its adapter once and returns what it reported.
+fn run(kind: ModelKind, name: &str, input: &Input<'_>) -> Vec<CameraValues> {
+    let mut session = ModelSession::from_memory(&fixture(name), CPU).unwrap();
+    let mut adapter = create(kind, &session).unwrap();
+    let mut out = Vec::new();
+
+    adapter.run(&mut session, input, &mut out).unwrap();
+
+    out
+}
+
+/// One camera's frame from a run.
+fn frame_of(values: &[CameraValues], role: CameraRole) -> Option<&RawFrame> {
+    values
+        .iter()
+        .find(|(found, _)| *found == role)
+        .map(|(_, frame)| frame)
+}
+
+/// One value of a run, if it was reported.
+fn value(
+    values: &[CameraValues],
+    role: CameraRole,
+    item: &str,
+    side: &str,
+    axis: &str,
+) -> Option<f32> {
+    frame_of(values, role)?.get(&AxisKey::new(item, side, axis))
+}
+
+/// Asserts a value was reported and is within `tolerance` of `expected`.
+fn assert_close(actual: Option<f32>, expected: f32, tolerance: f32, what: &str) {
+    let actual = actual.unwrap_or_else(|| panic!("{what} was not reported"));
+
+    assert!(
+        (actual - expected).abs() <= tolerance,
+        "{what}: got {actual}, expected {expected}"
+    );
+}
+
+// Each face row reads its own output, or the difference of two outputs, so the
+// registry and the adapter agree on every row.
+#[test]
+fn every_face_row_maps_to_its_output() {
+    let frame = ramp();
+    let values = run(ModelKind::BabbleFace, "face", &face_input(&frame));
+    let face = frame_of(&values, CameraRole::Face).expect("face values");
+
+    let mut face_rows = 0;
+    for def in AXES {
+        let AxisSource::Face(source) = def.source else {
+            continue;
+        };
+
+        // Pixel i is i * 5, and output i is that pixel divided by 255.
+        let expected = match source {
+            FaceValue::Output(index) => (index * 5) as f32 / 255.0,
+            FaceValue::Difference { positive, negative } => {
+                (positive as f32 - negative as f32) * 5.0 / 255.0
+            }
+        };
+
+        let key = AxisKey::new(def.item, def.side, def.axis);
+        let actual = face
+            .get(&key)
+            .unwrap_or_else(|| panic!("{key:?} was not reported"));
+
+        assert!(
+            (actual - expected).abs() < 1e-4,
+            "{key:?}: {actual} vs {expected}"
+        );
+        face_rows += 1;
+    }
+
+    // Nothing beyond the face rows is reported.
+    assert_eq!(face.len(), face_rows);
+}
+
+// A face camera with no new frame gives no values, so the engine keeps the old ones.
+#[test]
+fn face_without_new_frame_reports_nothing() {
+    let frame = uniform(255);
+    let input = Input {
+        frames: [None, None, Some(&*frame)],
+        updated: [false; 3],
+    };
+
+    assert!(run(ModelKind::BabbleFace, "face", &input).is_empty());
+}
+
+// A NaN output is left out, and a difference that uses it is left out too. Other
+// values stay, so one bad output doesn't stop the rest.
+#[test]
+fn face_nan_outputs_are_left_out() {
+    // Output i is pixel_i / pixel_i: NaN for a zero pixel, 1 otherwise.
+    let mut frame = uniform(255);
+    frame[0] = 0;
+
+    let values = run(ModelKind::BabbleFace, "face_nan", &face_input(&frame));
+    let face = frame_of(&values, CameraRole::Face).expect("face values");
+
+    for def in AXES {
+        let AxisSource::Face(source) = def.source else {
+            continue;
+        };
+
+        let key = AxisKey::new(def.item, def.side, def.axis);
+
+        match source {
+            // Output 0 is NaN, and no difference in the registry uses it.
+            FaceValue::Output(0) => assert!(face.get(&key).is_none(), "{key:?} should be absent"),
+            FaceValue::Output(_) => {
+                assert_close(face.get(&key), 1.0, 1e-6, &format!("{key:?}"));
+            }
+            // A difference of two 1s is 0.
+            FaceValue::Difference { .. } => {
+                assert_close(face.get(&key), 0.0, 1e-6, &format!("{key:?}"));
+            }
+        }
+    }
+}
+
+// LEAP turns its seven points into gaze and lid. Points are (x, y) pairs in the
+// outputs, and the values are chosen so the expected results are exact.
+#[test]
+fn leap_points_become_gaze_and_lid() {
+    // Points 1 to 4 are the lids, point 6 the pupil; 51 is 0.2, 102 is 0.4, 153 is 0.6.
+    let frame = leap_frame([
+        0, 0, // point 0 (unused)
+        51, 51, // point 1: (0.2, 0.2)
+        102, 51, // point 2: (0.4, 0.2)
+        51, 153, // point 3: (0.2, 0.6)
+        102, 102, // point 4: (0.4, 0.4)
+        0, 0, // point 5 (unused)
+        204, 51, // point 6, the pupil: (0.8, 0.2)
+    ]);
+
+    let values = run(
+        ModelKind::EtvrLeap,
+        "leap",
+        &eye_input(Some(&*frame), None, [true, false]),
+    );
+
+    // Lid is the mean of the two distances, (0.4 + 0.2) / 2.
+    let tolerance = 1e-3;
+    assert_close(
+        value(&values, CameraRole::LeftEye, "gaze", "left", "x"),
+        0.6,
+        tolerance,
+        "gaze x",
+    );
+    assert_close(
+        value(&values, CameraRole::LeftEye, "gaze", "left", "y"),
+        -0.6,
+        tolerance,
+        "gaze y",
+    );
+    assert_close(
+        value(&values, CameraRole::LeftEye, "eyelid", "left", "openness"),
+        0.3,
+        tolerance,
+        "lid",
+    );
+}
+
+// Each updated eye gets its own run and its own values, and a stale eye is skipped.
+#[test]
+fn leap_runs_once_per_updated_eye() {
+    let left = leap_frame([0; 14]);
+    let right = leap_frame([0; 14]);
+
+    // An all-zero pupil at the corner reads as gaze -1, -1 with lid 0.
+    let both = run(
+        ModelKind::EtvrLeap,
+        "leap",
+        &eye_input(Some(&*left), Some(&*right), [true, true]),
+    );
+    let roles: Vec<CameraRole> = both.iter().map(|(role, _)| *role).collect();
+    assert_eq!(roles, [CameraRole::LeftEye, CameraRole::RightEye]);
+    assert_close(
+        value(&both, CameraRole::RightEye, "gaze", "right", "x"),
+        -1.0,
+        1e-3,
+        "right gaze x",
+    );
+
+    let only_left = run(
+        ModelKind::EtvrLeap,
+        "leap",
+        &eye_input(Some(&*left), Some(&*right), [true, false]),
+    );
+    assert_eq!(only_left.len(), 1);
+    assert_eq!(only_left[0].0, CameraRole::LeftEye);
+}
+
+// Each model type provides the right axes, so a slot reports only what its model
+// can actually produce.
+#[test]
+fn provided_axes_match_each_model() {
+    let leap = provided(ModelKind::EtvrLeap);
+    assert_eq!(leap.len(), 6);
+
+    // LEAP has no brow or squeeze, only gaze and lid.
+    for (key, role) in &leap {
+        assert!(key.item == "gaze" || key.item == "eyelid", "{key:?}");
+
+        let expected = if key.side == "left" {
+            CameraRole::LeftEye
+        } else {
+            CameraRole::RightEye
+        };
+        assert_eq!(*role, expected, "{key:?}");
+    }
+
+    assert_eq!(provided(ModelKind::EtvrNext).len(), 10);
+
+    let face_rows = AXES
+        .iter()
+        .filter(|def| matches!(def.source, AxisSource::Face(_)))
+        .count();
+    let face = provided(ModelKind::BabbleFace);
+    assert_eq!(face.len(), face_rows);
+    assert!(face.iter().all(|(_, role)| *role == CameraRole::Face));
+}
+
+// NEXT reads its planes in the documented order, and applies each output's curve.
+#[test]
+fn next_reads_channels_and_curves_in_order() {
+    let left = uniform(150);
+    let right = uniform(50);
+
+    let values = run(
+        ModelKind::EtvrNext,
+        "next_stereo",
+        &eye_input(Some(&*left), Some(&*right), [true, true]),
+    );
+
+    let tolerance = 0.02;
+
+    // Brow curve [100, 200] maps 150 to 0.5. Squeeze maps 50 to 50/255.
+    assert_close(
+        value(&values, CameraRole::LeftEye, "brow", "left", "amount"),
+        0.5,
+        tolerance,
+        "left brow",
+    );
+    assert_close(
+        value(&values, CameraRole::LeftEye, "squeeze", "left", "amount"),
+        50.0 / 255.0,
+        tolerance,
+        "left squeeze",
+    );
+    // The lid is scaled down by its eye's squeeze, so a squint reads as more closed.
+    let squeeze_left =
+        value(&values, CameraRole::LeftEye, "squeeze", "left", "amount").expect("left squeeze");
+    assert_close(
+        value(&values, CameraRole::LeftEye, "eyelid", "left", "openness"),
+        150.0 * (1.0 - squeeze_left),
+        tolerance,
+        "left lid",
+    );
+    assert_close(
+        value(&values, CameraRole::LeftEye, "gaze", "left", "x"),
+        150.0,
+        tolerance,
+        "left gaze x",
+    );
+
+    // Below the brow curve's first point, so 0.
+    assert_close(
+        value(&values, CameraRole::RightEye, "brow", "right", "amount"),
+        0.0,
+        tolerance,
+        "right brow",
+    );
+    assert_close(
+        value(&values, CameraRole::RightEye, "squeeze", "right", "amount"),
+        50.0 / 255.0,
+        tolerance,
+        "right squeeze",
+    );
+    let squeeze_right =
+        value(&values, CameraRole::RightEye, "squeeze", "right", "amount").expect("right squeeze");
+    assert_close(
+        value(&values, CameraRole::RightEye, "eyelid", "right", "openness"),
+        50.0 * (1.0 - squeeze_right),
+        tolerance,
+        "right lid",
+    );
+    assert_close(
+        value(&values, CameraRole::RightEye, "gaze", "right", "x"),
+        50.0,
+        tolerance,
+        "right gaze x",
+    );
+}
+
+// Only an eye with a new frame is reported. The other eye's frame still feeds the run.
+#[test]
+fn next_reports_only_updated_eyes() {
+    let left = uniform(150);
+    let right = uniform(50);
+
+    let values = run(
+        ModelKind::EtvrNext,
+        "next_stereo",
+        &eye_input(Some(&*left), Some(&*right), [true, false]),
+    );
+
+    assert_eq!(values.len(), 1);
+    assert_eq!(values[0].0, CameraRole::LeftEye);
+
+    // Squeeze of the left eye reads plane 3, which is the right frame's, as the fixture defines.
+    assert_close(
+        value(&values, CameraRole::LeftEye, "squeeze", "left", "amount"),
+        50.0 / 255.0,
+        0.02,
+        "left squeeze from the right frame",
+    );
+}
+
+// A missing eye counts as black, so its values come out as black.
+#[test]
+fn next_missing_eye_is_black() {
+    let left = uniform(150);
+
+    let values = run(
+        ModelKind::EtvrNext,
+        "next_stereo",
+        &eye_input(Some(&*left), None, [true, false]),
+    );
+
+    assert_eq!(values.len(), 1);
+    assert_eq!(values[0].0, CameraRole::LeftEye);
+    assert_close(
+        value(&values, CameraRole::LeftEye, "squeeze", "left", "amount"),
+        0.0,
+        1e-6,
+        "left squeeze with a black right eye",
+    );
+
+    // With no squeeze from the black eye, the lid keeps its own value.
+    assert_close(
+        value(&values, CameraRole::LeftEye, "eyelid", "left", "openness"),
+        150.0,
+        0.02,
+        "left lid with a black right eye",
+    );
+}
+
+// With no eye updated, NEXT doesn't run and reports nothing.
+#[test]
+fn next_without_updates_reports_nothing() {
+    let left = uniform(150);
+    let right = uniform(50);
+
+    let values = run(
+        ModelKind::EtvrNext,
+        "next_stereo",
+        &eye_input(Some(&*left), Some(&*right), [false, false]),
+    );
+
+    assert!(values.is_empty());
+}
+
+// A model of another type is refused, so it can't run with the wrong adapter.
+#[test]
+fn wrong_model_files_are_refused() {
+    let face = ModelSession::from_memory(&fixture("face"), CPU).unwrap();
+    let leap = ModelSession::from_memory(&fixture("leap"), CPU).unwrap();
+
+    assert!(matches!(
+        create(ModelKind::EtvrLeap, &face),
+        Err(RuntimeError::Unsupported(_))
+    ));
+    assert!(matches!(
+        create(ModelKind::BabbleFace, &leap),
+        Err(RuntimeError::Unsupported(_))
+    ));
+    assert!(matches!(
+        create(ModelKind::EtvrNext, &leap),
+        Err(RuntimeError::Unsupported(_))
+    ));
+}
+
+// A file can hide its output size until it runs, so the length is checked on each run
+// too. Indexing past a short output would panic, which ends the app.
+#[test]
+fn short_output_fails_the_run() {
+    let mut session = ModelSession::from_memory(&fixture("leap_short_output"), CPU).unwrap();
+    let mut adapter = create(ModelKind::EtvrLeap, &session).expect("the shape check passes");
+
+    let pixels: Box<Pixels> = vec![128; FRAME_PIXELS]
+        .into_boxed_slice()
+        .try_into()
+        .unwrap();
+    let input = Input {
+        frames: [Some(&*pixels), None, None],
+        updated: [true, false, false],
+    };
+    let mut out = Vec::new();
+
+    assert!(adapter.run(&mut session, &input, &mut out).is_err());
+    assert!(out.is_empty());
+}

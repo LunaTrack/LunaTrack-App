@@ -112,7 +112,7 @@ The discovery and control read loops are started in `Client::start`. The four su
 | Thread | Owns | Loop |
 | --- | --- | --- |
 | `client-receiver` | The data socket and `ReceiveFront` (the reorder front). | Drains the socket in bursts of at most 512 datagrams, handles `Command`s first, ticks every 5 ms (`front.poll` and worker ticks), handles worker restart reports, sleeps 1 ms when the socket is empty. |
-| `client-decode-0`, `-1`, `-2` | One `StreamPipeline` each (decoder and loss monitor for one camera). | Receives `WorkerMsg` (`Start`, `Stop`, `Exclude`, `Reset`, `Event`, `Tick`, `Shutdown`). Writes frames into the shared frame slots. |
+| `client-decode-0`, `-1`, `-2` | One `StreamPipeline` each (decoder and loss monitor for one camera). | Receives `WorkerMsg` (`Start`, `Stop`, `Exclude`, `Reset`, `Event`, `Tick`, `Shutdown`). Calls the frame tap (set by `Client::set_frame_tap`) on each decoded frame, then writes frames into the shared frame slots. |
 | `client-frames` | The frame slots and the bounded channel to the UI. | Forwards the newest frame per stream, paced (4.4). |
 | `frame-forwarder` (Tauri) | The client's frame receiver. | Packs each frame and sends it to the current subscriber (section 10.4). Lives in `src-tauri/src/frames.rs`. |
 
@@ -815,7 +815,7 @@ Scripts in [`package.json`](../package.json) that matter for M5 and M6:
 4. `setup` calls `build_state`:
    - `start_client` takes `app.path().app_config_dir()`, creates the directory, and builds `ClientConfig { state_dir, ..ClientConfig::default() }`.
    - `tauri::async_runtime::block_on(start_client)` waits for the start. This is brief, because starting only binds sockets and spawns tasks.
-   - On success, `forward_events` subscribes and spawns the event task. `client.take_frame_receiver()` is taken once. `FrameHub::start` spawns the `frame-forwarder` thread. The state is `AppState::new(client, hub)`.
+   - On success, `forward_events` subscribes and spawns the event task. `client.take_frame_receiver()` is taken once. `FrameHub::start` spawns the `frame-forwarder` thread. `AppState::build` binds the tracking tap with `client.set_frame_tap` before the client moves into the state. The state is `AppState::new(client, hub)`.
    - On failure, `AppState::failed(message)`.
 5. `setup` calls `app.manage(state)`.
 

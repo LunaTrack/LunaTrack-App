@@ -2,11 +2,15 @@
     import type { Action, Item, JobKind } from '$lib/api/types'
     import { layoutLabel } from '$lib/calibration/labels'
     import { m } from '$lib/paraglide/messages'
-    import { actionKey } from '$lib/state/calibration'
+    import { actionKey, DEFAULT_MAX_DIVERGENCE, hasMaxDivergence, jobKindOf } from '$lib/state/calibration'
     import { calibration } from '$lib/state/calibration.svelte'
     import { toasts } from '$lib/state/toast.svelte'
-    import { Button, ValueSlider } from '$lib/ui'
+    import { Button, Switch, ValueSlider } from '$lib/ui'
+    import SettingBlock from '$lib/components/settings/SettingBlock.svelte'
+    import SettingGroup from '$lib/components/settings/SettingGroup.svelte'
+    import SettingRow from '$lib/components/settings/SettingRow.svelte'
     import GazeView from './GazeView.svelte'
+    import { sidesWithoutData } from './live'
     import RecenterButton from './RecenterButton.svelte'
 
     type AutoAction = Extract<Action, { kind: 'autoCalibrate' }>
@@ -22,7 +26,11 @@
 
     const itemCalib = $derived(calibration.itemCalib(item.id))
     const sync = $derived(Math.round((itemCalib?.lrSync ?? 0) * 100))
+    const divergence = $derived(itemCalib?.maxDivergence ?? DEFAULT_MAX_DIVERGENCE)
     const busy = $derived(calibration.job !== null)
+
+    // A job would only measure old values. With one side still alive it can calibrate that side.
+    const noData = $derived(sidesWithoutData(calibration.live, item.id).length === item.sides.length)
 
     const recenters = $derived(item.actions.filter(action => action.kind === 'recenter'))
     const autos = $derived(item.actions.filter((action): action is AutoAction => action.kind === 'autoCalibrate'))
@@ -63,6 +71,32 @@
         if (error) toasts.error(error)
     }
 
+    // The same as the sync slider: each step is previewed, and the last one is saved
+    function dragDivergence(value: number) {
+        clearResult()
+        calibration.preview({ kind: 'maxDivergence', item: item.id, maxDivergence: { ...divergence, value } }, message =>
+            toasts.error(message)
+        )
+    }
+
+    async function commitDivergence(value: number) {
+        clearResult()
+
+        const error = await calibration.edit({ kind: 'maxDivergence', item: item.id, maxDivergence: { ...divergence, value } })
+        if (error) toasts.error(error)
+    }
+
+    async function toggleDivergence(enabled: boolean) {
+        clearResult()
+
+        const error = await calibration.edit({
+            kind: 'maxDivergence',
+            item: item.id,
+            maxDivergence: { ...divergence, enabled }
+        })
+        if (error) toasts.error(error)
+    }
+
     async function resetCenter() {
         clearResult()
 
@@ -84,15 +118,14 @@
         else clearResult()
     }
 
-    /** Whether the engine can run the action; automatic eyelid calibration has no job kind yet. */
+    /** Whether the engine can run the action. */
     function available(action: Action): boolean {
-        if (action.kind === 'autoCalibrate' && action.method === 'eyelid') return false
-
         return calibration.isAvailable(item.id, actionKey(action))
     }
 </script>
 
-{#if item.lrSync || item.actions.length > 0 || item.gazeView}
+<!-- The L/R controls live in their own group below, so this block is only for actions and the gaze view -->
+{#if item.actions.length > 0 || item.gazeView}
     <div class="top">
         <div class="controls">
             {#if item.actions.length > 0}
@@ -100,16 +133,16 @@
                     {#each autos as action (actionKey(action))}
                         <Button
                             variant="primary"
-                            disabled={!simple || !available(action) || busy || action.method !== 'lookAround'}
+                            disabled={!simple || !available(action) || busy || noData}
                             title={simple ? undefined : m.calib_auto_simple_only()}
-                            onclick={() => start('lookAround')}
+                            onclick={() => start(jobKindOf(action.method))}
                         >
                             {m.calib_action_auto()}
                         </Button>
                     {/each}
 
                     {#each recenters as action (actionKey(action))}
-                        <RecenterButton item={item.id} disabled={!available(action)} />
+                        <RecenterButton item={item.id} disabled={!available(action) || noData} />
 
                         <Button variant="secondary" disabled={!available(action) || busy} onclick={resetCenter}>
                             {m.calib_reset_center()}
@@ -128,26 +161,11 @@
             {/if}
 
             <!-- A failed job leaves its reason here, since it is still true after the toast is gone -->
-            {#if lastJob?.kind === 'lookAround'}
+            <!-- Every automatic job reports here; a recenter reports as a toast instead -->
+            {#if lastJob && lastJob.kind !== 'recenter'}
                 <p class="result" class:problem={!lastJob.ok} role={lastJob.ok ? undefined : 'alert'}>
                     {lastJob.ok ? m.calib_job_done() : (lastJob.message ?? m.calib_job_failed())}
                 </p>
-            {/if}
-
-            {#if item.lrSync}
-                <div class="sync">
-                    <span class="label">{m.calib_lr_sync()}</span>
-
-                    <ValueSlider
-                        value={sync}
-                        min={0}
-                        max={100}
-                        suffix="%"
-                        aria-label={m.calib_lr_sync()}
-                        onInput={dragSync}
-                        onCommit={commitSync}
-                    />
-                </div>
             {/if}
         </div>
 
@@ -159,6 +177,53 @@
             </div>
         {/if}
     </div>
+{/if}
+
+<!-- A full-width group, so the sliders share one column; rows appear only when the item has them -->
+{#if item.lrSync}
+    <SettingGroup title={m.calib_lr_group()}>
+        <SettingRow label={m.calib_lr_sync()} hint={m.calib_lr_sync_hint()}>
+            {#snippet children()}
+                <ValueSlider
+                    value={sync}
+                    min={0}
+                    max={100}
+                    suffix="%"
+                    aria-label={m.calib_lr_sync()}
+                    onInput={dragSync}
+                    onCommit={commitSync}
+                />
+            {/snippet}
+        </SettingRow>
+
+        {#if hasMaxDivergence(item)}
+            <!-- The largest difference is the value of the switch above it, so the two share one block -->
+            <SettingBlock>
+                <SettingRow label={m.calib_max_divergence()} hint={m.calib_max_divergence_hint()}>
+                    {#snippet children({ labelId })}
+                        <Switch checked={divergence.enabled} aria-labelledby={labelId} onCheckedChange={toggleDivergence} />
+                    {/snippet}
+                </SettingRow>
+
+                {#if divergence.enabled}
+                    <SettingRow label={m.calib_max_divergence_value()}>
+                        {#snippet children()}
+                            <ValueSlider
+                                value={divergence.value}
+                                min={0.05}
+                                max={2}
+                                step={0.05}
+                                decimals={2}
+                                aria-label={m.calib_max_divergence_value()}
+                                onInput={dragDivergence}
+                                onCommit={commitDivergence}
+                            />
+                        {/snippet}
+                    </SettingRow>
+                {/if}
+            </SettingBlock>
+        {/if}
+    </SettingGroup>
 {/if}
 
 <style>
@@ -182,17 +247,6 @@
         flex-wrap: wrap;
         align-items: center;
         gap: var(--s-2);
-    }
-
-    .sync {
-        display: flex;
-        align-items: center;
-        gap: var(--s-3);
-        max-width: 28rem;
-
-        & :global(.value-slider) {
-            flex: 1;
-        }
     }
 
     .later,

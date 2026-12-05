@@ -38,7 +38,7 @@ pub use encryption::{PolicyOutcome, SessionEntryView};
 pub use error::{ClientError, NO_DETAIL, reason_name};
 pub use events::{
     CameraStatusView, CaptureView, ClientEvent, ControlStatsView, DeviceEvent, DeviceInfoView,
-    DeviceView, FrameUpdate, LeftOutReason, LogLevel, LogLine, SessionState, SessionView,
+    DeviceView, FrameTap, FrameUpdate, LeftOutReason, LogLevel, LogLine, SessionState, SessionView,
     StatsView, StatusCountersView, StatusView, StreamStatsView,
 };
 pub use firmware::{ImageRefusal, firmware_identity, inspect_image};

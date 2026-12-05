@@ -10,10 +10,13 @@ pub mod calibration;
 pub mod commands;
 pub mod config;
 pub mod frames;
+#[cfg(feature = "runtime-selftest")]
+mod runtime_selftest;
 pub mod settings;
 #[cfg(feature = "embedded-sim")]
 pub mod sim;
 pub mod state;
+pub mod tracking;
 pub mod update;
 
 use std::path::PathBuf;
@@ -159,6 +162,8 @@ fn shutdown(app: &AppHandle) {
     #[cfg(feature = "embedded-sim")]
     drop(state::lock(&state.sim).take());
 
+    state.tracking().shutdown();
+
     // Shutdown needs ownership; if a command still holds the client, dropping
     // our reference lets the client's `Drop` stop its tasks instead.
     if let Some(client) = state.take_client()
@@ -171,6 +176,11 @@ fn shutdown(app: &AppHandle) {
 /// Runs the application.
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(feature = "runtime-selftest")]
+    if runtime_selftest::run_if_requested() {
+        return;
+    }
+
     init_logging();
 
     let builder = tauri::Builder::default()
@@ -178,8 +188,26 @@ pub fn run() {
         .setup(|app| {
             let state = build_state(app.handle());
 
+            match app.path().app_local_data_dir() {
+                // Models live outside the roaming config folder, which holds only settings.
+                Ok(dir) => state
+                    .tracking()
+                    .start(dir.join("models"), state.calibration()),
+                Err(error) => {
+                    tracing::error!(
+                        "cannot find the app data folder, so tracking stays off: {error}"
+                    );
+                }
+            }
+
+            // Ticks reach the OSC sender from the first tick on, so it goes in before the engine starts.
+            state
+                .calibration()
+                .set_output_sink(state.tracking().output_sink());
+
             // The engine runs for the whole process, also when the client failed.
-            state.calibration().spawn();
+            let source = state.tracking().source(state.calibration().epoch());
+            state.calibration().spawn(Box::new(source));
             app.manage(state);
 
             if let Some(window) = app.get_webview_window("main") {
@@ -238,7 +266,16 @@ pub fn run() {
         commands::cancel_calibration_job,
         commands::undo_calibration_job,
         commands::set_sim_tracker_rate,
+        commands::set_input_source,
         commands::get_calibration_stats,
+        commands::get_tracking_state,
+        commands::get_tracking_stats,
+        commands::import_model,
+        commands::remove_model,
+        commands::select_model,
+        commands::set_slot_options,
+        commands::set_gaze_flips,
+        commands::set_output_settings,
     ]);
 
     #[cfg(feature = "embedded-sim")]
@@ -290,7 +327,16 @@ pub fn run() {
         commands::cancel_calibration_job,
         commands::undo_calibration_job,
         commands::set_sim_tracker_rate,
+        commands::set_input_source,
         commands::get_calibration_stats,
+        commands::get_tracking_state,
+        commands::get_tracking_stats,
+        commands::import_model,
+        commands::remove_model,
+        commands::select_model,
+        commands::set_slot_options,
+        commands::set_gaze_flips,
+        commands::set_output_settings,
         sim::start_embedded_sim,
         sim::stop_embedded_sim,
         sim::set_sim_faults,

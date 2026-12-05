@@ -4,6 +4,7 @@
     import DeveloperSection from '$lib/components/settings/DeveloperSection.svelte'
     import { SECTIONS } from '$lib/components/settings/sections'
     import SettingsNav from '$lib/components/settings/SettingsNav.svelte'
+    import TrackingSection from '$lib/components/settings/TrackingSection.svelte'
     import { m } from '$lib/paraglide/messages'
     import { SplitPane } from '$lib/ui'
     import type { PageProps } from './$types'
@@ -30,6 +31,8 @@
                     <AppearanceSection />
                 {:else if data.section === 'calibration'}
                     <CalibrationSection />
+                {:else if data.section === 'tracking'}
+                    <TrackingSection />
                 {:else}
                     <DeveloperSection />
                 {/if}

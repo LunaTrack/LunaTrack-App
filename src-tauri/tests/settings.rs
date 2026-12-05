@@ -148,6 +148,7 @@ fn old_file_loads_with_empty_pane_sizes_and_advanced_items() {
 
     assert!(settings.pane_sizes.is_empty());
     assert!(settings.advanced_items.is_empty());
+    assert!(settings.collapsed_groups.is_empty());
 }
 
 #[test]
@@ -162,6 +163,7 @@ fn pane_sizes_and_advanced_items_are_cleaned() {
         ]
         .into(),
         advanced_items: vec!["a".to_owned(), "b".to_owned(), "a".to_owned()],
+        collapsed_groups: vec!["g".to_owned(), "g".to_owned()],
         ..UiSettings::default()
     }
     .normalized();
@@ -169,6 +171,7 @@ fn pane_sizes_and_advanced_items_are_cleaned() {
     assert_eq!(settings.pane_sizes.len(), 1);
     assert_eq!(settings.pane_sizes["rail"], 184.0);
     assert_eq!(settings.advanced_items, ["a", "b"]);
+    assert_eq!(settings.collapsed_groups, ["g"]);
 }
 
 #[test]

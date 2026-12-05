@@ -1,0 +1,12 @@
+{
+    "bundle": {
+        "resources": {
+            "runtime/onnxruntime.dll": "onnxruntime.dll",
+            "runtime/DirectML.dll": "DirectML.dll",
+            "runtime/onnxruntime-LICENSE.txt": "licenses/onnxruntime-LICENSE.txt",
+            "runtime/onnxruntime-ThirdPartyNotices.txt": "licenses/onnxruntime-ThirdPartyNotices.txt",
+            "runtime/DirectML-LICENSE.txt": "licenses/DirectML-LICENSE.txt",
+            "runtime/DirectML-ThirdPartyNotices.txt": "licenses/DirectML-ThirdPartyNotices.txt"
+        }
+    }
+}

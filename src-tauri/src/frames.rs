@@ -17,6 +17,8 @@
 //!
 //! A dedicated thread drains the client's frame queue so decoding is never
 //! held up. Frames are dropped when no frontend is subscribed or a send fails.
+//! Tracking does not come through here: it taps the client's decode threads
+//! directly, so it sees every frame at full rate.
 
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
