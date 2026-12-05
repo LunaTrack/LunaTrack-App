@@ -692,6 +692,12 @@ export interface SideSnapshot {
     axes: AxisOutput[]
 }
 
+/** What the avatar preview receives (`PreviewFrame`), at most 30 times a second. */
+export interface PreviewFrame {
+    /** One value per name that subscribing returned, in their order; null while there is nothing to show. */
+    values: (number | null)[]
+}
+
 /** Sent on every engine tick for the watched item. */
 export interface LiveSnapshot {
     item: string

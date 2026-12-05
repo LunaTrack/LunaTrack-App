@@ -21,7 +21,7 @@ Approved 2026-12-05. Branch `feature/calibration-preview`. Stop after each miles
 |---|---|---|
 | P0 | Survey what each axis means (below) | done |
 | P1 | Backend preview stream: a second subscriber slot beside the item watcher, at most 30 Hz. Address names once, then one value array per frame. Values are laid out like the OSC output, except that a negative-only address (the brow) keeps its signed value | done |
-| P2 | Frontend types, browser mock, a held subscription like the landmark store, and the pure address-to-avatar mapping with tests | |
+| P2 | Frontend types, browser mock, a held subscription like the landmark store (`state/avatarFeed.ts`), and the pure address-to-avatar mapping with easing and tests (`avatar/mapping.ts`) | done |
 | P3 | `AvatarView`: three.js and three-vrm, loaded only while the pane is open. Apply weights and eye bones after `vrm.update()`, on every primitive mesh. Skip shapes the model lacks. Dispose on unmount | |
 | P4 | Pane UI: thumbnails (`CameraView` in a compact form), pause, maximize. Only one WebGL view renders. The dialog does not take `viewHold` | |
 | P5 | Docs | |

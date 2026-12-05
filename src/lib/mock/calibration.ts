@@ -20,7 +20,8 @@ import type {
     LiveSnapshot,
     ParamSpec,
     Point,
-    Preset
+    Preset,
+    PreviewFrame
 } from '../api/types'
 import { applyEdit, defaultCalibration, domainRange, findItem } from '../state/calibration'
 
@@ -32,6 +33,38 @@ interface SnapshotChannel {
 }
 
 const SNAPSHOT_INTERVAL_MS = 1000 / 30
+
+/** What the page gives `subscribe_preview`. */
+interface PreviewChannel {
+    onmessage: (frame: PreviewFrame) => void
+}
+
+// A sample of the names the backend sends: every eye value and enough of the face to see it move
+const PREVIEW_NAMES = [
+    ...['Left', 'Right'].flatMap(side => ['X', 'Y', 'Lid', 'Brow', 'Squint'].map(axis => `${side}Eye${axis}`)),
+    'jawOpen',
+    'jawLeft',
+    'jawRight',
+    'cheekPuffLeft',
+    'cheekPuffRight',
+    'mouthSmileLeft',
+    'mouthSmileRight',
+    'mouthFunnel',
+    'mouthPucker',
+    'tongueOut'
+]
+
+/** Slow made-up motion: gaze and brow swing both ways, the lids blink, the face values rise and fall. */
+function previewValue(name: string, index: number, seconds: number): number {
+    if (name.endsWith('EyeX')) return 0.6 * Math.sin(seconds * 0.9)
+    if (name.endsWith('EyeY')) return 0.4 * Math.sin(seconds * 0.6)
+    if (name.endsWith('EyeBrow')) return Math.sin(seconds * 0.5)
+    if (name.endsWith('EyeLid')) return seconds % 4 < 0.2 ? 0 : 1
+    if (name.endsWith('EyeSquint')) return 0
+
+    // Each face value has its own phase, and rests most of the time
+    return Math.max(0, Math.sin(seconds * 0.8 + index * 1.7) * 1.4 - 0.4)
+}
 
 /** How long a finished job stays in the snapshots, like RESULT_HOLD_SEC in src-tauri. */
 const RESULT_HOLD_MS = 1000
@@ -180,6 +213,12 @@ export function createCalibrationHandlers(): Record<string, (args: Args) => unkn
     let watched: string | null = null
     let timer: ReturnType<typeof setInterval> | null = null
     let job: MockJob | null = null
+    let previewTimer: ReturnType<typeof setInterval> | null = null
+
+    const stopPreview = () => {
+        if (previewTimer !== null) clearInterval(previewTimer)
+        previewTimer = null
+    }
 
     const info: LayoutInfo = { layout: LAYOUT, warning: null, unavailableActions: [] }
 
@@ -341,6 +380,20 @@ export function createCalibrationHandlers(): Record<string, (args: Args) => unkn
             timer = setInterval(() => channel?.onmessage(snapshot(item, Date.now())), SNAPSHOT_INTERVAL_MS)
         },
         unwatch_calibration: stop,
+
+        subscribe_preview: args => {
+            const preview = args.channel as PreviewChannel
+
+            stopPreview()
+            previewTimer = setInterval(() => {
+                const seconds = Date.now() / 1000
+
+                preview.onmessage({ values: PREVIEW_NAMES.map((name, index) => previewValue(name, index, seconds)) })
+            }, SNAPSHOT_INTERVAL_MS)
+
+            return PREVIEW_NAMES
+        },
+        unsubscribe_preview: stopPreview,
 
         start_calibration_job: args => {
             // A finished job in its hold time no longer blocks a new one.
