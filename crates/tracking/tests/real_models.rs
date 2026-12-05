@@ -109,13 +109,13 @@ fn check_values(kind: ModelKind, out: &[CameraValues]) -> (f32, f32) {
             assert!(value.is_finite(), "{role:?} {key:?} is {value}");
 
             // NEXT's eyelid, brow and squeeze have no curves in some files, so their
-            // raw values can be larger than 1.
-            let range: RangeInclusive<f32> = if kind == ModelKind::EtvrNext
-                && matches!(key.item.as_str(), "eyelid" | "brow" | "squeeze")
-            {
-                -2.0..=256.0
-            } else {
-                -2.0..=2.0
+            // raw values can be larger than 1. The brow is then doubled around its
+            // rest (`2v - 1`), which doubles its bounds too.
+            let next = kind == ModelKind::EtvrNext;
+            let range: RangeInclusive<f32> = match key.item.as_str() {
+                "brow" if next => -5.0..=511.0,
+                "eyelid" | "squeeze" if next => -2.0..=256.0,
+                _ => -2.0..=2.0,
             };
 
             assert!(

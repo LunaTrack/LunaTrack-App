@@ -233,10 +233,10 @@ impl Adapter for NextAdapter {
                 .map(|(_, value)| *value);
 
             for (output, value) in eye_values {
-                let value = if output.def.item == "eyelid" {
-                    squeezed_lid(value, squeeze)
-                } else {
-                    value
+                let value = match output.def.item {
+                    "eyelid" => squeezed_lid(value, squeeze),
+                    "brow" => signed_brow(value),
+                    _ => value,
                 };
 
                 frame.set(output.def.item, output.def.side, output.def.axis, value);
@@ -258,9 +258,25 @@ fn squeezed_lid(lid: f32, squeeze: Option<f32>) -> f32 {
     }
 }
 
+/// The brow around its rest. NEXT's curve gives 0 for fully lowered, 0.5 at rest
+/// and 1 for fully raised; the signed axis wants rest at 0, raised above it and
+/// lowered below. A file without a curve has its rest elsewhere, which the
+/// brow's recenter measures.
+fn signed_brow(value: f32) -> f32 {
+    value * 2.0 - 1.0
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Curve, squeezed_lid};
+    use super::{Curve, signed_brow, squeezed_lid};
+
+    // The curve's rest, ends and middle land at the signed axis' rest and ends.
+    #[test]
+    fn the_brow_becomes_signed_around_its_rest() {
+        assert_eq!(signed_brow(0.0), -1.0);
+        assert_eq!(signed_brow(0.5), 0.0);
+        assert_eq!(signed_brow(1.0), 1.0);
+    }
 
     // No squeeze, or a squeeze that isn't a number, leaves the lid alone.
     #[test]

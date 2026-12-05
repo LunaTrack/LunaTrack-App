@@ -531,6 +531,79 @@ fn expression_on_a_signed_axis_keeps_its_center() {
     assert!((x.range[1] - 0.588).abs() < 0.02, "{:?}", x.range);
 }
 
+/// Sets the center of both brow sides.
+fn set_brow_center(rig: &mut Rig, center: f32) {
+    for side in ["left", "right"] {
+        rig.calibration
+            .items
+            .get_mut("brow")
+            .expect("brow")
+            .sides
+            .get_mut(side)
+            .expect(side)
+            .axes
+            .get_mut("level")
+            .expect("level")
+            .center = center;
+    }
+}
+
+#[test]
+fn brow_recenter_measures_the_rest() {
+    // Property: the brow is centerable, so a recenter takes its rest as the center.
+    let mut rig = Rig::new();
+    let (step, _) = rig.run_item("brow", JobKind::Recenter, |_| 0.2);
+    let calib = done(step);
+
+    for side in ["left", "right"] {
+        assert!((calib.sides[side].axes["level"].center - 0.2).abs() < 1e-5);
+    }
+}
+
+#[test]
+fn brow_expression_fits_each_side_from_the_rest() {
+    // Property: a centerable signed axis fits raised and lowered on their own,
+    // so raising further than lowering still lets a full lowering reach -1.
+    let mut rig = Rig::new();
+    set_brow_center(&mut rig, 0.1);
+
+    // From 0.4 below the rest to 0.8 above it, uniformly.
+    let (step, _) = rig.run_item("brow", JobKind::Expression, |t| {
+        0.1 - 0.4 + 1.2 * (t / EXPRESSION_SEC) as f32
+    });
+    let calib = done(step);
+    let level = &calib.sides["left"].axes["level"];
+
+    assert_eq!(level.center, 0.1);
+    assert!((level.range[0] + 0.376).abs() < 0.02, "{:?}", level.range);
+    assert!((level.range[1] - 0.776).abs() < 0.02, "{:?}", level.range);
+
+    let lowest = level.range[0];
+    assert!((level.map_simple(Domain::Signed, lowest) + 1.0).abs() < 1e-5);
+    assert_eq!(
+        level.map_simple(Domain::Signed, 0.0),
+        0.0,
+        "rest stays at 0"
+    );
+}
+
+#[test]
+fn brow_expression_keeps_the_side_it_did_not_move() {
+    // Property: a capture that only lowered fits the lowered side and leaves the
+    // raised end as it was, instead of saturating it.
+    let mut rig = Rig::new();
+    set_brow_center(&mut rig, 0.1);
+
+    let (step, _) = rig.run_item("brow", JobKind::Expression, |t| {
+        0.1 - 0.5 * (t / EXPRESSION_SEC) as f32
+    });
+    let calib = done(step);
+    let level = &calib.sides["left"].axes["level"];
+
+    assert!((level.range[0] + 0.49).abs() < 0.02, "{:?}", level.range);
+    assert_eq!(level.range[1], 1.0);
+}
+
 #[test]
 fn eyelid_needs_a_unit_axis_and_expression_does_not() {
     // Property: an eyelid job needs a unit axis, which gaze lacks, while an
@@ -587,7 +660,8 @@ fn kind_of(action: &Action) -> JobKind {
 #[test]
 fn default_layout_actions_are_the_expected_ones() {
     // Property: gaze keeps recenter and look-around, eyelid keeps its eyelid
-    // action, and every other item gets only the expression action.
+    // action, brow measures its rest before its expression, and every other item
+    // gets only the expression action.
     let layout = Layout::embedded();
     let actions_of = |id: &str| -> Vec<Action> { layout.item(id).expect("item").actions.clone() };
 
@@ -607,12 +681,22 @@ fn default_layout_actions_are_the_expected_ones() {
         }]
     );
 
+    assert_eq!(
+        actions_of("brow"),
+        [
+            Action::Recenter,
+            Action::AutoCalibrate {
+                method: AutoMethod::Expression
+            }
+        ]
+    );
+
     let expression = [Action::AutoCalibrate {
         method: AutoMethod::Expression,
     }];
     for item in layout
         .items()
-        .filter(|item| item.id != "gaze" && item.id != "eyelid")
+        .filter(|item| !["gaze", "eyelid", "brow"].contains(&item.id.as_str()))
     {
         assert_eq!(item.actions, expression, "{}", item.id);
     }
