@@ -9,7 +9,7 @@ use calib::{
     MapMode, MaxDivergence,
 };
 use lunatrack_lib::calibration::{
-    CalibrationEdit, CalibrationService, InputSource, LiveSnapshot, Runtime,
+    CalibrationEdit, CalibrationService, InputSource, LiveSnapshot, PreviewFrame, Runtime,
 };
 use tauri::ipc::{Channel, InvokeResponseBody};
 
@@ -362,6 +362,70 @@ fn watcher_gets_snapshots_with_the_job_result() {
             .iter()
             .any(|s| s.job_result.as_ref().is_some_and(|r| r.ok))
     );
+}
+
+/// Subscribes to the preview and collects its frames.
+fn watch_preview(service: &CalibrationService) -> (Vec<String>, Arc<Mutex<Vec<PreviewFrame>>>) {
+    let received = Arc::new(Mutex::new(Vec::<PreviewFrame>::new()));
+    let sink = Arc::clone(&received);
+
+    let names = service.subscribe_preview(Channel::new(move |body| {
+        if let InvokeResponseBody::Json(text) = body {
+            sink.lock()
+                .expect("lock")
+                .push(serde_json::from_str(&text).expect("frame json"));
+        }
+
+        Ok(())
+    }));
+
+    (names, received)
+}
+
+#[test]
+fn the_preview_runs_beside_the_item_watcher() {
+    // Property: the preview has its own subscription, gets one value per name, is
+    // held to 30 frames a second under a faster engine, and stops when told to.
+    let service = in_memory();
+    let mut runtime = service.runtime(7);
+    let snapshots = watch_gaze(&service);
+    let (names, frames) = watch_preview(&service);
+
+    let t = drive(&mut runtime, 0.0, 1.0);
+    let count = frames.lock().expect("lock").len();
+
+    assert!(!snapshots.lock().expect("lock").is_empty());
+    assert!((28..=31).contains(&count), "{count} frames in a second");
+
+    let last = frames
+        .lock()
+        .expect("lock")
+        .last()
+        .cloned()
+        .expect("a frame");
+    assert_eq!(last.values.len(), names.len());
+    assert!(last.values.iter().all(Option::is_some));
+    assert!(names.iter().any(|name| name == "jawOpen"));
+
+    service.unsubscribe_preview();
+    drive(&mut runtime, t, 0.5);
+
+    assert_eq!(frames.lock().expect("lock").len(), count);
+}
+
+#[test]
+fn the_preview_shows_nothing_for_idle_axes() {
+    // Property: an axis with no data has no value, never a stale or made-up one.
+    let service = in_memory();
+    let mut runtime = service.runtime_with_tracking(7, Box::new(calib::IdleSource::default()));
+    let (_, frames) = watch_preview(&service);
+
+    drive(&mut runtime, 0.0, 0.2);
+
+    let frames = frames.lock().expect("lock");
+    let last = frames.last().expect("a frame");
+
+    assert!(last.values.iter().all(Option::is_none));
 }
 
 #[test]

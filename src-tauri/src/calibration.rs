@@ -67,6 +67,9 @@ pub const DEFAULT_SIM_RATE_HZ: f32 = 30.0;
 /// its own time, so this only limits how late it can reach the filter.
 const TRACKING_POLL_HZ: f64 = 120.0;
 
+/// Most preview frames per second. The engine can tick faster than a view needs.
+const PREVIEW_MAX_HZ: f64 = 30.0;
+
 /// Seed of the synthetic source, so every run shows the same motion.
 const SYNTH_SEED: u64 = 0x5EED;
 
@@ -301,6 +304,26 @@ struct Watcher {
     channel: Channel<LiveSnapshot>,
 }
 
+/// What the preview receives: one value per name that [`CalibrationService::subscribe_preview`]
+/// returned, `None` while there is nothing to show.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewFrame {
+    /// The values, in the order of the names.
+    pub values: Vec<Option<f32>>,
+}
+
+/// Who receives the preview frames. Apart from the [`Watcher`], because the preview
+/// is on screen while an item is being watched.
+struct PreviewWatcher {
+    /// Distinguishes this subscription from a later one, as in [`Watcher`].
+    id: u64,
+    channel: Channel<PreviewFrame>,
+
+    /// The earliest time of the next frame.
+    next_due: f64,
+}
+
 /// The job that is running and what the snapshots say about it.
 struct ActiveJob {
     job: Job,
@@ -327,6 +350,9 @@ struct Inner {
     reset_items: BTreeSet<String>,
 
     watcher: Option<Watcher>,
+    preview: Option<PreviewWatcher>,
+
+    /// Ids of both kinds of subscription.
     next_watcher_id: u64,
     job: Option<ActiveJob>,
     recent: Option<RecentResult>,
@@ -409,6 +435,7 @@ impl CalibrationService {
                     undo: BTreeMap::new(),
                     reset_items: BTreeSet::new(),
                     watcher: None,
+                    preview: None,
                     next_watcher_id: 0,
                     job: None,
                     recent: None,
@@ -647,6 +674,30 @@ impl CalibrationService {
     /// Stops the snapshots; succeeds when nobody watches.
     pub fn unwatch(&self) {
         lock(&self.shared.inner).watcher = None;
+    }
+
+    /// Makes `channel` receive preview frames, replacing any earlier subscriber, and
+    /// returns the names of the values in each frame.
+    pub fn subscribe_preview(&self, channel: Channel<PreviewFrame>) -> Vec<String> {
+        let mut inner = lock(&self.shared.inner);
+        let id = inner.next_watcher_id;
+
+        inner.next_watcher_id += 1;
+        inner.preview = Some(PreviewWatcher {
+            id,
+            channel,
+            next_due: 0.0,
+        });
+
+        tracking::preview::names()
+            .into_iter()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// Stops the preview frames; succeeds when nobody receives them.
+    pub fn unsubscribe_preview(&self) {
+        lock(&self.shared.inner).preview = None;
     }
 
     /// Starts a job on `item` now.
@@ -972,7 +1023,7 @@ impl Runtime {
         let started = Instant::now();
         let shared = Arc::clone(&self.shared);
 
-        let (snapshot, watcher) = {
+        let (snapshot, watcher, preview) = {
             let mut guard = lock(&shared.inner);
             let inner = &mut *guard;
 
@@ -1025,10 +1076,34 @@ impl Runtime {
 
             let watcher = inner.watcher.as_ref().map(|w| (w.id, w.channel.clone()));
 
-            (snapshot, watcher)
+            let preview = inner
+                .preview
+                .as_mut()
+                .filter(|preview| t >= preview.next_due)
+                .map(|preview| {
+                    preview.next_due = skip_ahead(preview.next_due, 1.0 / PREVIEW_MAX_HZ, t);
+
+                    let frame = PreviewFrame {
+                        values: tracking::preview::values(&outputs),
+                    };
+
+                    (preview.id, preview.channel.clone(), frame)
+                });
+
+            (snapshot, watcher, preview)
         };
 
         // Sent outside the lock so a slow channel cannot stall the commands.
+        if let Some((id, channel, frame)) = preview
+            && channel.send(frame).is_err()
+        {
+            let mut inner = lock(&shared.inner);
+
+            if inner.preview.as_ref().is_some_and(|p| p.id == id) {
+                inner.preview = None;
+            }
+        }
+
         if let (Some(snapshot), Some((id, channel))) = (&snapshot, watcher)
             && channel.send(snapshot.clone()).is_err()
         {

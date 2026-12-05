@@ -43,11 +43,20 @@ fn round_period() -> Duration {
 }
 
 /// The key of each registry row, built once because an `AxisKey` allocates.
-static KEYS: LazyLock<Vec<AxisKey>> = LazyLock::new(|| {
+pub(crate) static KEYS: LazyLock<Vec<AxisKey>> = LazyLock::new(|| {
     AXES.iter()
         .map(|def| AxisKey::new(def.item, def.side, def.axis))
         .collect()
 });
+
+/// The value of an axis that is worth passing on: it counts only while the axis is
+/// active and it is a number.
+pub(crate) fn current(outputs: &Outputs, key: &AxisKey) -> Option<f32> {
+    outputs
+        .get(key)
+        .filter(|output| output.active && output.final_value.is_finite())
+        .map(|output| output.final_value)
+}
 
 /// Appends one OSC message holding one float: the address, NUL-padded to 4 bytes,
 /// then ",f" padded (",f\0\0"), then the big-endian float.
@@ -278,12 +287,8 @@ impl OscSender {
         let mut guard = lock(&self.shared.latest);
         let latest = &mut *guard;
 
-        // A value counts only while its axis is active and it is a number.
         for (value, key) in latest.values.iter_mut().zip(KEYS.iter()) {
-            *value = outputs
-                .get(key)
-                .filter(|output| output.active && output.final_value.is_finite())
-                .map(|output| output.final_value);
+            *value = current(outputs, key);
         }
 
         latest.seq = latest.seq.wrapping_add(1);

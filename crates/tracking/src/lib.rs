@@ -13,6 +13,7 @@ mod next;
 pub mod osc;
 pub mod player;
 pub mod preprocess;
+pub mod preview;
 pub mod recorder;
 pub mod recording;
 pub mod runtime;
