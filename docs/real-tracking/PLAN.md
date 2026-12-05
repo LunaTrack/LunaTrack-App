@@ -182,7 +182,7 @@ Work on `feature/real-tracking` in the PC repo only; no firmware change. Stop af
 - **Settings:** on/off (default off), host (default `127.0.0.1`), port (default 8888), prefix.
 - **Tests:** a test receiver decodes addresses and values, driven by Synth.
 
-### T7: Profiling and Auto
+### T7: Profiling and Auto (dropped: not planned)
 - `run_tracking_benchmark(slot)`: per usable provider and CPU thread count in 1, 2, 4: session load time, 20 warm-up runs discarded, 200 timed, on the newest real frame or fixed noise. Results: p50, p95, max, and thread CPU time per run, since freeing CPU during a game is the reason to use the GPU. Runs on the slot's worker while inference pauses, with progress. Stored per model and provider.
 - **Pace the timed runs like the cameras** (40 ms, or 20 ms for LEAP's two runs). T1 showed DirectML is several times slower paced than back to back, because the GPU drops its clocks between runs.
 - **Auto rule, per slot:** CPU if its p95 fits half a frame period (20 ms at 24.6 fps), otherwise GPU if faster, otherwise CPU. First use of a model benchmarks once. The user can rerun during a game, because a GPU under VR load behaves differently from an idle one, and can always choose manually.
