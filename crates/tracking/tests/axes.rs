@@ -116,7 +116,9 @@ fn osc_addresses_are_unique_and_well_formed() {
 
     for def in AXES {
         match def.osc {
-            OscOutput::Direct(address) | OscOutput::Positive(address) => add(address),
+            OscOutput::Direct(address)
+            | OscOutput::Positive(address)
+            | OscOutput::Negative(address) => add(address),
             OscOutput::Split { positive, negative } => {
                 add(positive);
                 add(negative);

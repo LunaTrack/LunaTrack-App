@@ -2,7 +2,9 @@
 
 use std::path::PathBuf;
 
-use calib::{AxisKey, RawFrame};
+use calib::{
+    AxisKey, Calibration, Engine, FilterMode, FilterSettings, FilterTuning, Layout, RawFrame,
+};
 use tracking::adapter::{CameraValues, Input, ModelKind, create, provided};
 use tracking::axes::{AXES, AxisSource, FaceValue};
 use tracking::frames::{CameraRole, FRAME_PIXELS, Pixels};
@@ -372,10 +374,11 @@ fn next_reads_channels_and_curves_in_order() {
 
     let tolerance = 0.02;
 
-    // Brow curve [100, 200] maps 150 to 0.5. Squeeze maps 50 to 50/255.
+    // Brow curve [100, 200] maps 150 to 0.5, the rest, which the signed brow puts at 0.
+    // Squeeze maps 50 to 50/255.
     assert_close(
-        value(&values, CameraRole::LeftEye, "brow", "left", "amount"),
-        0.5,
+        value(&values, CameraRole::LeftEye, "brow", "left", "level"),
+        0.0,
         tolerance,
         "left brow",
     );
@@ -401,10 +404,10 @@ fn next_reads_channels_and_curves_in_order() {
         "left gaze x",
     );
 
-    // Below the brow curve's first point, so 0.
+    // Below the brow curve's first point, so fully lowered: -1 on the signed brow.
     assert_close(
-        value(&values, CameraRole::RightEye, "brow", "right", "amount"),
-        0.0,
+        value(&values, CameraRole::RightEye, "brow", "right", "level"),
+        -1.0,
         tolerance,
         "right brow",
     );
@@ -539,4 +542,51 @@ fn short_output_fails_the_run() {
 
     assert!(adapter.run(&mut session, &input, &mut out).is_err());
     assert!(out.is_empty());
+}
+
+// A resting brow lowers nothing and a fully lowered one lowers all the way, from
+// NEXT's output through an uncalibrated engine to what OSC sends.
+#[test]
+fn next_brow_reaches_osc_as_a_lowering_amount() {
+    // The brow curve [100, 200] puts the rest at 150 and fully lowered at 100 or below.
+    let rest = uniform(150);
+    let lowered = uniform(50);
+
+    let values = run(
+        ModelKind::EtvrNext,
+        "next_stereo",
+        &eye_input(Some(&*rest), Some(&*lowered), [true, true]),
+    );
+
+    let layout = Layout::embedded();
+    let mut calibration = Calibration::default();
+    // Unfiltered, so one tick shows the mapped value.
+    calibration.global.filter_defaults = FilterSettings {
+        mode: FilterMode::None,
+        tuning: FilterTuning::Strength { value: 0.5 },
+    };
+    let calibration = calibration.resolve(&layout);
+    let mut engine = Engine::new(&layout);
+
+    for camera in &values {
+        engine.ingest(&camera.frame, 0.0, &calibration);
+    }
+    let outputs = engine.tick(0.0, &calibration);
+
+    let sent = |address: &str| {
+        let def = AXES
+            .iter()
+            .find(|def| def.item == "brow" && def.osc.messages(0.0).any(|(a, _)| a == address))
+            .expect("a brow row");
+        let key = AxisKey::new(def.item, def.side, def.axis);
+        let value = outputs.get(&key).expect("brow output").final_value;
+
+        def.osc
+            .messages(value)
+            .find(|(a, _)| *a == address)
+            .map(|(_, v)| v)
+    };
+
+    assert_close(sent("/LeftEyeBrow"), 0.0, 0.02, "resting brow");
+    assert_close(sent("/RightEyeBrow"), 1.0, 0.02, "lowered brow");
 }
