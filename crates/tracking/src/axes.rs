@@ -41,12 +41,35 @@ pub enum OscOutput {
     /// One address gets the value, with anything below zero sent as zero.
     Positive(&'static str),
 
+    /// One address gets the value's negative side as a positive amount, with
+    /// anything above zero sent as zero.
+    Negative(&'static str),
+
     /// Two addresses get one direction each, so neither is left holding an old
     /// value when the other takes over.
     Split {
         positive: &'static str,
         negative: &'static str,
     },
+}
+
+impl OscOutput {
+    /// The addresses and values one round sends for calibrated `value`.
+    pub fn messages(self, value: f32) -> impl Iterator<Item = (&'static str, f32)> {
+        let (first, second) = match self {
+            Self::Direct(address) => ((address, value), None),
+            Self::Positive(address) => ((address, value.max(0.0)), None),
+            Self::Negative(address) => ((address, (-value).max(0.0)), None),
+
+            // Both directions go out every round, so neither keeps an old value.
+            Self::Split { positive, negative } => (
+                (positive, value.max(0.0)),
+                Some((negative, (-value).max(0.0))),
+            ),
+        };
+
+        std::iter::once(first).chain(second)
+    }
 }
 
 /// One row of the registry.
@@ -77,6 +100,18 @@ const fn eye(
         domain,
         source: AxisSource::Eye { next, leap },
         osc: OscOutput::Direct(address),
+    }
+}
+
+/// A row for NEXT's brow on one side.
+const fn brow(side: &'static str, next: &'static str, address: &'static str) -> AxisDef {
+    AxisDef {
+        item: "brow",
+        side,
+        axis: "level",
+        domain: Domain::Signed,
+        source: AxisSource::Eye { next, leap: false },
+        osc: OscOutput::Negative(address),
     }
 }
 
@@ -178,24 +213,11 @@ pub const AXES: &[AxisDef] = &[
         true,
         "/RightEyeLid",
     ),
-    eye(
-        "brow",
-        "left",
-        "amount",
-        Domain::Unit,
-        "eyebrow_l",
-        false,
-        "/LeftEyeBrow",
-    ),
-    eye(
-        "brow",
-        "right",
-        "amount",
-        Domain::Unit,
-        "eyebrow_r",
-        false,
-        "/RightEyeBrow",
-    ),
+    // Brow is signed around its rest: raised is above zero, lowered below. The
+    // Babble module reads these addresses as a brow lowerer and has no input for a
+    // raised brow, so only the lowered side is sent.
+    brow("left", "eyebrow_l", "/LeftEyeBrow"),
+    brow("right", "eyebrow_r", "/RightEyeBrow"),
     // Squeeze is the EyeSquint address. No model gives a widen value, so nothing
     // is sent to EyeWiden.
     eye(

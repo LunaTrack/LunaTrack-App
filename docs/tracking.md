@@ -272,6 +272,9 @@ It's off by default, and the default target is `127.0.0.1:8888`.
 - **Addresses** come from the axis registry. A signed axis split in two sends both directions every
   round, so VRCFaceTracking never holds an old value. `squeeze` goes to `/…EyeSquint`, and
   `/…EyeWiden` isn't sent because no model gives it.
+- **Brow:** NEXT's brow is signed around its rest (raised above zero, lowered below), and its
+  recenter measures the rest. The module (4.0.0) reads `/…EyeBrow` as a brow lowerer with no input
+  for a raised brow, so only the lowered side is sent, as `0..1`; a resting or raised brow sends 0.
 - **Missing data:** only active axes are sent. Sending stops when nothing is active and resumes by
   itself. Nothing listening at the target is normal while VRCFaceTracking is closed, so it isn't
   shown as an error.

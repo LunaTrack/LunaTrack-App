@@ -203,28 +203,36 @@ fn wait_status(
 fn registry_addresses() -> BTreeSet<String> {
     AXES.iter()
         .flat_map(|def| match def.osc {
-            OscOutput::Direct(address) | OscOutput::Positive(address) => vec![address],
+            OscOutput::Direct(address)
+            | OscOutput::Positive(address)
+            | OscOutput::Negative(address) => vec![address],
             OscOutput::Split { positive, negative } => vec![positive, negative],
         })
         .map(str::to_owned)
         .collect()
 }
 
-// Property: a Direct row sends its value unchanged, a Positive row sends zero for a negative value, and a Split row sends each direction on its own address.
+// Property: a Direct row sends its value unchanged, a Positive row sends zero for a negative value, a Negative row sends
+// only the negative side as an amount, and a Split row sends each direction on its own address.
 #[test]
 fn each_row_sends_its_values_by_its_kind() {
     let receiver = Receiver::new();
     let sender = Running::new();
     sender.configure(settings_for(receiver.port()));
 
-    // Both directions of jaw_x, one per phase, and a Positive row with a negative value.
+    // Both directions of jaw_x, one per phase, a Positive row with a negative value,
+    // and a lowered and a raised brow.
     let first = outputs_of(&[
         ("gaze", "left", "x", 0.25, true),
         ("gaze", "right", "x", -0.25, true),
         ("jaw_z", "center", "z", -0.5, true),
         ("jaw_x", "center", "x", 0.5, true),
+        ("brow", "left", "level", -0.5, true),
+        ("brow", "right", "level", 0.5, true),
     ]);
     let wanted = [
+        "/LeftEyeBrow",
+        "/RightEyeBrow",
         "/LeftEyeX",
         "/RightEyeX",
         "/jawForward",
@@ -243,6 +251,14 @@ fn each_row_sends_its_values_by_its_kind() {
         "Positive clips a negative value"
     );
     assert_eq!(values["/jawRight"], 0.5, "+0.5 goes to the right of jaw_x");
+    assert_eq!(
+        values["/LeftEyeBrow"], 0.5,
+        "a lowered brow is sent as a lowering amount"
+    );
+    assert_eq!(
+        values["/RightEyeBrow"], 0.0,
+        "a raised brow can't be sent, so it lowers nothing"
+    );
     assert_eq!(
         values["/jawLeft"], 0.0,
         "+0.5 leaves the left of jaw_x at zero"

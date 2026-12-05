@@ -19,7 +19,7 @@ use byteorder::{BigEndian, ByteOrder};
 use calib::{AxisKey, Outputs};
 use serde::{Deserialize, Serialize};
 
-use crate::axes::{AXES, OscOutput};
+use crate::axes::AXES;
 
 /// Most send rounds per second. Cameras run at 25 to 60 fps, and every round is
 /// 60-odd datagrams, so more rounds would only add load.
@@ -569,15 +569,8 @@ impl Thread {
                 continue;
             };
 
-            match def.osc {
-                OscOutput::Direct(address) => link.send(prefix, address, value),
-                OscOutput::Positive(address) => link.send(prefix, address, value.max(0.0)),
-
-                // Both directions go out every round, so neither keeps an old value.
-                OscOutput::Split { positive, negative } => {
-                    link.send(prefix, positive, value.max(0.0));
-                    link.send(prefix, negative, (-value).max(0.0));
-                }
+            for (address, value) in def.osc.messages(value) {
+                link.send(prefix, address, value);
             }
         }
 

@@ -226,6 +226,7 @@ struct Target {
     side: String,
     axis: String,
     domain: Domain,
+    centerable: bool,
 
     /// Raw values with the time they were taken. The fits use medians and
     /// percentiles, which the noise doesn't move much.
@@ -726,7 +727,7 @@ impl Job {
                 }
                 JobKind::Expression => {
                     let mut values = values_of(&timed);
-                    let range = expression_fit(&mut values, target, params.center)?;
+                    let range = expression_fit(&mut values, target, params.center, params.range)?;
 
                     // Unit axes have no center; the range alone places the values.
                     if target.domain == Domain::Unit {
@@ -1104,6 +1105,7 @@ fn targets_where(item: &Item, keep: impl Fn(&Axis) -> bool) -> Vec<Target> {
                     side: side.id.clone(),
                     axis: axis.id.clone(),
                     domain: axis.domain,
+                    centerable: axis.centerable,
                     samples: Vec::new(),
                 })
         })
@@ -1178,7 +1180,17 @@ fn look_around_fit(values: &mut [f32], target: &Target) -> Result<(f32, [f32; 2]
 /// The range of an expression: the 2nd and 98th percentiles. A signed axis gets
 /// a symmetric range around its `center`, because a capture that moved only one
 /// way would otherwise saturate on the other side of the map.
-fn expression_fit(values: &mut [f32], target: &Target, center: f32) -> Result<[f32; 2], String> {
+///
+/// A centerable signed axis (the brow) has its rest measured by the recenter, so
+/// each side is fitted on its own from the rest; a side the capture didn't move
+/// keeps its `current` end. Raising further than lowering then can't stop the
+/// lowered side from reaching its end.
+fn expression_fit(
+    values: &mut [f32],
+    target: &Target,
+    center: f32,
+    current: [f32; 2],
+) -> Result<[f32; 2], String> {
     if values.len() < MIN_LOOK_AROUND_SAMPLES {
         return Err("not enough samples".to_owned());
     }
@@ -1190,6 +1202,19 @@ fn expression_fit(values: &mut [f32], target: &Target, center: f32) -> Result<[f
 
     let (movement, range) = match target.domain {
         Domain::Unit => (high - low, [low, high]),
+        Domain::Signed if target.centerable => {
+            let below = center - low;
+            let above = high - center;
+            let moved = |reach: f32| reach >= MIN_EXPRESSION_SPAN;
+
+            (
+                below.max(above),
+                [
+                    if moved(below) { -below } else { current[0] },
+                    if moved(above) { above } else { current[1] },
+                ],
+            )
+        }
         Domain::Signed => {
             let reach = (low - center).abs().max((high - center).abs());
 

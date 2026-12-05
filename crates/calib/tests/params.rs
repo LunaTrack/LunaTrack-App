@@ -386,3 +386,30 @@ fn lid_by_gaze_is_repaired_and_left_out_when_absent() {
     let written = serde_json::to_value(&sides["right"]).expect("write");
     assert!(written.get("lidByGaze").is_none());
 }
+
+#[test]
+fn an_old_unit_brow_calibration_is_not_read_as_signed() {
+    // Property: the brow was a unit `amount` axis. Its stored range would flip the
+    // sign of a signed map, so the signed brow is a new axis that starts from the
+    // defaults, whatever the old one held.
+    let stored = serde_json::json!({
+        "items": {
+            "brow": {
+                "sides": {
+                    "left": { "axes": { "amount": { "range": [0.3, 0.8] } } },
+                    "right": { "axes": { "amount": { "range": [0.2, 0.9] } } }
+                }
+            }
+        }
+    });
+    let calibration: Calibration = serde_json::from_value(stored).expect("stored calibration");
+    let resolved = calibration.resolve(&Layout::embedded());
+
+    for side in ["left", "right"] {
+        assert_eq!(
+            resolved.items["brow"].sides[side].axes["level"],
+            AxisParams::default_for(Domain::Signed).normalized_for(Domain::Signed),
+            "{side}"
+        );
+    }
+}
