@@ -188,7 +188,7 @@ Work on `feature/real-tracking` in the PC repo only; no firmware change. Stop af
 - **Auto rule, per slot:** CPU if its p95 fits half a frame period (20 ms at 24.6 fps), otherwise GPU if faster, otherwise CPU. First use of a model benchmarks once. The user can rerun during a game, because a GPU under VR load behaves differently from an idle one, and can always choose manually.
 - **UI:** a **Measure performance** button and results table per panel.
 
-### T8: Guide and hardening
+### T8: Guide and hardening (deferred: no tracking features; merged to main without it)
 - `docs/tracking.md`: architecture and profiling numbers.
 - User guide `docs/tracking-models.md`:
   - compatible types, exact tested upstream versions, where to download
