@@ -1,4 +1,4 @@
-# Eye widen and look-down lid plan (W0-W4d done; W5 next)
+# Eye widen and look-down lid plan (W0-W4d done; W5 in progress)
 
 ## Context
 
@@ -363,6 +363,39 @@ Plan:
   the eyelid steps for a `vr` eyelid job (only gaze jobs use the headset texts and whole-job countdown), a VR countdown
   hint, `VrCalibration` type, mock.
 - Not tested in a headset yet: the W5 live test covers it.
+
+#### W5 in progress (2026-12-06)
+
+- Stale docs fixed: `real-tracking/PLAN.md` (EyeWiden now sent), `EYE_POSTPROCESS_PLAN.md` (widen done later).
+  `docs/frontend.md` has no eye settings or overlay section, so nothing was added there.
+- The user re-ran the gaze Auto calibration and the VR eyelid job. Saved left model: up 0.40, **down 0.036**, side
+  0.127, downReach −1.17; eyelid closed 0.122, open 0.421, wide 0.545 (1.30 times open); dead zone set to 0.5.
+  The down slope came out near 0, the reverse of the clips (about 0.22 up, 0.5 down), so looking down isn't
+  corrected. Cause unknown; the fit's own samples are needed (a recording made during a gaze Auto calibration).
+- The `2_*` clips don't match the new gaze fit (straight relaxed maps to about (−0.41, −0.15)), so replaying them
+  through it says nothing about live behaviour.
+- Caveat on the W4c replay table: its model was fitted in Python from the clips' `gaze_x/gaze_y` (after the curve),
+  while the app fits the gaze before the curve (`lid::model_gaze`). Its "lowest dot 0.92" shows the model shape
+  works, not what the app's fit gives. A `--fit-lid` flag in `replay_eval` that calls `calib::lid::fit` on
+  (raw lid, model gaze) would give the app's numbers.
+- `replay_eval --fit-lid` added: fits the model with `calib::lid::fit` on the frames with a gaze and prints the lid's
+  ratio to the open level at its gaze, and the widen, in a 3×3 gaze grid.
+- Second round (user re-ran gaze Auto and the VR eyelid job, and recorded the gaze Auto run as
+  `rec-20261206-220526.ltrec`): saved model up 0.27, down 0.21, side 0.086, reach −0.93; the tool's refit on the
+  recording gives up 0.25, down 0.27, side 0.077, so the app's fit is sound. Eyelid closed 0.122, open 0.558, wide
+  0.601: the wide step is only **1.077 times open** (the `2_*` clips gave 1.136); dead zone 0.5, so widen starts at
+  1.039.
+- User report: widen goes high looking into the corners (up or down and to a side). Lid over the open level at the
+  gaze, relaxed frames of the calibration recording, by gaze radius (p50 / p90 / p98): under 0.25: 1.01 / 1.04 /
+  1.05; 0.5–0.75: 0.97 / 1.05 / 1.13; 0.75–1.0: 0.94 / 1.06 / 1.11; 1.0–1.25: 1.00 / 1.08 / 1.13. The model's
+  error grows away from the middle, and even straight ahead the relaxed lid reaches 1.05, above where the widen
+  starts. The wide step (7.7%) barely clears the relaxed noise (5%).
+- Fix (user decision 2026-12-06, both): (A) the widen span moves up by 0.08 of open per unit of held gaze past
+  0.25 (`WIDEN_MARGIN_PER_GAZE`, `engine.rs`); (B) the eyelid job saves the open window's 95th percentile as
+  `openCeiling`, and the widen never starts below it (span at least 0.03 wide). Replay of the calibration
+  recording, relaxed frames with widen above 0.3: gaze 0.5–0.75 7% → 5%, 0.75–1.0 13% → 1%, 1.0–1.25 9% → 0%,
+  past 1.25 18% → 0%. (B) needs a new eyelid run; the saved calibration has no ceiling yet. Tests: `widen.rs`
+  (corner margin, ceiling), `jobs.rs` (ceiling saved).
 
 ### W5. Docs and live test
 - Docs: `docs/calibration.md` (eyelid job with the wide phase; widen axis and the derived flag; lid model section

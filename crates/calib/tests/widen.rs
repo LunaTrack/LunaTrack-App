@@ -188,7 +188,7 @@ fn the_gaze_correction_comes_first() {
     assert!(widen.final_value < 1e-4, "{widen:?}");
 
     let (_, widen) = left_after(&plain, &frames);
-    assert!(widen.final_value > 0.2, "{widen:?}");
+    assert!(widen.final_value > 0.1, "{widen:?}");
 }
 
 #[test]
@@ -212,8 +212,9 @@ fn looking_down_the_widen_is_against_the_lower_open_level() {
         .expect("gaze")
         .lid_by_gaze = Some(model);
 
-    // Open here is 0.5 * (1 - 0.4 * 0.5) = 0.4, wide 0.4 * 1.4 = 0.56, and the dead
-    // zone ends at 0.4 * 1.1 = 0.44.
+    // Open here is 0.5 * (1 - 0.4 * 0.5) = 0.4. At gaze 0.5 the span moves up by
+    // 0.08 * 0.25 = 0.02 of open, so the dead zone ends at 0.4 * 1.12 = 0.448 and the
+    // widen is full at 0.4 * 1.42 = 0.568.
     let (openness, widen) = left_after(&calibration, &vec![frame(0.4, 0.4, down); 10]);
     assert!((openness.final_value - 1.0).abs() < 1e-4, "{openness:?}");
     assert_eq!(widen.final_value, 0.0);
@@ -224,11 +225,60 @@ fn looking_down_the_widen_is_against_the_lower_open_level() {
         0.0
     );
     assert_eq!(
-        left_after(&calibration, &vec![frame(0.56, 0.56, down); 10])
+        left_after(&calibration, &vec![frame(0.57, 0.57, down); 10])
             .1
             .final_value,
         1.0
     );
+}
+
+#[test]
+fn away_from_the_middle_the_widen_needs_more() {
+    // Property: the lid model misses more away from the middle, so the span moves up
+    // with the gaze: 0.08 of open per unit past 0.25. A lid a little wide reads as
+    // widen straight ahead but not in a corner; a clearly wide lid still does.
+    let calibration = with_wide(calibration(), 0.7);
+    let widen_at = |lid: f32, gaze: [f32; 2]| {
+        left_after(&calibration, &vec![frame(lid, lid, Some(gaze)); 10])
+            .1
+            .final_value
+    };
+    let corner = [0.9, 0.9];
+
+    // Straight ahead the span is 0.55 to 0.7; in the corner (gaze 1.27) it moves up by
+    // 0.5 * 0.08 * 1.02 = 0.041.
+    assert!(widen_at(0.6, [0.0, 0.0]) > 0.2);
+    assert!(widen_at(0.6, corner) < 0.05);
+    assert_eq!(widen_at(0.75, corner), 1.0);
+}
+
+#[test]
+fn the_widen_starts_above_the_relaxed_ceiling() {
+    // Property: the widen never starts below what a relaxed open eye reached in the
+    // eyelid job, whatever the dead zone; with a ceiling at or past wide the span is
+    // still 3% of open wide.
+    let mut calibration = with_wide(calibration(), 0.7);
+    calibration.eye.widen_dead_zone = 0.0;
+    let set_ceiling = |calibration: &mut Calibration, ceiling: f32| {
+        for side in ["left", "right"] {
+            calibration
+                .items
+                .get_mut("eyelid")
+                .and_then(|item| item.sides.get_mut(side))
+                .expect("side")
+                .open_ceiling = Some(ceiling);
+        }
+    };
+
+    assert!(left_widen(&calibration, 0.55) > 0.1);
+
+    set_ceiling(&mut calibration, 0.56);
+    assert_eq!(left_widen(&calibration, 0.55), 0.0);
+    assert!((left_widen(&calibration, 0.63) - 0.5).abs() < 1e-4);
+
+    set_ceiling(&mut calibration, 0.8);
+    assert_eq!(left_widen(&calibration, 0.8), 0.0);
+    assert_eq!(left_widen(&calibration, 0.815), 1.0);
 }
 
 #[test]

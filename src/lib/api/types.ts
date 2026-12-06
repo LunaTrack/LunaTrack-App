@@ -506,6 +506,8 @@ export interface SideCalib {
     gazeCheck?: GazeCheck | null
     /** Eyelid sides only: the raw lid level when the eye is opened wide, from the eyelid job; absent uses a fallback. */
     wide?: number | null
+    /** Eyelid sides only: the raw lid a relaxed open eye reached in the eyelid job; the widen never starts below it. */
+    openCeiling?: number | null
 }
 
 /** How far one eye's gaze landed from the check dots, through the whole calibration (`calib::GazeCheck`). */

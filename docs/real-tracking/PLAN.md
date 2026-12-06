@@ -177,7 +177,7 @@ Work on `feature/real-tracking` in the PC repo only; no firmware change. Stop af
 
 ### T6: OSC output (done; not yet tried with VRCFaceTracking)
 - Encoder in `osc.rs`: address, `,f`, big-endian float, via `byteorder`.
-- Addresses from the registry. Split axes send both sides every tick (`max(x, 0)`, `max(-x, 0)`), so VRCFT never holds an old value. `squeeze` goes to `/…EyeSquint`; `/…EyeWiden` isn't sent because no model provides it.
+- Addresses from the registry. Split axes send both sides every tick (`max(x, 0)`, `max(-x, 0)`), so VRCFT never holds an old value. `squeeze` goes to `/…EyeSquint`; `/…EyeWiden` wasn't sent at first because no model provides it; since `feature/eye-widen` it carries the eyelid's derived widen (`EYE_WIDEN_PLAN.md`).
 - `Runtime::tick` publishes `final` values and the mask to a latest-value slot, and `tracking-output` sends, so UDP never adds engine jitter. Only active axes are sent. Sending stops when nothing is active, and resumes on its own.
 - **Settings:** on/off (default off), host (default `127.0.0.1`), port (default 8888), prefix.
 - **Tests:** a test receiver decodes addresses and values, driven by Synth.

@@ -40,6 +40,19 @@ const LID_OPEN_ENOUGH: f32 = 0.6;
 /// How far each new gaze sample moves the held gaze, 0 to 1.
 const HELD_GAZE_STEP: f32 = 0.3;
 
+/// The widen's span moves up by this share of the open level per unit of held gaze
+/// past [`WIDEN_MARGIN_FROM`]. The lid model misses more away from the middle: a
+/// relaxed lid read up to 1.05 times its predicted open level straight ahead, but 1.11
+/// to 1.13 at gaze 0.5 to 1.25 (LEAP, 2026-12-06), which read as widen in the corners.
+const WIDEN_MARGIN_PER_GAZE: f32 = 0.08;
+
+/// Gaze distance from the middle up to which the widen needs no extra margin.
+const WIDEN_MARGIN_FROM: f32 = 0.25;
+
+/// Narrowest widen span, as a share of the open level, when the relaxed ceiling
+/// pushes its start up to the wide level.
+const MIN_WIDEN_SPAN: f32 = 0.03;
+
 /// How long a left/right weight takes to rise back to 1, in seconds. A drop is at
 /// once, so a wink isn't delayed. The rise keeps the weight from flickering at the edge.
 const WEIGHT_RISE_SEC: f64 = 0.2;
@@ -266,6 +279,10 @@ struct Slot {
     /// Widen only: the span `[lo, hi]` of the lid's ratio to the open level over which
     /// the widen rises from 0 to 1, or `None` while the widen is off.
     widen_span: Option<[f32; 2]>,
+
+    /// Eyelids and their widen: how far the widen's span moves up at the eye's gaze,
+    /// as a share of the open level ([`WIDEN_MARGIN_PER_GAZE`]). 0 elsewhere.
+    widen_margin: f32,
 }
 
 impl Slot {
@@ -356,8 +373,10 @@ impl Slot {
     /// The step comes after the filter: a step before it would turn noise around the
     /// dead zone's end into widen that the filter can only average upward.
     fn widen(&self, ratio: f32) -> f32 {
+        let margin = self.widen_margin;
+
         self.widen_span
-            .map_or(0.0, |[lo, hi]| smoothstep(lo, hi, ratio))
+            .map_or(0.0, |[lo, hi]| smoothstep(lo + margin, hi + margin, ratio))
     }
 
     /// Maps sample `x` that arrived at time `t`, corrected from `source`, feeds it to
@@ -516,6 +535,7 @@ impl Engine {
                         active: true,
                         source,
                         widen_span: None,
+                        widen_margin: 0.0,
                     });
                 }
             }
@@ -648,6 +668,7 @@ impl Engine {
     ) {
         let (params, _) = params_of(calibration, key);
         let open_factor = self.slots[source].open_factor;
+        let widen_margin = self.slots[source].widen_margin;
 
         for slot in self
             .slots
@@ -661,6 +682,7 @@ impl Engine {
             let fallback = Arc::clone(&slot.fallback);
 
             slot.open_factor = open_factor;
+            slot.widen_margin = widen_margin;
             slot.widen_span = widen_span(calibration, key, params.unwrap_or(&fallback));
             slot.ingest(raw, x, t, &calibration.global, params, MapMode::Simple);
         }
@@ -774,23 +796,27 @@ impl Engine {
             let own = self.lids[side];
             let other = self.lids[1 - side];
 
-            let factor = match (model, own.held_gaze) {
-                (Some(model), Some(gaze)) => {
-                    // Both eyes look up and down together, and the more open one sees
-                    // its pupil better, so the vertical gaze comes from that one.
-                    let vertical = match (other.held_gaze, other.openness, own.openness) {
-                        (Some(other_gaze), Some(theirs), Some(mine)) if theirs > mine => {
-                            other_gaze[1]
-                        }
-                        _ => gaze[1],
-                    };
+            // Both eyes look up and down together, and the more open one sees its pupil
+            // better, so the vertical gaze comes from that one.
+            let gaze = own.held_gaze.map(|gaze| {
+                let vertical = match (other.held_gaze, other.openness, own.openness) {
+                    (Some(other_gaze), Some(theirs), Some(mine)) if theirs > mine => other_gaze[1],
+                    _ => gaze[1],
+                };
 
-                    model.factor([gaze[0], vertical])
-                }
+                [gaze[0], vertical]
+            });
+
+            let factor = match (model, gaze) {
+                (Some(model), Some(gaze)) => model.factor(gaze),
                 _ => 1.0,
             };
+            let margin = gaze.map_or(0.0, |[x, y]| {
+                WIDEN_MARGIN_PER_GAZE * (x.hypot(y) - WIDEN_MARGIN_FROM).max(0.0)
+            });
 
             self.slots[lid_index].open_factor = factor;
+            self.slots[lid_index].widen_margin = margin;
         }
     }
 
@@ -900,9 +926,10 @@ fn params_of<'a>(calibration: &'a Calibration, key: &AxisKey) -> (Option<&'a Axi
 /// openness at `key` with calibration `params`; `None` while the widen is off or the
 /// span makes no sense.
 ///
-/// It starts past the dead zone above the open level and ends at the side's measured
-/// wide level, or at [`FALLBACK_WIDE_RATIO`] times open when there is none or it is
-/// below [`MIN_WIDE_RATIO`] times open.
+/// It starts past the dead zone above the open level, and no lower than the side's
+/// relaxed ceiling, and ends at the side's measured wide level, or at
+/// [`FALLBACK_WIDE_RATIO`] times open when there is none or it is below
+/// [`MIN_WIDE_RATIO`] times open. The eye's gaze moves both ends up (`widen_margin`).
 fn widen_span(calibration: &Calibration, key: &AxisKey, params: &AxisParams) -> Option<[f32; 2]> {
     let eye = &calibration.eye;
     if !eye.widen {
@@ -929,7 +956,16 @@ fn widen_span(calibration: &Calibration, key: &AxisKey, params: &AxisParams) -> 
         return None;
     }
 
-    Some([1.0 + eye.widen_dead_zone * (wide - 1.0), wide])
+    // The widen never starts below what a relaxed open eye reached in the eyelid job.
+    let ceiling = calibration
+        .items
+        .get(&key.item)
+        .and_then(|item| item.sides.get(&key.side))
+        .and_then(|side| side.open_ceiling)
+        .map_or(1.0, |ceiling| ceiling / open);
+    let lo = (1.0 + eye.widen_dead_zone * (wide - 1.0)).max(ceiling);
+
+    Some([lo, wide.max(lo + MIN_WIDEN_SPAN)])
 }
 
 /// Where the eye stage's gaze and lid axes are, if the layout has all of them.

@@ -6,6 +6,7 @@
 //! cargo run --release -p tracking --example replay_eval -- <recording.ltrec> <model.onnx>
 //!     [--kind leap|next] [--full] [--dml]
 //!     [--calibration <calibration.json>] [--lid closed,open[,wide]] [--dead-zone 0.25] [--csv <out.csv>]
+//!     [--fit-lid]
 //! ```
 //!
 //! Each eye is cropped as it was while recording (the header's crops, then each change),
@@ -16,6 +17,11 @@
 //! after the clamp, and the engine's eye widen are printed too. `--lid` replaces the
 //! eyelid range (and wide level) of both sides, so stale saved levels don't skew the
 //! numbers, and `--dead-zone` replaces the saved widen dead zone.
+//!
+//! `--fit-lid` fits the lid-by-gaze model on the recording's frames with a gaze, as the
+//! app does (`calib::lid::fit` on the raw lid and the model's gaze), and prints it next
+//! to the saved one, with the lid's ratio to the open level at its gaze and the widen
+//! in a 3×3 grid of the gaze, under the saved model and the fitted one.
 
 use std::collections::BTreeSet;
 use std::fs::{self, File};
@@ -71,6 +77,29 @@ struct Args {
     /// Write one row per eye frame to this CSV file. Needs `--calibration`.
     #[arg(long, requires = "calibration")]
     csv: Option<PathBuf>,
+
+    /// Fit the lid-by-gaze model on the recording and show how the lid and the widen
+    /// read across the gaze. Needs `--calibration`.
+    #[arg(long, requires = "calibration")]
+    fit_lid: bool,
+}
+
+/// Where the 3×3 grid splits the model's gaze on each axis.
+const GRID_EDGE: f32 = 0.35;
+
+/// The grid cell of a model gaze: column (left, middle, right), row (up, middle, down).
+fn cell(gaze: [f32; 2]) -> (usize, usize) {
+    let band = |value: f32| {
+        if value < -GRID_EDGE {
+            0
+        } else if value > GRID_EDGE {
+            2
+        } else {
+            1
+        }
+    };
+
+    (band(gaze[0]), 2 - band(gaze[1]))
 }
 
 /// What one eye gave over the recording.
@@ -94,6 +123,9 @@ struct EngineSeries {
     lid_value: Vec<f32>,
     lid_final: Vec<f32>,
     widen: Vec<f32>,
+
+    /// Frames with a gaze: the raw lid, the model's gaze and the widen, for `--fit-lid`.
+    fit: Vec<(f32, [f32; 2], f32)>,
 }
 
 /// One eye's lid levels in raw units; `wide` is `None` where the engine uses its fallback.
@@ -232,13 +264,37 @@ impl EngineRun {
                 continue;
             }
 
-            self.record(t, index, &outputs)?;
+            // The engine holds a refused gaze, so only a frame's own gaze counts for the fit.
+            let has_gaze = camera
+                .frame
+                .get(&AxisKey::new("gaze", SIDES[index], "x"))
+                .is_some();
+
+            self.record(t, index, &outputs, has_gaze)?;
         }
 
         Ok(())
     }
 
-    fn record(&mut self, t: f64, index: usize, outputs: &Outputs) -> std::io::Result<()> {
+    /// The gaze the lid model reads on `side`, from the outputs' corrected gaze.
+    fn model_gaze(&self, side: &str, outputs: &Outputs) -> Option<[f32; 2]> {
+        let params = self.calibration.items.get("gaze")?.sides.get(side)?;
+        let axis = |name: &str| {
+            let corrected = outputs.get(&AxisKey::new("gaze", side, name))?.corrected;
+
+            Some(calib::lid::model_gaze(params.axes.get(name)?, corrected))
+        };
+
+        Some([axis("x")?, axis("y")?])
+    }
+
+    fn record(
+        &mut self,
+        t: f64,
+        index: usize,
+        outputs: &Outputs,
+        has_gaze: bool,
+    ) -> std::io::Result<()> {
         let side = SIDES[index];
         let get = |item: &str, axis: &str| outputs.get(&AxisKey::new(item, side, axis)).copied();
         let (Some(gaze_x), Some(gaze_y), Some(lid), Some(widen)) = (
@@ -254,7 +310,16 @@ impl EngineRun {
         let factor = levels.factor(lid.raw, lid.centered);
         let widen = widen.final_value;
 
+        let model_gaze = if has_gaze {
+            self.model_gaze(side, outputs)
+        } else {
+            None
+        };
+
         let series = &mut self.series[index];
+        if let Some(gaze) = model_gaze {
+            series.fit.push((lid.raw, gaze, widen));
+        }
         series.gaze_x.push(gaze_x.final_value);
         series.gaze_y.push(gaze_y.final_value);
         series.factor.extend(factor);
@@ -282,6 +347,99 @@ impl EngineRun {
         }
 
         Ok(())
+    }
+
+    /// The fitted model next to the saved one, and the lid ratio and widen by gaze.
+    fn print_fit(&self) {
+        for (index, series) in self.series.iter().enumerate() {
+            if series.fit.is_empty() {
+                continue;
+            }
+
+            let side = SIDES[index];
+            let saved = self
+                .calibration
+                .items
+                .get("gaze")
+                .and_then(|item| item.sides.get(side))
+                .and_then(|side| side.lid_by_gaze);
+            let samples: Vec<(f32, [f32; 2])> = series
+                .fit
+                .iter()
+                .map(|&(lid, gaze, _)| (lid, gaze))
+                .collect();
+            let fitted = calib::lid::fit(&samples);
+
+            println!("\n{side} lid model, {} frames with a gaze", samples.len());
+            println!("  saved  {saved:?}");
+            println!("  fitted {fitted:?}");
+
+            let open = self.levels[index].open;
+            let mut blinks_out: Vec<f32> = samples.iter().map(|(lid, _)| *lid).collect();
+            blinks_out.sort_by(f32::total_cmp);
+            let floor = percentile(&blinks_out, 0.5) * calib::lid::BLINK_SHARE;
+
+            for (name, model) in [("saved", saved), ("fitted", fitted)] {
+                let Some(model) = model else {
+                    continue;
+                };
+
+                // Median ratio of the lid to the open level at its gaze, per cell; 1 is open.
+                let mut cells: Vec<Vec<f32>> = vec![Vec::new(); 9];
+                for &(lid, gaze) in samples.iter().filter(|(lid, _)| *lid >= floor) {
+                    let (column, row) = cell(gaze);
+
+                    cells[row * 3 + column].push(lid / (open * model.factor(gaze)));
+                }
+
+                println!(
+                    "  lid / open at the gaze, {name} model (p50, frames); rows up, middle, down:"
+                );
+                for row in 0..3 {
+                    let line: Vec<String> = (0..3)
+                        .map(|column| {
+                            let mut values = cells[row * 3 + column].clone();
+                            values.sort_by(f32::total_cmp);
+
+                            if values.is_empty() {
+                                "      -      ".to_owned()
+                            } else {
+                                format!("{:>6.3} ({:>4})", percentile(&values, 0.5), values.len())
+                            }
+                        })
+                        .collect();
+                    println!("    {}", line.join("  "));
+                }
+            }
+
+            // What the app sent with the saved calibration.
+            let mut cells: Vec<Vec<f32>> = vec![Vec::new(); 9];
+            for &(_, gaze, widen) in series.fit.iter().filter(|(lid, _, _)| *lid >= floor) {
+                let (column, row) = cell(gaze);
+
+                cells[row * 3 + column].push(widen);
+            }
+            println!("  widen with the saved calibration (p50 / p90):");
+            for row in 0..3 {
+                let line: Vec<String> = (0..3)
+                    .map(|column| {
+                        let mut values = cells[row * 3 + column].clone();
+                        values.sort_by(f32::total_cmp);
+
+                        if values.is_empty() {
+                            "     -     ".to_owned()
+                        } else {
+                            format!(
+                                "{:.2} / {:.2}",
+                                percentile(&values, 0.5),
+                                percentile(&values, 0.9)
+                            )
+                        }
+                    })
+                    .collect();
+                println!("    {}", line.join("  "));
+            }
+        }
     }
 
     fn print(&self) {
@@ -475,6 +633,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             csv.flush()?;
         }
         engine.print();
+
+        if args.fit_lid {
+            engine.print_fit();
+        }
     }
 
     Ok(())

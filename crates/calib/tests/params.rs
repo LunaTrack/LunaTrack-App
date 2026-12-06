@@ -123,6 +123,7 @@ fn resolve_keeps_unknown_entries() {
                 gaze_fit: None,
                 gaze_check: None,
                 wide: None,
+                open_ceiling: None,
             },
         );
 

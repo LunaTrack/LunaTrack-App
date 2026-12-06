@@ -265,6 +265,12 @@ pub struct SideCalib {
     /// the open level.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub wide: Option<f32>,
+
+    /// On an eyelid side: the raw lid a relaxed open eye reached (the open window's
+    /// 95th percentile) in the eyelid job. The widen never starts below it, whatever
+    /// the dead zone, so a person's own lid noise doesn't read as widen.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub open_ceiling: Option<f32>,
 }
 
 /// Allowed range of the max divergence value, in the item's own units.
@@ -471,6 +477,7 @@ impl ItemCalib {
             side.gaze_fit = side.gaze_fit.and_then(GazeFit::normalized);
             side.gaze_check = side.gaze_check.take().and_then(GazeCheck::normalized);
             side.wide = side.wide.filter(|wide| wide.is_finite());
+            side.open_ceiling = side.open_ceiling.filter(|ceiling| ceiling.is_finite());
         }
 
         self

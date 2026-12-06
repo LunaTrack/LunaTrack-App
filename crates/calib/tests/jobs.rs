@@ -362,6 +362,7 @@ fn eyelid_measures_the_wide_level() {
         assert!((side.axes["openness"].range[0] - 0.1).abs() < 1e-6);
         assert!((side.axes["openness"].range[1] - 0.5).abs() < 1e-6);
         assert!((side.wide.expect("wide") - 0.6).abs() < 1e-6);
+        assert!((side.open_ceiling.expect("ceiling") - 0.5).abs() < 1e-6);
         assert!(
             !side.axes.contains_key("widen"),
             "a derived axis is not measured"

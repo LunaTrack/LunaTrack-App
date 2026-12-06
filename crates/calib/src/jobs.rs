@@ -52,6 +52,10 @@ pub const EYELID_CLOSED_MEASURE_SEC: f64 = 2.0;
 /// closure gave 0.76).
 pub const MAX_CLOSED_SHARE: f32 = 0.6;
 
+/// Percentile of the open window that gives the relaxed ceiling (`open_ceiling`): how
+/// high a relaxed open eye reads, short of the rare outlier.
+pub const OPEN_CEILING_PERCENTILE: f32 = 0.95;
+
 /// Smallest wide level, as a multiple of the open level, that counts as measured.
 /// A smaller one is noise, and the widen keeps its fallback (the engine treats a
 /// stored one the same way).
@@ -766,7 +770,7 @@ impl Job {
                     params.range = range;
                 }
                 JobKind::Eyelid => {
-                    let (range, wide) = self.eyelid_fit(&timed, target)?;
+                    let (range, wide, ceiling) = self.eyelid_fit(&timed, target)?;
 
                     params.center = 0.0;
                     params.range = range;
@@ -774,6 +778,7 @@ impl Job {
                     // A wide level from an older run belongs to the old range, so it
                     // goes even when this run didn't measure a new one.
                     side.wide = wide;
+                    side.open_ceiling = Some(ceiling);
                     if wide.is_none() {
                         notes.push(format!(
                             "the {} eye didn't seem to open wide, so its widen uses the default level",
@@ -992,18 +997,20 @@ impl Job {
         }
     }
 
-    /// The closed and open values of an eyelid, as the `[closed, open]` range, and its
-    /// wide value when the eye opened clearly wider than open.
+    /// The closed and open values of an eyelid, as the `[closed, open]` range, its wide
+    /// value when the eye opened clearly wider than open, and its relaxed ceiling.
     fn eyelid_fit(
         &self,
         timed: &[(f64, f32)],
         target: &Target,
-    ) -> Result<([f32; 2], Option<f32>), String> {
+    ) -> Result<([f32; 2], Option<f32>, f32), String> {
         let open_start = self.started + EYELID_PREPARE_SEC;
         let closed_start = open_start + EYELID_OPEN_SEC;
         let wide_start = closed_start + EYELID_CLOSED_SEC;
 
-        let open = window_median_values(timed, open_start + EYELID_SETTLE_SEC, closed_start);
+        let open_from = open_start + EYELID_SETTLE_SEC;
+        let open = window_median_values(timed, open_from, closed_start);
+        let ceiling = window_percentile(timed, open_from, closed_start, OPEN_CEILING_PERCENTILE);
         let closed_from = closed_start + EYELID_SETTLE_SEC;
         let closed = window_median_values(
             timed,
@@ -1011,7 +1018,7 @@ impl Job {
             (closed_from + EYELID_CLOSED_MEASURE_SEC).min(wide_start),
         );
 
-        let (Some(open), Some(closed)) = (open, closed) else {
+        let (Some(open), Some(closed), Some(ceiling)) = (open, closed, ceiling) else {
             return Err("not enough samples".to_owned());
         };
 
@@ -1023,7 +1030,7 @@ impl Job {
         let wide = window_median_values(timed, wide_start + EYELID_SETTLE_SEC, self.end())
             .filter(|&wide| wide >= MIN_WIDE_RATIO * open);
 
-        Ok(([closed, open], wide))
+        Ok(([closed, open], wide, ceiling))
     }
 }
 
@@ -1195,6 +1202,12 @@ fn values_of(timed: &[(f64, f32)]) -> Vec<f32> {
 /// The median of the values taken in `[from, to)`, or `None` when a window has
 /// fewer than [`MIN_EYELID_SAMPLES`] of them.
 fn window_median_values(timed: &[(f64, f32)], from: f64, to: f64) -> Option<f32> {
+    window_percentile(timed, from, to, 0.5)
+}
+
+/// The `at` percentile (0 to 1) of the values taken in `[from, to)`, or `None` when a
+/// window has fewer than [`MIN_EYELID_SAMPLES`] of them.
+fn window_percentile(timed: &[(f64, f32)], from: f64, to: f64, at: f32) -> Option<f32> {
     let mut values: Vec<f32> = timed
         .iter()
         .filter(|&&(t, _)| t >= from && t < to)
@@ -1207,7 +1220,7 @@ fn window_median_values(timed: &[(f64, f32)], from: f64, to: f64) -> Option<f32>
 
     values.sort_by(f32::total_cmp);
 
-    Some(percentile(&values, 0.5))
+    Some(percentile(&values, at))
 }
 
 /// The center (median) and range (2nd to 98th percentile around it) of a look-around.
