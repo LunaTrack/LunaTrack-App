@@ -29,8 +29,9 @@ use calib::jobs::{
     EYELID_CLOSED_SEC, EYELID_OPEN_SEC, EYELID_PREPARE_SEC, EYELID_WIDE_SEC,
     RECENTER_SAMPLE_WINDOW_SEC,
 };
-use calib::{DotWindow, Job, JobKind};
+use calib::{DotWindow, Job, JobKind, RunContext};
 use serde::Deserialize;
+use tracking::adapter::ModelKind;
 use vr::sequence::{Look, Sequence, Sweep, Timing};
 use vr::{Angles, DISTANCE_M, geometry};
 
@@ -90,11 +91,13 @@ pub enum VrCalibration {
     Eyelid,
 }
 
-/// Starts `kind`: its job on the gaze item and its show in the headset.
+/// Starts `kind`: its job on the gaze item and its show in the headset. `model` is
+/// the eye model in use, which the gaze run record names.
 pub async fn start(
     calibration: &CalibrationService,
     vr: &VrService,
     kind: VrCalibration,
+    model: Option<ModelKind>,
 ) -> Result<(), String> {
     let status = vr.status();
     if !status.connected {
@@ -187,7 +190,14 @@ pub async fn start(
                     Job::start_check(item, base, check_windows, full_scale, t3)?,
                 ];
 
-                Job::start_sequence(JobKind::GazeAuto, steps).map(Job::in_vr)
+                let context = RunContext {
+                    started_unix_ms: Some(unix_ms()),
+                    model: model.and_then(model_name),
+                    eye_positions: Some(eyes),
+                };
+
+                Job::start_sequence(JobKind::GazeAuto, steps)
+                    .map(|job| job.with_run_context(context).in_vr())
             })?;
 
             // Reaching the full scale on both axes makes the look-around's ±1 the
@@ -240,6 +250,20 @@ pub async fn show_check(calibration: &CalibrationService, vr: &VrService) -> Res
 }
 
 /// A seed for the check's dots, different each run.
+/// Now, in milliseconds since the Unix epoch.
+fn unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_millis() as u64)
+}
+
+/// `model` as the tracking settings spell it.
+fn model_name(model: ModelKind) -> Option<String> {
+    serde_json::to_value(model)
+        .ok()
+        .and_then(|value| value.as_str().map(str::to_owned))
+}
+
 fn seed() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)

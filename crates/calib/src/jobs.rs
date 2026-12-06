@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::engine::{AxisKey, EYE_SIDES, EYELID_ITEM, GAZE_ITEM, Outputs};
 use crate::gaze_fit::{self, CheckDot, DotSample, EyeFit, GazeCheck};
+use crate::gaze_run::{DotRecord, EyeRun, GazeRun, RunContext};
 use crate::layout::{Axis, Domain, Item};
 use crate::lid;
 use crate::params::{AxisParams, Global, ItemCalib, MapMode, SideCalib};
@@ -191,6 +192,11 @@ pub struct JobResult {
     /// What went less than well without failing the job, in plain English.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<String>,
+
+    /// A dots or check job, or a sequence with one: what each dot measured, for
+    /// the caller to keep.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gaze_run: Option<GazeRun>,
 }
 
 /// What [`Job::advance`] reports.
@@ -292,6 +298,12 @@ pub struct Job {
     /// turns a little toward a dot in front. Without it both look at 0.
     straight_ahead: Option<[[f32; 2]; 2]>,
 
+    /// What the caller knew at the start, put on the run record this job ends with.
+    run_context: RunContext,
+
+    /// A sequence only: the run records of the steps done so far, merged.
+    gaze_run: Option<GazeRun>,
+
     /// Shown in the status, so the UI can point the user at the headset.
     vr: bool,
 
@@ -344,6 +356,8 @@ impl Job {
             full_scale_deg: 30.0,
             extra_lid_samples: [Vec::new(), Vec::new()],
             straight_ahead: None,
+            run_context: RunContext::default(),
+            gaze_run: None,
             vr: false,
             stages: Vec::new(),
             current: 0,
@@ -407,6 +421,8 @@ impl Job {
             full_scale_deg: 30.0,
             extra_lid_samples: [Vec::new(), Vec::new()],
             straight_ahead: None,
+            run_context: RunContext::default(),
+            gaze_run: None,
             vr,
             stages: steps,
             current: 0,
@@ -468,6 +484,8 @@ impl Job {
             full_scale_deg,
             extra_lid_samples: [Vec::new(), Vec::new()],
             straight_ahead: None,
+            run_context: RunContext::default(),
+            gaze_run: None,
             vr: true,
             stages: Vec::new(),
             current: 0,
@@ -478,6 +496,13 @@ impl Job {
     /// in output units), so the gaze reads that there rather than 0.
     pub fn with_straight_ahead(mut self, targets: [[f32; 2]; 2]) -> Self {
         self.straight_ahead = Some(targets);
+        self
+    }
+
+    /// Puts what the caller knows at the start (time, model, eye positions) on the
+    /// run record a dots or check job, or a sequence with one, ends with.
+    pub fn with_run_context(mut self, context: RunContext) -> Self {
+        self.run_context = context;
         self
     }
 
@@ -559,11 +584,12 @@ impl Job {
         }
 
         match self.finish() {
-            Ok((calib, notes)) => JobStep::Done(JobResult {
+            Ok((calib, notes, gaze_run)) => JobStep::Done(JobResult {
                 kind: self.kind,
                 item: self.item.clone(),
                 calib,
                 notes,
+                gaze_run: gaze_run.map(|run| self.with_context(run)),
             }),
             Err(message) => JobStep::Failed { message },
         }
@@ -652,13 +678,23 @@ impl Job {
                     JobStep::Done(result) => {
                         let lid_samples = std::mem::take(&mut step.lid_samples);
 
+                        if let Some(run) = result.gaze_run {
+                            match &mut self.gaze_run {
+                                Some(earlier) => earlier.merge(run),
+                                None => self.gaze_run = Some(run),
+                            }
+                        }
+
                         self.current += 1;
                         if self.current == count {
+                            let gaze_run = self.gaze_run.take().map(|run| self.with_context(run));
+
                             return JobStep::Done(JobResult {
                                 kind: self.kind,
                                 item: self.item.clone(),
                                 calib: result.calib,
                                 notes: result.notes,
+                                gaze_run,
                             });
                         }
 
@@ -683,6 +719,12 @@ impl Job {
                 });
             }
         }
+    }
+
+    /// `run` with this job's context on it.
+    fn with_context(&self, mut run: GazeRun) -> GazeRun {
+        run.context = self.run_context.clone();
+        run
     }
 
     /// When the job ends.
@@ -733,12 +775,14 @@ impl Job {
     }
 
     /// Computes the new calibration from the collected samples.
-    fn finish(&self) -> Result<(ItemCalib, Vec<String>), String> {
+    fn finish(&self) -> Result<(ItemCalib, Vec<String>, Option<GazeRun>), String> {
         if self.kind == JobKind::GazeDots {
-            return Ok((self.finish_dots()?, Vec::new()));
+            let (calib, run) = self.finish_dots()?;
+            return Ok((calib, Vec::new(), Some(run)));
         }
         if self.kind == JobKind::GazeCheck {
-            return Ok((self.finish_check(), Vec::new()));
+            let (calib, run) = self.finish_check();
+            return Ok((calib, Vec::new(), Some(run)));
         }
 
         let mut calib = self.base.clone();
@@ -851,7 +895,7 @@ impl Job {
             self.fit_lid_by_gaze(&mut calib);
         }
 
-        Ok((calib, notes))
+        Ok((calib, notes, None))
     }
 
     /// Keeps each eye's raw gaze, and raw lid, while a dot is being captured.
@@ -881,28 +925,30 @@ impl Job {
     /// Measures each eye's gaze through the base calibration at the dots. An eye
     /// with fewer than [`MIN_CHECK_DOTS`] usable dots gets no check. A check never
     /// fails: the calibration it measures is good or bad either way.
-    fn finish_check(&self) -> ItemCalib {
+    fn finish_check(&self) -> (ItemCalib, GazeRun) {
         let mut calib = self.base.clone();
+        let mut run = self.empty_run();
 
         for (index, side) in EYE_SIDES.iter().enumerate() {
+            if self.dot_ticks[index].is_empty() {
+                continue;
+            }
+
+            let records = self.dot_records(index);
+            run.eyes.push(EyeRun {
+                check: records.clone(),
+                ..eye_run(&calib, side)
+            });
+
             let Some(side_calib) = calib.sides.get_mut(*side) else {
                 continue;
             };
 
-            let open = open_ticks(&self.dot_ticks[index]);
-            let dots: Vec<CheckDot> = self
-                .dots
+            let dots: Vec<CheckDot> = records
                 .iter()
-                .enumerate()
-                .filter_map(|(window, dot)| {
-                    let gaze: Vec<[f32; 2]> = open
-                        .iter()
-                        .filter(|tick| tick.window == window)
-                        .map(|tick| tick.gaze)
-                        .collect();
-
-                    dot_median(&gaze).map(|raw| CheckDot {
-                        target: dot.targets[index],
+                .filter_map(|record| {
+                    record.raw.map(|raw| CheckDot {
+                        target: record.target,
                         got: gaze_output(side_calib, raw),
                     })
                 })
@@ -928,13 +974,14 @@ impl Job {
             });
         }
 
-        calib
+        (calib, run)
     }
 
     /// Fits each eye's gaze to the dots. An eye without samples keeps what it has;
     /// the job fails only when no eye could be fitted.
-    fn finish_dots(&self) -> Result<ItemCalib, String> {
+    fn finish_dots(&self) -> Result<(ItemCalib, GazeRun), String> {
         let mut calib = self.base.clone();
+        let mut run = self.empty_run();
         let mut fitted = 0;
         let mut problems = Vec::new();
 
@@ -946,20 +993,13 @@ impl Job {
             }
 
             let open = open_ticks(ticks);
-            let dots: Vec<DotSample> = self
-                .dots
+            let records = self.dot_records(index);
+            let dots: Vec<DotSample> = records
                 .iter()
-                .enumerate()
-                .filter_map(|(window, dot)| {
-                    let gaze: Vec<[f32; 2]> = open
-                        .iter()
-                        .filter(|tick| tick.window == window)
-                        .map(|tick| tick.gaze)
-                        .collect();
-
-                    dot_median(&gaze).map(|raw| DotSample {
+                .filter_map(|record| {
+                    record.raw.map(|raw| DotSample {
                         raw,
-                        target: dot.targets[index],
+                        target: record.target,
                     })
                 })
                 .collect();
@@ -977,15 +1017,51 @@ impl Job {
                 }
                 Err(message) => problems.push(format!("{side} eye: {message}")),
             }
+
+            // Written after the fit, so it holds what the fit left on the side.
+            run.eyes.push(EyeRun {
+                dots: records,
+                ..eye_run(&calib, side)
+            });
         }
 
         if fitted > 0 {
-            Ok(calib)
+            Ok((calib, run))
         } else if problems.is_empty() {
             Err("no samples received".to_owned())
         } else {
             Err(problems.join("; "))
         }
+    }
+
+    /// A run record with this job's full scale and no eyes yet.
+    fn empty_run(&self) -> GazeRun {
+        GazeRun {
+            full_scale_deg: self.full_scale_deg,
+            ..GazeRun::default()
+        }
+    }
+
+    /// What eye `index` gave at each dot, in the order the dots were shown. The
+    /// blinks go first, as for the fit.
+    fn dot_records(&self, index: usize) -> Vec<DotRecord> {
+        let ticks = &self.dot_ticks[index];
+        let open = open_ticks(ticks);
+
+        self.dots
+            .iter()
+            .enumerate()
+            .map(|(window, dot)| {
+                let samples = ticks.iter().filter(|tick| tick.window == window).count();
+                let open: Vec<DotTick> = open
+                    .iter()
+                    .copied()
+                    .filter(|tick| tick.window == window)
+                    .collect();
+
+                dot_record(dot.targets[index], samples, &open)
+            })
+            .collect()
     }
 
     /// Keeps each eye's raw lid with its raw gaze, when all three are live.
@@ -1093,35 +1169,76 @@ fn open_ticks(ticks: &[DotTick]) -> Vec<DotTick> {
         .collect()
 }
 
-/// The median gaze of one dot, after the samples outside the interquartile fence
-/// of either axis are out. `None` with too few samples.
-fn dot_median(gaze: &[[f32; 2]]) -> Option<[f32; 2]> {
-    let fences = [0, 1].map(|a| {
-        let mut values: Vec<f32> = gaze.iter().map(|g| g[a]).collect();
-        values.sort_by(f32::total_cmp);
-
+/// The fences of the interquartile rule on each axis of `gaze`: a sample outside
+/// either is a glance away or a bad frame.
+fn dot_fences(gaze: &[[f32; 2]]) -> [(f32, f32); 2] {
+    [0, 1].map(|a| {
+        let values = sorted_axis(gaze, a);
         let (q1, q3) = (percentile(&values, 0.25), percentile(&values, 0.75));
         let reach = (q3 - q1) * DOT_IQR_REACH;
 
         (q1 - reach, q3 + reach)
+    })
+}
+
+/// Axis `a` of `gaze`, sorted.
+fn sorted_axis(gaze: &[[f32; 2]], a: usize) -> Vec<f32> {
+    let mut values: Vec<f32> = gaze.iter().map(|g| g[a]).collect();
+    values.sort_by(f32::total_cmp);
+
+    values
+}
+
+/// The record of one dot from the ticks inside its window, `open` being those taken
+/// with the eye open. The median raw gaze is taken after the samples outside the
+/// interquartile fence of either axis are out; `None` with too few samples left.
+fn dot_record(target: [f32; 2], samples: usize, open: &[DotTick]) -> DotRecord {
+    let gaze: Vec<[f32; 2]> = open.iter().map(|tick| tick.gaze).collect();
+    let fences = dot_fences(&gaze);
+    let kept: Vec<&DotTick> = open
+        .iter()
+        .filter(|tick| (0..2).all(|a| tick.gaze[a] >= fences[a].0 && tick.gaze[a] <= fences[a].1))
+        .collect();
+    let kept_gaze: Vec<[f32; 2]> = kept.iter().map(|tick| tick.gaze).collect();
+
+    let raw = (kept.len() >= MIN_DOT_SAMPLES)
+        .then(|| [0, 1].map(|a| percentile(&sorted_axis(&kept_gaze, a), 0.5)));
+    let iqr = [0, 1].map(|a| {
+        let values = sorted_axis(&gaze, a);
+
+        percentile(&values, 0.75) - percentile(&values, 0.25)
     });
 
-    let kept: Vec<[f32; 2]> = gaze
-        .iter()
-        .copied()
-        .filter(|g| (0..2).all(|a| g[a] >= fences[a].0 && g[a] <= fences[a].1))
-        .collect();
+    let mut lids: Vec<f32> = kept.iter().filter_map(|tick| tick.lid).collect();
+    lids.sort_by(f32::total_cmp);
 
-    if kept.len() < MIN_DOT_SAMPLES {
-        return None;
+    DotRecord {
+        target,
+        raw,
+        iqr,
+        samples: samples as u32,
+        kept: kept.len() as u32,
+        lid: (!lids.is_empty()).then(|| percentile(&lids, 0.5)),
     }
+}
 
-    Some([0, 1].map(|a| {
-        let mut values: Vec<f32> = kept.iter().map(|g| g[a]).collect();
-        values.sort_by(f32::total_cmp);
+/// An eye's entry in a run record, with the fit, curves and centers `calib` holds
+/// for `side`, and no dots yet.
+fn eye_run(calib: &ItemCalib, side: &str) -> EyeRun {
+    let side_calib = calib.sides.get(side);
+    let axis = |name: &str| side_calib.and_then(|side| side.axes.get(name));
+    let curves = match (axis("x"), axis("y")) {
+        (Some(x), Some(y)) => Some([x.curve.clone(), y.curve.clone()]),
+        _ => None,
+    };
 
-        percentile(&values, 0.5)
-    }))
+    EyeRun {
+        side: side.to_owned(),
+        fit: side_calib.and_then(|side| side.gaze_fit),
+        curves,
+        center: ["x", "y"].map(|name| axis(name).map_or(0.0, |params| params.center)),
+        ..EyeRun::default()
+    }
 }
 
 /// The gaze output of raw gaze `raw` through a side's calibration: correction,

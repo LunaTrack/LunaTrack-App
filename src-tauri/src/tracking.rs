@@ -490,6 +490,13 @@ impl TrackingService {
         self.view_of(store.as_ref())
     }
 
+    /// The model the eye calibration was made with, when a store is open.
+    pub fn eye_model(&self) -> Option<ModelKind> {
+        lock(&self.shared.store)
+            .as_ref()
+            .and_then(|store| store.calibrated(TrackingSlot::Eye))
+    }
+
     /// Timings of both slots.
     pub fn stats(&self) -> TrackingStatsView {
         TrackingStatsView {

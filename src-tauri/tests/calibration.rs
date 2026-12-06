@@ -5,11 +5,12 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use calib::{
-    AxisParams, DivergenceClamp, EyeSettings, EyeSide, GazeMode, Global, ItemCalib, JobKind,
-    MapMode, MaxDivergence,
+    AxisParams, DivergenceClamp, DotWindow, EyeSettings, EyeSide, GazeMode, GazeRun, Global,
+    ItemCalib, Job, JobKind, MapMode, MaxDivergence, RunContext,
 };
 use lunatrack_lib::calibration::{
-    CalibrationEdit, CalibrationService, InputSource, LiveSnapshot, PreviewFrame, Runtime,
+    CalibrationEdit, CalibrationService, GAZE_RUNS_DIR, InputSource, LiveSnapshot, PreviewFrame,
+    Runtime,
 };
 use tauri::ipc::{Channel, InvokeResponseBody};
 
@@ -966,4 +967,69 @@ fn the_gaze_tap_shows_each_tracked_eye() {
         let [x, y] = eye.expect("the simulation tracks both eyes");
         assert!((-1.0..=1.0).contains(&x) && (-1.0..=1.0).contains(&y));
     }
+}
+
+#[test]
+fn a_check_leaves_a_gaze_run_file() {
+    // Property: a finished check keeps its record as a new file in the gaze runs
+    // folder, named after the run's start time, and a second run with the same time
+    // gets its own file instead of overwriting the first.
+    let dir = TempDir::new("gaze_runs");
+    let service = CalibrationService::new(&dir.0);
+    let mut runtime = service.runtime(7);
+    let windows: Vec<DotWindow> = (0..3)
+        .map(|i| DotWindow {
+            from: f64::from(i) + 0.2,
+            to: f64::from(i) + 1.0,
+            targets: [[0.0, 0.0]; 2],
+        })
+        .collect();
+    let context = RunContext {
+        started_unix_ms: Some(42),
+        ..RunContext::default()
+    };
+
+    let mut t = 0.0;
+    for _ in 0..2 {
+        service
+            .start_job_with("gaze", JobKind::GazeCheck, |item, base, _| {
+                let windows = windows
+                    .iter()
+                    .map(|window| DotWindow {
+                        from: window.from + t,
+                        to: window.to + t,
+                        ..*window
+                    })
+                    .collect();
+
+                Job::start_check(item, base, windows, 30.0, t)
+                    .map(|job| job.with_run_context(context.clone()))
+            })
+            .expect("start");
+        t = drive(&mut runtime, t, 4.0);
+    }
+
+    let folder = dir.0.join(GAZE_RUNS_DIR);
+    let mut names: Vec<String> = std::fs::read_dir(&folder)
+        .expect("folder")
+        .map(|entry| {
+            entry
+                .expect("entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    names.sort();
+    assert_eq!(names, ["run-42-1.json", "run-42.json"]);
+
+    let text = std::fs::read_to_string(folder.join("run-42.json")).expect("read");
+    let run: GazeRun = serde_json::from_str(&text).expect("parse");
+    assert_eq!(run.context.started_unix_ms, Some(42));
+    assert!(
+        run.eyes
+            .iter()
+            .all(|eye| eye.check.len() == 3 && eye.dots.is_empty())
+    );
+    assert!(!run.eyes.is_empty());
 }

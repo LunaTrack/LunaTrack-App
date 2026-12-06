@@ -8,6 +8,7 @@ pub mod engine;
 pub mod eye;
 pub mod filter;
 pub mod gaze_fit;
+pub mod gaze_run;
 pub mod jobs;
 pub mod layout;
 pub mod lid;
@@ -21,6 +22,7 @@ pub use filter::{
     resolve_params,
 };
 pub use gaze_fit::{CheckDot, DotSample, GazeCheck, GazeFit};
+pub use gaze_run::{DotRecord, EyeRun, GazeRun, RunContext};
 pub use jobs::{
     DotWindow, Job, JobError, JobKind, JobPhase, JobResult, JobStage, JobStatus, JobStep,
 };
