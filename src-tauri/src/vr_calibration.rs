@@ -9,9 +9,14 @@
 //!   center is taken as it closes.
 //! - **Auto** (the gaze's Auto calibrate): after a 10 s countdown under what to do,
 //!   one sequence on the backdrop, applied at its end: a recenter, a look-around following a dot that spirals out to the
-//!   gaze full scale and back, the 13 dots, a last recenter under the new fit, and
-//!   a check: five dots at random places, where the finished calibration's miss is
-//!   measured. [`show_check`] then shows the result in the headset.
+//!   gaze full scale and back, the 13 dots, and a check: five dots at random places,
+//!   where the finished calibration's miss is measured. [`show_check`] then shows the
+//!   result in the headset. No recenter follows the dots: they have just measured
+//!   straight ahead, and a short recenter there only adds noise.
+//!
+//! A recenter puts each eye's gaze where that eye looks at the dot straight ahead,
+//! not at 0: at 2 m an eye a few centimeters off the head's middle turns a little
+//! toward it, and the dots are fitted to those angles too.
 //! - **Eyelid** (the eyelids' Auto calibrate while SteamVR is connected): the eyelid
 //!   job, with its countdown as an intro that lists the steps, then a dot straight
 //!   ahead on the backdrop with the step under it. Looking at the dot keeps the gaze
@@ -131,8 +136,17 @@ pub async fn start(
             (show, now + EYELID_PREPARE_SEC, true, Some(intro), captions)
         }
         VrCalibration::Recenter => {
+            // Without eye positions the eyes look at 0, as on the desktop.
+            let straight = status.eyes.map(|eyes| straight_ahead(eyes, full_scale));
+
             calibration.start_job_with(GAZE, JobKind::Recenter, |item, base, _| {
-                Job::start_recenter(item, base, BUTTON_RECENTER_SEC, now).map(Job::in_vr)
+                let job = Job::start_recenter(item, base, BUTTON_RECENTER_SEC, now)?;
+                let job = match straight {
+                    Some(targets) => job.with_straight_ahead(targets),
+                    None => job,
+                };
+
+                Ok(job.in_vr())
             })?;
 
             let show = recenter_show(Angles::default(), BUTTON_RECENTER_SEC);
@@ -151,25 +165,26 @@ pub async fn start(
             let t1 = t0 + SEQUENCE_RECENTER_SEC;
             let t2 = t1 + look_around_sec;
             let t3 = t2 + f64::from(grid.duration_s());
-            let t4 = t3 + SEQUENCE_RECENTER_SEC;
             let windows = dot_windows(&grid, eyes, full_scale, t2);
 
-            // The check starts where the last recenter leaves the dot: straight ahead.
+            // The check starts where the dots leave off.
+            let last = *grid.points().last().unwrap_or(&Angles::default());
             let check = Sequence::new(
                 check_points(seed()),
-                Angles::default(),
+                last,
                 Timing::default(),
                 Look::default(),
             );
-            let check_windows = dot_windows(&check, eyes, full_scale, t4);
+            let check_windows = dot_windows(&check, eyes, full_scale, t3);
+            let straight = straight_ahead(eyes, full_scale);
 
             calibration.start_job_with(GAZE, JobKind::GazeAuto, |item, base, calibration| {
                 let steps = vec![
-                    Job::start_recenter(item, base, SEQUENCE_RECENTER_SEC, t0)?,
+                    Job::start_recenter(item, base, SEQUENCE_RECENTER_SEC, t0)?
+                        .with_straight_ahead(straight),
                     Job::start(JobKind::LookAround, item, base, &calibration.global, t1)?,
                     Job::start_dots(item, base, windows, full_scale, t2)?,
-                    Job::start_recenter(item, base, SEQUENCE_RECENTER_SEC, t3)?,
-                    Job::start_check(item, base, check_windows, full_scale, t4)?,
+                    Job::start_check(item, base, check_windows, full_scale, t3)?,
                 ];
 
                 Job::start_sequence(JobKind::GazeAuto, steps).map(Job::in_vr)
@@ -178,14 +193,12 @@ pub async fn start(
             // Reaching the full scale on both axes makes the look-around's ±1 the
             // same angle the dots use.
             let sweep = Sweep::new(Angles::new(full_scale, full_scale), look_around_sec as f32);
-            let last = *grid.points().last().unwrap_or(&Angles::default());
             let offset = |t: f64| (t - t0) as f32;
             let show = Show::Chain(vec![
                 (0.0, recenter_show(Angles::default(), SEQUENCE_RECENTER_SEC)),
                 (offset(t1), Show::Sweep(sweep)),
                 (offset(t2), Show::Dots(grid)),
-                (offset(t3), recenter_show(last, SEQUENCE_RECENTER_SEC)),
-                (offset(t4), Show::Dots(check)),
+                (offset(t3), Show::Dots(check)),
             ]);
 
             let intro = Intro {
@@ -309,6 +322,17 @@ fn recenter_show(from: Angles, seconds: f64) -> Show {
     };
 
     Show::Dots(Sequence::new(vec![Angles::default()], from, timing, look))
+}
+
+/// Where each eye looks, in output units, at a dot straight ahead of the head.
+fn straight_ahead(eyes: [[f32; 3]; 2], full_scale: f32) -> [[f32; 2]; 2] {
+    let point = geometry::point(Angles::default(), DISTANCE_M);
+
+    eyes.map(|eye| {
+        let angles = geometry::angles_from(eye, point);
+
+        [angles.yaw_deg / full_scale, angles.pitch_deg / full_scale]
+    })
 }
 
 /// The capture window of each dot of `grid` (any dot sequence) started at service time `t0`, with

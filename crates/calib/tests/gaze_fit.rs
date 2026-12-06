@@ -2,9 +2,9 @@
 
 use calib::gaze_fit::{self, EyeFit};
 use calib::{
-    AxisKey, AxisOutput, Calibration, DotSample, DotWindow, Engine, FilterMode, FilterSettings,
-    FilterTuning, GazeCheck, GazeFit, Job, JobKind, JobPhase, JobStep, Layout, MapMode,
-    MonotoneCubic, Outputs, RawFrame,
+    AxisKey, AxisOutput, AxisParams, Calibration, Domain, DotSample, DotWindow, Engine, FilterMode,
+    FilterSettings, FilterTuning, GazeCheck, GazeFit, Job, JobKind, JobPhase, JobStep, Layout,
+    MapMode, MonotoneCubic, Outputs, Point, RawFrame,
 };
 
 const FULL_SCALE: f32 = 30.0;
@@ -562,4 +562,137 @@ fn a_sequence_reports_no_stage_before_its_first_step() {
         panic!("not running");
     };
     assert_eq!(running.stage.expect("stage").kind, JobKind::Recenter);
+}
+
+/// A dot fit's curve that doesn't pass through 0, shaped like a saved one: the
+/// middle row of dots sits at 0.12 in, so 0 in reads about -0.07.
+fn offset_curve() -> Vec<Point> {
+    [
+        (-1.0, -0.93),
+        (-0.86, -0.8),
+        (-0.39, -0.39),
+        (0.12, 0.03),
+        (0.46, 0.45),
+        (0.77, 0.86),
+        (1.0, 1.0),
+    ]
+    .iter()
+    .map(|&(x, y)| Point::new(x, y))
+    .collect()
+}
+
+#[test]
+fn centered_for_undoes_the_map() {
+    // Property: the centered value it gives maps back to the output asked for, in
+    // both modes; a flat stretch gives its middle, and an output out of reach the
+    // nearest end.
+    let graph = AxisParams {
+        curve: offset_curve(),
+        ..AxisParams::default_for(Domain::Signed)
+    };
+    for goal in [-0.5, 0.0, 0.03, 0.4] {
+        let x = graph.centered_for(Domain::Signed, MapMode::Graph, goal);
+        let back = graph.evaluate(Domain::Signed, MapMode::Graph, x);
+
+        assert!((back - goal).abs() < 1e-4, "{goal}: {x} -> {back}");
+    }
+
+    let flat = AxisParams {
+        curve: [(-1.0, -1.0), (-0.2, 0.0), (0.4, 0.0), (1.0, 1.0)]
+            .iter()
+            .map(|&(x, y)| Point::new(x, y))
+            .collect(),
+        ..AxisParams::default_for(Domain::Signed)
+    };
+    let middle = flat.centered_for(Domain::Signed, MapMode::Graph, 0.0);
+    assert!((middle - 0.1).abs() < 1e-3, "{middle}");
+    assert!((flat.centered_for(Domain::Signed, MapMode::Graph, 2.0) - 1.0).abs() < 1e-3);
+
+    let simple = AxisParams {
+        range: [-0.5, 0.25],
+        ..AxisParams::default_for(Domain::Signed)
+    };
+    for goal in [-0.6, 0.0, 0.8] {
+        let x = simple.centered_for(Domain::Signed, MapMode::Simple, goal);
+
+        assert!((simple.evaluate(Domain::Signed, MapMode::Simple, x) - goal).abs() < 1e-6);
+    }
+}
+
+/// Runs a gaze recenter on a dot-fitted side with [`offset_curve`] on both axes,
+/// both eyes looking at `raw`, and returns what each eye's gaze then reads there.
+fn recenter_through_offset_curve(raw: [f32; 2], straight: Option<[[f32; 2]; 2]>) -> [[f32; 2]; 2] {
+    let layout = Layout::embedded();
+    let mut calibration = unfiltered(&layout);
+    let item = layout.item("gaze").expect("gaze").clone();
+
+    for side in ["left", "right"] {
+        let side = calibration
+            .items
+            .get_mut("gaze")
+            .and_then(|item| item.sides.get_mut(side))
+            .expect("side");
+
+        side.gaze_fit = Some(GazeFit::default());
+        side.mode = MapMode::Graph;
+        for axis in ["x", "y"] {
+            let params = side.axes.get_mut(axis).expect("axis");
+            params.center = 0.0;
+            params.curve = offset_curve();
+
+            // As a dot fit leaves it: a symmetric curve would be mirrored over.
+            params.symmetric = false;
+        }
+    }
+
+    let job = Job::start_recenter(&item, &calibration.items["gaze"], 1.0, 0.0).expect("start");
+    let mut job = match straight {
+        Some(targets) => job.with_straight_ahead(targets),
+        None => job,
+    };
+
+    for k in 0.. {
+        let t = f64::from(k) / 60.0;
+
+        match job.advance(t, &tick_outputs([raw; 2], [0.3; 2])) {
+            JobStep::Running(_) => {}
+            JobStep::Done(result) => {
+                return ["left", "right"].map(|side| {
+                    let side = &result.calib.sides[side];
+
+                    [0, 1].map(|a| {
+                        let params = &side.axes[["x", "y"][a]];
+
+                        params.evaluate(Domain::Signed, side.mode, raw[a] - params.center)
+                    })
+                });
+            }
+            JobStep::Failed { message } => panic!("{message}"),
+        }
+    }
+
+    unreachable!()
+}
+
+#[test]
+fn a_recenter_after_a_dot_fit_reads_where_each_eye_looks() {
+    // Property: a recenter on a dot fit puts the gaze straight ahead on each eye's
+    // own target through the curves, not on what the curves give at 0. That gap
+    // was the steady offset to the lower left after every recenter.
+    let raw = [0.19, 0.065];
+    let straight = [[0.032, 0.0], [-0.032, 0.0]];
+
+    let read = recenter_through_offset_curve(raw, Some(straight));
+    for (eye, target) in read.iter().zip(straight) {
+        for a in 0..2 {
+            assert!((eye[a] - target[a]).abs() < 1e-3, "{read:?}");
+        }
+    }
+
+    // Without eye positions both eyes read 0 there.
+    let read = recenter_through_offset_curve(raw, None);
+    assert!(
+        read.iter().flatten().all(|value| value.abs() < 1e-3),
+        "{read:?}"
+    );
 }

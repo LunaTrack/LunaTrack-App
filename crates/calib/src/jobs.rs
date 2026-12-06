@@ -287,6 +287,11 @@ pub struct Job {
     /// together with the dots' own when the lid model is fitted.
     extra_lid_samples: [Vec<(f32, [f32; 2])>; 2],
 
+    /// A gaze recenter only: where each eye looks, in output units, when the user
+    /// looks at a dot straight ahead. An eye sits off the head's middle, so in VR it
+    /// turns a little toward a dot in front. Without it both look at 0.
+    straight_ahead: Option<[[f32; 2]; 2]>,
+
     /// Shown in the status, so the UI can point the user at the headset.
     vr: bool,
 
@@ -338,6 +343,7 @@ impl Job {
             dot_ticks: [Vec::new(), Vec::new()],
             full_scale_deg: 30.0,
             extra_lid_samples: [Vec::new(), Vec::new()],
+            straight_ahead: None,
             vr: false,
             stages: Vec::new(),
             current: 0,
@@ -400,6 +406,7 @@ impl Job {
             dot_ticks: [Vec::new(), Vec::new()],
             full_scale_deg: 30.0,
             extra_lid_samples: [Vec::new(), Vec::new()],
+            straight_ahead: None,
             vr,
             stages: steps,
             current: 0,
@@ -460,10 +467,18 @@ impl Job {
             dot_ticks: [Vec::new(), Vec::new()],
             full_scale_deg,
             extra_lid_samples: [Vec::new(), Vec::new()],
+            straight_ahead: None,
             vr: true,
             stages: Vec::new(),
             current: 0,
         })
+    }
+
+    /// Gives a gaze recenter where each eye looks straight ahead (left, right; x, y
+    /// in output units), so the gaze reads that there rather than 0.
+    pub fn with_straight_ahead(mut self, targets: [[f32; 2]; 2]) -> Self {
+        self.straight_ahead = Some(targets);
+        self
     }
 
     /// Marks the job as guided in VR, which its status reports.
@@ -585,6 +600,22 @@ impl Job {
             }
             None => f32::NAN,
         }
+    }
+
+    /// Where a gaze recenter's target has to read: that eye's straight-ahead target
+    /// on its axis, or 0. `None` on any other item.
+    fn straight_ahead_of(&self, target: &Target) -> Option<f32> {
+        if self.item != GAZE_ITEM {
+            return None;
+        }
+
+        let eye = EYE_SIDES.iter().position(|side| *side == target.side)?;
+        let axis = ["x", "y"].iter().position(|axis| *axis == target.axis)?;
+
+        Some(
+            self.straight_ahead
+                .map_or(0.0, |targets| targets[eye][axis]),
+        )
     }
 
     /// One tick of a sequence: the running step takes it, and a step that is done
@@ -733,6 +764,7 @@ impl Job {
                 .collect();
 
             let side = calib.sides.entry(target.side.clone()).or_default();
+            let mode = side.mode;
             let params = side
                 .axes
                 .entry(target.axis.clone())
@@ -744,10 +776,18 @@ impl Job {
                         return Err("no samples received".to_owned());
                     }
 
-                    // Centering on the mean of the raw value makes
-                    // the centered value zero, whatever the old center was.
+                    // Centering on the mean of the raw value makes the centered
+                    // value zero, whatever the old center was.
                     let sum: f32 = timed.iter().map(|&(_, v)| v).sum();
-                    params.center = sum / timed.len() as f32;
+                    let mean = sum / timed.len() as f32;
+
+                    // The gaze must also read where the eye looks, through its map. A
+                    // dot fit's curves don't pass through 0, so a center on the mean
+                    // alone left the gaze off by what the curves give at 0.
+                    params.center = match self.straight_ahead_of(target) {
+                        Some(goal) => mean - params.centered_for(target.domain, mode, goal),
+                        None => mean,
+                    };
                 }
                 JobKind::LookAround => {
                     let mut values = values_of(&timed);
