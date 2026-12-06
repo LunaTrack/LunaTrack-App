@@ -1,9 +1,9 @@
 //! The eyelid open level that follows the gaze: fitting, applying and learning it.
 
-use calib::lid::{BLINK_SHARE, MIN_FIT_SAMPLES, fit, rescale};
+use calib::lid::{BLINK_SHARE, GAZE_LIMIT, MIN_FIT_SAMPLES, fit, model_gaze, rescale};
 use calib::{
-    AxisKey, Calibration, Engine, FilterMode, FilterSettings, FilterTuning, Job, JobKind, JobStep,
-    Layout, LidByGaze, RawFrame,
+    AxisKey, AxisParams, Calibration, Domain, Engine, FilterMode, FilterSettings, FilterTuning,
+    Job, JobKind, JobStep, Layout, LidByGaze, MapMode, Point, RawFrame,
 };
 
 /// A lid that is 0.3 open straight ahead and follows `model`.
@@ -194,6 +194,72 @@ fn a_closed_eye_keeps_the_gaze_it_had() {
     let value = left_lid(&calibration(Some(model)), &frames);
 
     assert!((value - 1.0).abs() < 1e-3, "{value}");
+}
+
+#[test]
+fn the_model_reads_the_gaze_before_the_curve() {
+    // Property: a Graph curve that flattens doesn't stop the lid model, which reads the
+    // gaze before the curve, so an eye looking past the curve's flat end still reads open.
+    // Read through the curve, the gaze would stop at -0.5 and the lid read 0.89.
+    let model = LidByGaze {
+        up: 0.2,
+        up_squared: 0.0,
+        side: 0.0,
+    };
+    let mut calibration = calibration(Some(model));
+
+    let gaze = calibration
+        .items
+        .get_mut("gaze")
+        .and_then(|item| item.sides.get_mut("left"))
+        .expect("gaze");
+    gaze.mode = MapMode::Graph;
+    gaze.axes.get_mut("y").expect("y").curve = vec![
+        Point { x: -1.0, y: -0.5 },
+        Point { x: -0.5, y: -0.5 },
+        Point { x: 0.5, y: 0.5 },
+        Point { x: 1.0, y: 0.5 },
+    ];
+
+    let down = [0.0, -0.9];
+    let frames = vec![left_eye(Some(down), open_lid(&model, down)); 5];
+    let value = left_lid(&calibration, &frames);
+
+    assert!((value - 1.0).abs() < 1e-3, "{value}");
+}
+
+#[test]
+fn model_gaze_is_bounded() {
+    // Property: the model's gaze goes on past ±1 up to its limit, and a NaN reads as
+    // straight ahead.
+    let params = AxisParams::default_for(Domain::Signed);
+
+    assert_eq!(model_gaze(&params, -1.2), -1.2);
+    assert_eq!(model_gaze(&params, 9.0), GAZE_LIMIT);
+    assert_eq!(model_gaze(&params, f32::NAN), 0.0);
+}
+
+#[test]
+fn a_relaxed_lid_far_down_keeps_the_last_trusted_gaze() {
+    // Property: looking far down, a relaxed lid drops below the open-enough level and
+    // hides the pupil, so the lid stage keeps the gaze it had and doesn't stretch the
+    // correction with a gaze it can't trust. The lid then reads partly closed, not wide.
+    let model = LidByGaze {
+        up: 0.2,
+        up_squared: -0.1,
+        side: 0.0,
+    };
+    let low = [0.0, -0.6];
+    let far = [0.0, -1.2];
+
+    let mut frames = vec![left_eye(Some(low), open_lid(&model, low)); 30];
+    frames.extend(vec![left_eye(Some(far), 0.15); 30]);
+    let value = left_lid(&calibration(Some(model)), &frames);
+
+    // Corrected for the held gaze at `low`: (0.15 - closed) / (open(low) - closed).
+    let expected = (0.15 - 0.05) / (open_lid(&model, low) - 0.05);
+    assert!((value - expected).abs() < 1e-3, "{value} vs {expected}");
+    assert!(value < 1.0);
 }
 
 #[test]

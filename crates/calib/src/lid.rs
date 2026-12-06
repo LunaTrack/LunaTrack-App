@@ -3,7 +3,7 @@
 //! The upper lid rides on the eye: it drops when the eye looks down and lifts when it
 //! looks up. With one fixed open level, a look down with the eye wide open reads as
 //! half closed. So the open level straight ahead is scaled by a small polynomial in
-//! the eye's gaze `g` (mapped, on ±1):
+//! the eye's gaze `g` (see [`model_gaze`]):
 //!
 //! `open(g) = open · (1 + up·gy + up_squared·gy² + side·gx)`
 //!
@@ -11,6 +11,13 @@
 //! limits and thresholds here are estimates until they are tuned on recordings.
 
 use serde::{Deserialize, Serialize};
+
+use crate::layout::Domain;
+use crate::params::AxisParams;
+
+/// Largest size of the gaze the model reads. Past the calibrated range the lid hides
+/// the pupil, so the gaze there means little and the model isn't stretched further.
+pub const GAZE_LIMIT: f32 = 1.5;
 
 /// The largest size of each coefficient.
 const LIMITS: LidByGaze = LidByGaze {
@@ -72,6 +79,22 @@ impl LidByGaze {
         let factor = 1.0 + self.up * y + self.up_squared * y * y + self.side * x;
 
         factor.clamp(FACTOR_RANGE.0, FACTOR_RANGE.1)
+    }
+}
+
+/// The gaze the model reads on one axis: the corrected gaze `corrected` after the
+/// center and the Simple-mode range of `params`, but before any curve and clamp.
+///
+/// A Graph curve flattens at its ends, so its output stops moving while the eye, and
+/// the lid with it, keeps turning. On ±1 over the calibrated range, then straight on
+/// up to [`GAZE_LIMIT`].
+pub fn model_gaze(params: &AxisParams, corrected: f32) -> f32 {
+    let gaze = params.map_simple(Domain::Signed, corrected - params.center);
+
+    if gaze.is_finite() {
+        gaze.clamp(-GAZE_LIMIT, GAZE_LIMIT)
+    } else {
+        0.0
     }
 }
 

@@ -3,7 +3,6 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::curve::MonotoneCubic;
 use crate::engine::{AxisKey, EYE_SIDES, EYELID_ITEM, GAZE_ITEM, Outputs};
 use crate::gaze_fit::{self, CheckDot, DotSample, EyeFit, GazeCheck};
 use crate::layout::{Axis, Domain, Item};
@@ -921,9 +920,11 @@ impl Job {
         }
     }
 
-    /// Learns each eye's lid open level by gaze, with the gaze mapped by the new
-    /// calibration in `calib`. An eye with samples gets a new model, or none when
-    /// they don't fit, since an old one would be in the old gaze units.
+    /// Learns each eye's lid open level by gaze, with the gaze read as the model reads
+    /// it under the new calibration in `calib`. An eye with samples gets a new model,
+    /// or none when they don't fit, since an old one would be in the old gaze units.
+    ///
+    /// The look-around drops the side's gaze fit, so the raw gaze is the corrected one.
     fn fit_lid_by_gaze(&self, calib: &mut ItemCalib) {
         for (side, samples) in EYE_SIDES.iter().zip(&self.lid_samples) {
             if samples.is_empty() {
@@ -933,7 +934,6 @@ impl Job {
             let Some(side_calib) = calib.sides.get_mut(*side) else {
                 continue;
             };
-            let mode = side_calib.mode;
             let (Some(x), Some(y)) = (side_calib.axes.get("x"), side_calib.axes.get("y")) else {
                 continue;
             };
@@ -941,12 +941,7 @@ impl Job {
             let mapped: Vec<(f32, [f32; 2])> = samples
                 .iter()
                 .map(|&(lid, [raw_x, raw_y])| {
-                    let gaze = [
-                        x.evaluate(Domain::Signed, mode, raw_x - x.center),
-                        y.evaluate(Domain::Signed, mode, raw_y - y.center),
-                    ];
-
-                    (lid, gaze)
+                    (lid, [lid::model_gaze(x, raw_x), lid::model_gaze(y, raw_y)])
                 })
                 .collect();
 
@@ -1072,12 +1067,16 @@ fn apply_dot_fit(
         *params = std::mem::take(params).normalized_for(Domain::Signed);
     }
 
-    // The lid model is in the gaze's output units, so the gaze goes through both stages.
-    let curves = fit.curves.clone().map(|points| MonotoneCubic::new(&points));
+    // The lid model reads the corrected gaze before the curves, as the engine gives
+    // it: the correction, then the center 0 and range ±1 just set.
+    let axes = ["x", "y"].map(|axis| side_calib.axes.get(axis).cloned().unwrap_or_default());
     let through = |gaze: [f32; 2]| {
         let u = fit.stage_a.apply(gaze);
 
-        [curves[0].eval(u[0]), curves[1].eval(u[1])]
+        [
+            lid::model_gaze(&axes[0], u[0]),
+            lid::model_gaze(&axes[1], u[1]),
+        ]
     };
 
     // A look-around before the dots covers the gaze more evenly, so its samples

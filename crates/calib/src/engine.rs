@@ -427,8 +427,10 @@ pub struct Engine {
 /// What the lid stage keeps of one eye.
 #[derive(Debug, Clone, Copy, Default)]
 struct LidSide {
-    /// The eye's mapped gaze while its lid was clearly open, smoothed a little. A
-    /// closing lid hides the pupil, so its gaze then means little.
+    /// The eye's gaze as the lid model reads it ([`lid::model_gaze`]) while its lid was
+    /// clearly open, smoothed a little. A closing lid hides the pupil, so its gaze then
+    /// means little; the same holds for a relaxed lid looking far down, which keeps the
+    /// last gaze it trusted.
     held_gaze: Option<[f32; 2]>,
 
     /// The lid's newest mapped openness, before the filter.
@@ -658,11 +660,13 @@ impl Engine {
                 continue;
             }
 
-            let (x_params, x_mode) = params_of(calibration, x_key);
-            let (y_params, y_mode) = params_of(calibration, y_key);
+            // The model reads the gaze before the curve, which keeps following the eye
+            // where the curve has flattened.
+            let x_fallback = Arc::clone(&self.slots[x_index].fallback);
+            let y_fallback = Arc::clone(&self.slots[y_index].fallback);
             let gaze = [
-                map_with(&mut self.slots[x_index], x, x_params, x_mode),
-                map_with(&mut self.slots[y_index], y, y_params, y_mode),
+                lid::model_gaze(params_of(calibration, x_key).0.unwrap_or(&x_fallback), x),
+                lid::model_gaze(params_of(calibration, y_key).0.unwrap_or(&y_fallback), y),
             ];
 
             let lid = &mut self.lids[side];

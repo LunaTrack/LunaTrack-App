@@ -1,4 +1,4 @@
-# Eye widen and look-down lid plan (W0, W1 done; W2 next)
+# Eye widen and look-down lid plan (W0-W2 done; W3 next)
 
 ## Context
 
@@ -26,7 +26,7 @@
 | Dead zone | Configurable, default **25%** of the open→wide span; retest after implementation. One setting for both eyes. |
 | Widen on/off | One switch for both eyes, default on. |
 | No lid-by-gaze model | Send widen anyway (same dead zone). |
-| Look-down | Add a low dot row to the VR dot sequence; strengthen the lid model for looking down. |
+| Look-down | Changed in W2 (see there): correct the lid down to about the lowest dot only; a relaxed eye looking further down reads partly closed. No low dot row. |
 | Wording | Advanced/technical names (e.g. "Widen dead zone"), like Min cutoff / Beta. |
 | Branch | Merge `feature/calibration-preview` into `main` (`--no-ff`) first, then branch `feature/eye-widen` from `main`. |
 
@@ -54,13 +54,11 @@ preview — **back up `calibration.json` before any recalibration**; a look-arou
 Derived (closed = 0.145, open = A = 0.5825, span 0.4375):
 - Neutral noise (A IQR) **0.005**. Widen step straight (B−A) **+0.084** = 17× noise, ratio 1.14×, **19% of span**.
   Ranges don't overlap (B p25 0.6615 > A p75 0.5847).
-- Look up (C−A) **+0.035** = 42% of the straight widen step. Factor needed at C ≈ **1.08**; the saved model gives
-  that only at mapped gy ≈ 0.75.
-- Look down relaxed drops steeply: 0.58 (straight) → 0.51 (lowest dot) → 0.32 (fully down). Factor needed at E2 ≈
-  **0.39**; the saved model gives at most ≈0.68 even at mapped −1; the limits (up ≤ 0.6, upSquared ≤ 0.6) barely allow
-  0.4. Today a relaxed fully-down eye reads ≈0.6 open.
-- Widen step looking down (D−E2) **≥ +0.32** raw. With today's weak down-correction, wide-down would be far past full
-  widen.
+- Look up (C−A) **+0.035** = 42% of the straight widen step. The factor a relaxed eye needs is `raw / open`:
+  C ≈ **1.061**.
+- Look down relaxed drops: 0.58 (straight) → 0.51 (lowest dot, factor needed **0.868**) → 0.32 (fully down, factor
+  **0.543**). Fully down the gaze is unreliable (see W2), so that last step is not corrected.
+- Widen step looking down (D−E2) **≥ +0.32** raw.
 - Fallback wide level: Babble Frame Runtime seed 1.15× open; LEAP measured 1.14× / 19% of span. Use
   `wide = open + 0.2·(open − closed)` for both models.
 
@@ -102,41 +100,60 @@ Saved calibration (left gaze: Graph mode, gaze fit on, curve ends at y = −0.92
 | E relaxed lowest dot | −0.07 | −0.67 | 0.813 | 1.098 | 1.000 | **0.28** |
 | E2 relaxed fully down | −0.24 | −0.90 (p25 pinned at −0.927) | **1.000** | 0.392 | 0.392 | 0.00 |
 
-Findings that shape W2:
-1. **Held gaze freezes when looking down.** `update_lid_stage` only updates an eye's held gaze while its openness
-   is ≥ `LID_OPEN_ENOUGH` (0.6, `engine.rs:36`), and it judges that on the *uncorrected* openness. Looking fully
-   down drops the uncorrected lid below 0.6 (E2: 0.39), so the held gaze never reaches the down position and the
-   correction can't apply (factor stays 1 in E2; live, it would stay at the last open-enough gaze). The gate must
-   use the openness corrected at the current gaze (or the gaze quality gate) instead.
-2. **The mapped gaze saturates before the lid stops dropping.** The Graph curve pins at −0.927, so D (raw −0.36) and
-   E2 (raw −0.24) both read ≈ −0.93 while their relaxed lids differ a lot. The lid model's input must be the gaze
-   before the curve and clamp (the corrected, centered gaze, scaled like the simple map, unclamped), not the final
-   mapped value.
-3. **The quadratic over-corrects mid-down and can't reach full-down.** At E (mapped −0.67) the factor needed is
-   ≈ 0.87 but the model gives 0.81 (lid 1.10, false widen 0.28); at E2 it needs ≈ 0.39. The drop is steep near
-   full-down, so the down side needs a shape that stays near 1 at moderate down and falls fast at the end (the
-   asymmetric quadratic, or a piecewise-linear curve over the unclamped gaze; choose by fitting the W1 CSVs).
-4. Straight and up are fine already: A 0.974, C 0.981; B widen 0.99.
+First reading of the baseline (superseded by W2's analysis below): the held-gaze gate looked like a bug, the mapped
+gaze saturates at the curve's end (−0.927 for D and E2), and the quadratic over-corrected E (factor 0.81 where 0.87
+is needed: lid 1.10, false widen 0.28). Straight and up were fine: A 0.974, C 0.981; B widen 0.99.
 
-CSV columns (for fitting in W2): `t_s, side, raw_gaze_x, raw_gaze_y, raw_lid, gaze_x, gaze_y, lid_moved,
-lid_factor, lid_value, lid_final, widen`.
+CSV columns: `t_s, side, raw_gaze_x, raw_gaze_y, centered_gaze_x, centered_gaze_y, raw_lid, gaze_x, gaze_y,
+lid_moved, lid_factor, lid_value, lid_final, widen` (the centered columns were added in W2).
 
-### W2. Lid-by-gaze model for looking down (`crates/calib/src/lid.rs`, `jobs.rs`, `src-tauri/src/steamvr.rs`)
-- Model: split vertical gaze into up and down parts so each side gets its own slope and curve:
-  `factor = 1 + up·gy⁺ + up2·gy⁺² + down·gy⁻ + down2·gy⁻² + side·gx` (gy⁺ = max(gy,0), gy⁻ = min(gy,0)).
-  Serde: keep reading the old `up`/`upSquared`/`side` fields (`#[serde(default)]`); map an old saved model onto the
-  new terms (old up/upSquared apply to both halves) so existing calibrations keep working.
-- Limits: let the down side reach a factor of ~0.3 at gy = −1 (needs ≈0.61 measured, plus margin); keep
-  `FACTOR_RANGE` (0.3, 2.0). Pick limits from the W1 CSV data, not guesses.
-- Fit (`lid::fit`): extend the normal equations to the new basis (`solve` is 4×4 today — generalize to N). Balance
-  samples by vertical-gaze bins so the few low-gaze samples aren't drowned by straight-ahead ones; keep the ridge.
-- Low dot row: add 3 dots near full-scale down (about −27° pitch at the default 30° full scale; x at −25°, 0°, +25°)
-  to `GRID` in `src-tauri/src/steamvr.rs:43-59`. Check that the dot sequence, the gaze fit (`apply_dot_fit`) and the
-  VR overlay handle the extra row; update the dot count wherever it is assumed.
-- Offline check with the W1 tool (fit the new model from the clips' samples with mapped gaze): corrected relaxed lid
-  for **A, C, E, E2 within 0.9–1.1** of open, with no regression on blinks (closed still reads ≤ 0.2).
-- Tests in `crates/calib/tests/lid.rs`: old-format deserialization, asymmetric fit recovers a known down slope,
-  balance keeps a sparse down range, limits.
+### W2. Lid-by-gaze model for looking down (done 2026-12-06)
+
+Analysis with the gaze before the curve (`centered_gaze_y`; Graph mode with center 0 and range ±1, so it is the
+model's gaze):
+
+| Clip | Gaze y p25 / p50 / p75 | Spread (IQR) | Raw lid p50 | Factor needed (raw / open) |
+|---|---|---|---|---|
+| A relaxed straight | −0.085 / −0.048 / −0.027 | 0.06 | 0.583 | 1.000 |
+| C relaxed up | 0.366 / 0.379 / 0.391 | 0.03 | 0.618 | 1.061 |
+| E relaxed lowest dot | −0.582 / −0.571 / −0.562 | **0.02** | 0.506 | 0.868 |
+| E2 relaxed fully down | −1.106 / −0.938 / −0.808 | **0.30** | 0.316 | 0.543 |
+| D wide fully down | −1.193 / −1.165 / −1.101 | 0.09 | 0.632 | (wide) |
+
+- Binned by gaze, the relaxed lid is flat at 0.31–0.32 from gy −1.2 to −0.7 and jumps to 0.51 at −0.6. Fully down
+  the relaxed lid hides the pupil: the gaze reading scatters (IQR 0.30 vs 0.02 at the lowest dot) while the lid stays
+  put. Correcting there would follow noise and make the lid and widen flicker.
+- The quadratic is fine over the reliable range once it reads the gaze before the curve: refit on A, C, E gives
+  up 0.177, upSquared −0.061, side −0.013, with factors A 0.991, C 1.059, E 0.879 (needed 1.000, 1.061, 0.868).
+
+Decisions (user, 2026-12-06): correct down to about the lowest dot only; a relaxed eye looking further down keeps
+the last trusted gaze and reads partly closed (≈0.47 with the gaze held at E), never wide. No low dot row (it would
+land in the unreliable zone, and its relaxed samples fall under the fit's blink filter). No asymmetric model.
+
+Done:
+- `lid::model_gaze` (`crates/calib/src/lid.rs`): the corrected gaze after the center and the Simple-mode range,
+  before any curve and clamp, bounded to ±`GAZE_LIMIT` (1.5); NaN reads 0.
+- The engine's held gaze (`update_lid_stage`) and both fit sites (look-around `fit_lid_by_gaze`, dots
+  `apply_dot_fit` through stage A only) use it. The held-gaze gate (`LID_OPEN_ENOUGH` 0.6, judged with the factor
+  of the held gaze) is kept: it is what holds the last trusted gaze looking far down.
+- Saved models were fitted on the mapped gaze; they are now read on the model gaze. The difference is small for the
+  saved left model; the next look-around or dot calibration refits it.
+- Tests (`crates/calib/tests/lid.rs`): the model reads past a flattened curve, `model_gaze` bounds, a relaxed lid far
+  down keeps the last trusted gaze.
+
+Offline check (calibration copy with the refit model, `--lid 0.145,0.5825,0.666`, dead zone 0.25; p50):
+
+| Clip | Lid factor | Lid value | Lid final | Widen est. |
+|---|---|---|---|---|
+| A | 0.992 | 1.011 | 1.000 | 0.00 |
+| B | 0.976 | 1.230 | 1.000 | 1.00 |
+| C | 1.057 | 1.003 | 1.000 | 0.00 |
+| D | 0.710 | 1.828 | 1.000 | 1.00 |
+| E | 0.879 | 0.987 | 0.987 | 0.00 (p98 0.00) |
+| E2 | 1.000 (no trusted gaze in a lone replay) | 0.392 | 0.392 | 0.00 |
+
+Blinks are unchanged: minimum final lid A 0.327 (baseline 0.319), B 0.062 (0.063), C 0.424 (0.415), E 0.300
+(0.327). At 30 fps the camera catches few frames of a blink: the lowest raw lids are 0.20–0.28 against closed 0.145.
 
 ### W3. Widen in the calibration engine
 Add widen as a **derived Unit axis** of the eyelid item so the engine, filter, outputs, preview stream, OSC and the
@@ -187,12 +204,13 @@ unchanged (`eye.rs`, `LID_OPEN_ENOUGH`).
 
 ### W5. Docs and live test
 - Docs: `docs/calibration.md` (eyelid job with the wide phase; widen axis and the derived flag; lid model section
-  with the asymmetric terms and new limits; low dot row in VR dot calibration), `docs/tracking.md` (OSC output now
+  updated in W2 for the model gaze), `docs/tracking.md` (OSC output now
   sends EyeWiden; LEAP lid section), `docs/preview/PLAN.md` problem 3 → fixed, `docs/frontend.md` (settings, overlay),
   `docs/real-tracking/PLAN.md:31,180` and `EYE_POSTPROCESS_PLAN.md:90` (EyeWiden no longer "not sent").
 - Live test, user does the visual review (no screenshots): back up `calibration.json`; run the gaze auto
-  calibration with the new low row, redo the fine-tune, run the eyelid job with the wide phase; then in the preview:
-  relaxed straight/up/down → no widen and fully open; wide straight and wide down → strong widen; blinks still close.
+  calibration (refits the lid model on the model gaze), redo the fine-tune, run the eyelid job with the wide phase;
+  then in the preview: relaxed straight/up/lowest dot → no widen and fully open; relaxed fully down → partly closed,
+  no widen; wide straight and wide down → strong widen; blinks still close.
   Tune the 25% default if needed. Check OSC on VRCFT-Babble 4.0.0 (EyeWide moves the avatar).
 - Re-run W1's tool on A–E2 with the new calibration and record the final table in the plan doc.
 
@@ -206,7 +224,7 @@ looking down depends on W2.
 - Rust: `cargo fmt`, `cargo check --workspace`, `cargo clippy --workspace`, `cargo test --workspace`.
 - Frontend: `pnpm check`, unit tests (vitest) for state, mapping and overlay text.
 - Offline acceptance with the W1 tool (lid range `0.145,0.5825,0.666`, dead zone 0.25):
-  - final lid ≈ 1.0 (0.9–1.1) for A, C, E, E2; widen p50 ≤ 0.1 for A, C, E, E2;
+  - final lid ≈ 1.0 (0.9–1.1) for A, C, E; E2 (relaxed fully down) below 0.7; widen p50 ≤ 0.1 for A, C, E, E2;
   - widen p50 ≥ 0.6 for B and D;
-  - blinks: lid p2 in A still drops below 0.3.
+  - blinks: minimum final lid per clip no higher than the W1 baseline (+0.03).
 - Live test as in W5.

@@ -222,7 +222,7 @@ impl EngineRun {
                 let mut file = BufWriter::new(File::create(path)?);
                 writeln!(
                     file,
-                    "t_s,side,raw_gaze_x,raw_gaze_y,raw_lid,gaze_x,gaze_y,lid_moved,lid_factor,lid_value,lid_final,widen"
+                    "t_s,side,raw_gaze_x,raw_gaze_y,centered_gaze_x,centered_gaze_y,raw_lid,gaze_x,gaze_y,lid_moved,lid_factor,lid_value,lid_final,widen"
                 )?;
                 Some(file)
             }
@@ -284,9 +284,11 @@ impl EngineRun {
         if let Some(csv) = &mut self.csv {
             writeln!(
                 csv,
-                "{t:.4},{side},{},{},{},{},{},{},{},{},{},{}",
+                "{t:.4},{side},{},{},{},{},{},{},{},{},{},{},{},{}",
                 gaze_x.raw,
                 gaze_y.raw,
+                gaze_x.centered,
+                gaze_y.centered,
                 lid.raw,
                 gaze_x.final_value,
                 gaze_y.final_value,
