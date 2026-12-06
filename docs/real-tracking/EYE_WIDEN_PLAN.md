@@ -1,4 +1,4 @@
-# Eye widen and look-down lid plan (W0-W4c done; W4d next)
+# Eye widen and look-down lid plan (W0-W4d done; W5 next)
 
 ## Context
 
@@ -352,6 +352,17 @@ Plan:
 ### W4d. VR overlay for the eyelid job
 
 - A dot straight ahead with the phase text, so the open level is taken looking ahead, not at the monitor.
+
+#### W4d done (2026-12-06)
+
+- `VrCalibration::Eyelid` (`src-tauri/src/vr_calibration.rs`): the eyelid job marked `vr`, its 10 s countdown as an
+  intro listing the steps, then a dot straight ahead on the backdrop held through the three 5 s steps, with a caption
+  per step under it. Captions are new on the VR thread (`steamvr.rs`: `Caption`, `CaptionOverlays`; `play` takes
+  them).
+- Frontend: the eyelids' Auto calibrate starts it when SteamVR is connected (`ItemActions.svelte`), the overlay keeps
+  the eyelid steps for a `vr` eyelid job (only gaze jobs use the headset texts and whole-job countdown), a VR countdown
+  hint, `VrCalibration` type, mock.
+- Not tested in a headset yet: the W5 live test covers it.
 
 ### W5. Docs and live test
 - Docs: `docs/calibration.md` (eyelid job with the wide phase; widen axis and the derived flag; lid model section

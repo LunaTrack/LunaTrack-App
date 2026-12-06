@@ -143,6 +143,17 @@
     async function start(kind: JobKind) {
         clearResult()
 
+        // The eyelids are measured looking at a dot in the headset when SteamVR is there, so the gaze stays ahead
+        if (kind === 'eyelid' && vr.connected) {
+            try {
+                await startVrCalibration('eyelid')
+            } catch (error) {
+                toasts.error(toError(error).message)
+            }
+
+            return
+        }
+
         const error = await calibration.startJob(item.id, kind)
         if (error) toasts.error(error)
     }

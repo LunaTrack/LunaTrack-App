@@ -14,6 +14,7 @@
     "calib_auto_eyelid_countdown_title": "Calibrating your eyelids",
     "calib_auto_eyelid_keep_open_hint": "Look straight ahead with relaxed eyes. At the first beep, close them.",
     "calib_auto_eyelid_keep_open_title": "Keep your eyes open",
+    "calib_auto_eyelid_vr_countdown_hint": "Read the steps in the headset, then look at the dot with relaxed eyes. Beeps mark each step.",
     "calib_auto_eyelid_wide_hint": "Look straight ahead and keep them as wide as you can until the last beep.",
     "calib_auto_eyelid_wide_title": "Open your eyes wide",
     "calib_auto_simple_only": "Only in Simple mode",

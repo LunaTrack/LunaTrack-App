@@ -158,6 +158,17 @@ is hidden; Cancel takes it down at once.
 A chain readies the ring overlays for the largest ring of its parts. Between two parts
 the earlier one holds its last dot.
 
+- **Eyelid calibration** (the eyelids' Auto calibrate while SteamVR is connected): the
+  eyelid job (`docs/calibration.md` 5.3) with its 10 s countdown as the intro, on the
+  backdrop: the title `EYELID CALIBRATION` and four lines (look at the dot with relaxed
+  eyes; first beep: close your eyes; second beep: open them wide; last beep: done).
+  Then one dot straight ahead, its ring closed, held through the three 5 s steps, with
+  a caption at −6° under it in `--moon` (`KEEP YOUR EYES OPEN`, `CLOSE YOUR EYES`,
+  `OPEN THEM WIDE`). The dot keeps the gaze ahead while the open level is taken
+  (looking down at a monitor lowers the lid). Captions are uploaded with the show and
+  switched by show time (`Caption`, `VrService::play`). The app's beeps still mark
+  the steps.
+
 When the sequence succeeds the page asks for the check's result (`show_vr_check`): for
 6 s, on the backdrop, a `--ink-dim` ring on each check dot, each eye's dots where its
 gaze landed (left `--star`, right `--moon`, 1.2°), and a line above at 24° with each

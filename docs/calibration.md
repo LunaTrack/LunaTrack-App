@@ -346,7 +346,7 @@ When a job succeeds:
 
 A failed job changes nothing. `cancel_calibration_job` drops the running job without changing anything. `undo_calibration_job` restores the item to its calibration before the last job. Any edit of the item (axis, mode, sync, reset) drops its undo snapshot.
 
-The look-around job is the one full-window moment of the UI: `AutoCalibrateOverlay` covers the window while it runs, with a countdown and Cancel (Escape also cancels). In the eyelid job a beep marks the start of `closeEyes` and of `openWide`, since closed eyes can't read the screen, and another the end. A success with a note shows "Calibrated, but" and the note under the item's actions.
+The look-around job is the one full-window moment of the UI: `AutoCalibrateOverlay` covers the window while it runs, with a countdown and Cancel (Escape also cancels). In the eyelid job a beep marks the start of `closeEyes` and of `openWide`, since closed eyes can't read the screen, and another the end. With SteamVR connected, the eyelids' Auto calibrate runs in the headset (`docs/vr.md`): the page keeps the eyelid steps and their own countdowns, and its countdown says to read the steps in the headset. A success with a note shows "Calibrated, but" and the note under the item's actions.
 
 On the calibration page a derived axis (the widen) shows a read-only meter of the value it sends, with no range, copy or reset; Advanced leaves it out. Its two settings are in Settings, eye group: "Eye widen" and "Widen dead zone" (0 to 80%).
 
@@ -421,7 +421,7 @@ All are registered in [`src-tauri/src/lib.rs`](../src-tauri/src/lib.rs) and wrap
 | `unsubscribe_preview` | none | Nothing. Succeeds when nobody receives them. |
 | `start_calibration_job` | `item`, `kind` | Nothing. Fails if another job runs, the item does not offer it, or the engine cannot run it. |
 | `cancel_calibration_job` | none | Nothing. Also takes down a VR calibration's show. |
-| `start_vr_calibration` | `kind`: `recenter` or `auto` | Nothing. Starts the gaze's quick recenter or its `gazeAuto` sequence, with the show in the headset. Fails if SteamVR isn't connected or another job runs. |
+| `start_vr_calibration` | `kind`: `recenter`, `auto` or `eyelid` | Nothing. Starts the gaze's quick recenter or its `gazeAuto` sequence, or the eyelid job (marked `vr`), with the show in the headset. Fails if SteamVR isn't connected or another job runs. |
 | `show_vr_check` | none | Nothing. Shows the stored check of each eye in the headset for 6 s. Fails without a check or without SteamVR. |
 | `set_vr_preview` | `on` | `VrStatus`. Turns the VR preview of the live gaze on or off (`docs/vr.md`). |
 | `undo_calibration_job` | `item` | The restored `Calibration`. |

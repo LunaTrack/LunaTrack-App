@@ -425,7 +425,7 @@ export function createCalibrationHandlers(): Record<string, (args: Args) => unkn
         start_vr_calibration: args => {
             if (jobView(Date.now()).status) throw 'a calibration job is already running'
 
-            const kinds: Record<string, JobKind> = { recenter: 'recenter', auto: 'gazeAuto' }
+            const kinds: Record<string, JobKind> = { recenter: 'recenter', auto: 'gazeAuto', eyelid: 'eyelid' }
             const kind = kinds[args.kind as string]
             if (!kind) throw `unknown VR calibration ${String(args.kind)}`
 
@@ -433,7 +433,8 @@ export function createCalibrationHandlers(): Record<string, (args: Args) => unkn
             const phases =
                 kind === 'recenter' ? [{ phase: 'recording' as const, endsAt: Date.now() + 1000 }] : phasesOf(kind, Date.now())
 
-            job = { item: 'gaze', kind, phases, endsAt: phases[phases.length - 1].endsAt, holdUntil: null, vr: true }
+            const item = kind === 'eyelid' ? 'eyelid' : 'gaze'
+            job = { item, kind, phases, endsAt: phases[phases.length - 1].endsAt, holdUntil: null, vr: true }
         },
         cancel_calibration_job: () => {
             job = null

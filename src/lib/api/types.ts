@@ -640,8 +640,11 @@ export interface LayoutInfo {
 /** What a job does. */
 export type JobKind = 'recenter' | 'lookAround' | 'eyelid' | 'expression' | 'gazeDots' | 'gazeCheck' | 'gazeAuto'
 
-/** A gaze calibration guided in the headset (argument of `start_vr_calibration`): the quick recenter or the whole sequence. */
-export type VrCalibration = 'recenter' | 'auto'
+/**
+ * A calibration guided in the headset (argument of `start_vr_calibration`): the gaze's quick recenter or whole sequence,
+ * or the eyelid job with a dot straight ahead.
+ */
+export type VrCalibration = 'recenter' | 'auto' | 'eyelid'
 
 /** Where a sequence job is: its current step, counted from 0, of `count`. */
 export interface JobStage {

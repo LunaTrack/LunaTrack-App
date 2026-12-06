@@ -1,4 +1,4 @@
-//! Gaze calibrations guided in the headset.
+//! Calibrations guided in the headset: the gaze's, and the eyelids'.
 //!
 //! Each one starts a calibration job and a show on the VR thread at the same
 //! moment of the calibration service's clock, so the job's capture windows and
@@ -12,20 +12,41 @@
 //!   gaze full scale and back, the 13 dots, a last recenter under the new fit, and
 //!   a check: five dots at random places, where the finished calibration's miss is
 //!   measured. [`show_check`] then shows the result in the headset.
+//! - **Eyelid** (the eyelids' Auto calibrate while SteamVR is connected): the eyelid
+//!   job, with its countdown as an intro that lists the steps, then a dot straight
+//!   ahead on the backdrop with the step under it. Looking at the dot keeps the gaze
+//!   ahead while the open level is taken (looking down at a monitor lowers the lid),
+//!   and the backdrop is the same for everyone. The app's beeps still mark the steps.
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use calib::jobs::RECENTER_SAMPLE_WINDOW_SEC;
+use calib::jobs::{
+    EYELID_CLOSED_SEC, EYELID_OPEN_SEC, EYELID_PREPARE_SEC, EYELID_WIDE_SEC,
+    RECENTER_SAMPLE_WINDOW_SEC,
+};
 use calib::{DotWindow, Job, JobKind};
 use serde::Deserialize;
 use vr::sequence::{Look, Sequence, Sweep, Timing};
 use vr::{Angles, DISTANCE_M, geometry};
 
 use crate::calibration::CalibrationService;
-use crate::steamvr::{Intro, Show, VrService};
+use crate::steamvr::{Caption, Intro, Show, VrService};
 
-/// The gaze item every VR calibration works on.
+/// The gaze item the gaze's VR calibrations work on.
 const GAZE: &str = "gaze";
+
+/// The eyelid item the eyelid's VR calibration works on.
+const EYELID: &str = "eyelid";
+
+/// What the headset says before the eyelid steps, and under the dot in each.
+const EYELID_INTRO_TITLE: &str = "EYELID CALIBRATION";
+const EYELID_INTRO: [&str; 4] = [
+    "LOOK AT THE DOT WITH RELAXED EYES",
+    "FIRST BEEP: CLOSE YOUR EYES",
+    "SECOND BEEP: OPEN THEM WIDE",
+    "LAST BEEP: DONE",
+];
+const EYELID_CAPTIONS: [&str; 3] = ["KEEP YOUR EYES OPEN", "CLOSE YOUR EYES", "OPEN THEM WIDE"];
 
 /// A recenter from the Recenter button: quick, since the user is already looking.
 const BUTTON_RECENTER_SEC: f64 = 1.0;
@@ -61,6 +82,7 @@ const CHECK_SPACING_DEG: f32 = 8.0;
 pub enum VrCalibration {
     Recenter,
     Auto,
+    Eyelid,
 }
 
 /// Starts `kind`: its job on the gaze item and its show in the headset.
@@ -78,7 +100,36 @@ pub async fn start(
     let full_scale = settings.eye.gaze_full_scale_deg;
     let now = calibration.now();
 
-    let (show, t0, backdrop, intro) = match kind {
+    let (show, t0, backdrop, intro, captions) = match kind {
+        VrCalibration::Eyelid => {
+            calibration.start_job_with(EYELID, JobKind::Eyelid, |item, base, calibration| {
+                Job::start(JobKind::Eyelid, item, base, &calibration.global, now).map(Job::in_vr)
+            })?;
+
+            // The job's countdown is the intro; the dot holds through the three steps.
+            let steps = [EYELID_OPEN_SEC, EYELID_CLOSED_SEC, EYELID_WIDE_SEC];
+            let show = hold_show(steps.iter().sum());
+            let captions = steps
+                .iter()
+                .scan(0.0, |from, &seconds| {
+                    let at = *from;
+                    *from += seconds;
+
+                    Some(at as f32)
+                })
+                .zip(EYELID_CAPTIONS)
+                .map(|(from_s, text)| Caption {
+                    from_s,
+                    text: text.to_owned(),
+                })
+                .collect();
+            let intro = Intro {
+                title: EYELID_INTRO_TITLE.to_owned(),
+                lines: EYELID_INTRO.map(str::to_owned).to_vec(),
+            };
+
+            (show, now + EYELID_PREPARE_SEC, true, Some(intro), captions)
+        }
         VrCalibration::Recenter => {
             calibration.start_job_with(GAZE, JobKind::Recenter, |item, base, _| {
                 Job::start_recenter(item, base, BUTTON_RECENTER_SEC, now).map(Job::in_vr)
@@ -86,7 +137,7 @@ pub async fn start(
 
             let show = recenter_show(Angles::default(), BUTTON_RECENTER_SEC);
 
-            (show, now, false, None)
+            (show, now, false, None, Vec::new())
         }
         VrCalibration::Auto => {
             let eyes = status
@@ -142,13 +193,13 @@ pub async fn start(
                 lines: AUTO_INTRO.map(str::to_owned).to_vec(),
             };
 
-            (show, t0, true, Some(intro))
+            (show, t0, true, Some(intro), Vec::new())
         }
     };
 
     let start = calibration.epoch() + Duration::from_secs_f64(t0.max(0.0));
 
-    if let Err(error) = vr.play(show, start, backdrop, intro).await {
+    if let Err(error) = vr.play(show, start, backdrop, intro, captions).await {
         calibration.cancel_job();
 
         return Err(error);
@@ -223,6 +274,23 @@ pub fn check_points(seed: u64) -> Vec<Angles> {
     }
 
     points
+}
+
+/// A dot straight ahead, held for `seconds`, with its ring closed around it.
+fn hold_show(seconds: f64) -> Show {
+    let timing = Timing {
+        move_s: 0.0,
+        close_s: 0.0,
+        capture_s: seconds as f32,
+        ..Timing::default()
+    };
+
+    Show::Dots(Sequence::new(
+        vec![Angles::default()],
+        Angles::default(),
+        timing,
+        Look::default(),
+    ))
 }
 
 /// A recenter's show: the dot glides from `from` to straight ahead while a large
