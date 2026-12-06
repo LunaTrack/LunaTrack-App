@@ -381,6 +381,8 @@ export interface Axis {
     centerable: boolean
     /** The filter follows fast moves sooner (eyelids). */
     fastFilter?: boolean
+    /** The engine works it out from the item's other axes (the eyelid's widen); it has no calibration of its own. */
+    derived?: boolean
 }
 
 /** A calibratable thing: sides that each carry the same axes. */
@@ -502,6 +504,10 @@ export interface SideCalib {
     gazeFit?: GazeFit | null
     /** Gaze sides only: how far the gaze landed from the check dots after the last VR calibration. */
     gazeCheck?: GazeCheck | null
+    /** Eyelid sides only: the raw lid level when the eye is opened wide, from the eyelid job; absent uses a fallback. */
+    wide?: number | null
+    /** Eyelid sides only: the raw lid a relaxed open eye reached in the eyelid job; the widen never starts below it. */
+    openCeiling?: number | null
 }
 
 /** How far one eye's gaze landed from the check dots, through the whole calibration (`calib::GazeCheck`). */
@@ -532,8 +538,12 @@ export interface GazeFit {
 /** How an eye's lid open level changes with its gaze, as shares of the level straight ahead. */
 export interface LidByGaze {
     up: number
+    /** Per unit of downward gaze; absent in a model saved before the split, where `up` serves both ways. */
+    down?: number
     upSquared: number
     side: number
+    /** The lowest vertical gaze the open level follows; below it, it stays as it is there. */
+    downReach?: number
 }
 
 /**
@@ -578,6 +588,10 @@ export interface EyeSettings {
     divergenceClamp: DivergenceClamp
     /** How many degrees a gaze output of ±1 stands for, 10 to 60. The VR calibration aims its dots with it. */
     gazeFullScaleDeg: number
+    /** Whether the eyelids' widen is worked out and sent. */
+    widen: boolean
+    /** Share of the open-to-wide span that gives no widen yet, 0 to 0.8. */
+    widenDeadZone: number
 }
 
 /** Engine-wide settings. */
@@ -628,8 +642,11 @@ export interface LayoutInfo {
 /** What a job does. */
 export type JobKind = 'recenter' | 'lookAround' | 'eyelid' | 'expression' | 'gazeDots' | 'gazeCheck' | 'gazeAuto'
 
-/** A gaze calibration guided in the headset (argument of `start_vr_calibration`): the quick recenter or the whole sequence. */
-export type VrCalibration = 'recenter' | 'auto'
+/**
+ * A calibration guided in the headset (argument of `start_vr_calibration`): the gaze's quick recenter or whole sequence,
+ * or the eyelid job with a dot straight ahead.
+ */
+export type VrCalibration = 'recenter' | 'auto' | 'eyelid'
 
 /** Where a sequence job is: its current step, counted from 0, of `count`. */
 export interface JobStage {
@@ -639,7 +656,7 @@ export interface JobStage {
 }
 
 /** Which part of a job is running. */
-export type JobPhase = 'countdown' | 'recording' | 'keepOpen' | 'closeEyes'
+export type JobPhase = 'countdown' | 'recording' | 'keepOpen' | 'closeEyes' | 'openWide'
 
 /** Progress of the running job. */
 export interface JobStatus {
@@ -661,7 +678,7 @@ export interface JobResultView {
     kind: JobKind
     /** Whether the new calibration was applied. */
     ok: boolean
-    /** Why it failed; null on success. */
+    /** Why it failed, or on success what went less than well (an eye that didn't open wide); null on a clean success. */
     message: string | null
 }
 

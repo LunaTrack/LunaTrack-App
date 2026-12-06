@@ -113,11 +113,24 @@ const INTRO_LINE_PIXEL_DEG: f32 = 0.15;
 const INTRO_COUNT_PITCH_DEG: f32 = -5.0;
 const INTRO_COUNT_PIXEL_DEG: f32 = 0.6;
 
+/// Where a show's captions sit (below the dot straight ahead), and how many degrees
+/// a font pixel takes.
+const CAPTION_PITCH_DEG: f32 = -6.0;
+const CAPTION_PIXEL_DEG: f32 = 0.2;
+
 /// Text shown on the backdrop before a show starts, over a countdown to its start.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Intro {
     pub title: String,
     pub lines: Vec<String>,
+}
+
+/// A line shown under the dot while a show plays, from `from_s` seconds after its
+/// start until the next caption's time or the show's end.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Caption {
+    pub from_s: f32,
+    pub text: String,
 }
 
 /// What the preview reads each frame: each eye's gaze (left, right) in output
@@ -301,6 +314,62 @@ struct Playing {
 
     /// The intro's overlays until the show starts, if it has one.
     intro: Option<IntroOverlays>,
+
+    /// The captions' overlays, if the show has any.
+    captions: Option<CaptionOverlays>,
+}
+
+/// A show's captions, loaded when the show is set up.
+struct CaptionOverlays {
+    /// Each caption's start (seconds into the show), id and width in degrees.
+    lines: Vec<(f32, String, f32)>,
+
+    /// The index of the caption showing.
+    showing: Option<usize>,
+}
+
+impl CaptionOverlays {
+    /// Loads, without showing, the overlays of `captions`, sorted by their start.
+    fn load(vr: &mut Vr, captions: &[Caption]) -> Result<Self, vr::VrError> {
+        let mut sorted: Vec<&Caption> = captions.iter().collect();
+        sorted.sort_by(|a, b| a.from_s.total_cmp(&b.from_s));
+
+        let mut lines = Vec::with_capacity(sorted.len());
+        for (i, caption) in sorted.into_iter().enumerate() {
+            let id = format!("caption.{i}");
+            let width =
+                image::text_width_px(caption.text.chars().count()) as f32 * CAPTION_PIXEL_DEG;
+
+            vr.load_image(&id, &image::text(&[(&caption.text, RING_COLOR)]))?;
+            lines.push((caption.from_s, id, width));
+        }
+
+        Ok(Self {
+            lines,
+            showing: None,
+        })
+    }
+
+    /// Shows the caption of show time `t`, changing only what changed.
+    fn show(&mut self, vr: &mut Vr, t: f32) -> Result<(), vr::VrError> {
+        let current = self.lines.iter().rposition(|(from, _, _)| t >= *from);
+
+        if current == self.showing {
+            return Ok(());
+        }
+
+        if let Some(old) = self.showing.take() {
+            vr.hide(&self.lines[old].1)?;
+        }
+        if let Some(index) = current {
+            let (_, id, width) = &self.lines[index];
+
+            vr.place_image(id, Angles::new(0.0, CAPTION_PITCH_DEG), *width)?;
+        }
+        self.showing = current;
+
+        Ok(())
+    }
 }
 
 /// An intro's overlays, loaded when the show is set up.
@@ -412,6 +481,7 @@ struct PlayRequest {
     start: Instant,
     backdrop: bool,
     intro: Option<Intro>,
+    captions: Vec<Caption>,
 }
 
 /// The SteamVR connection and its thread.
@@ -479,19 +549,22 @@ impl VrService {
 
     /// Plays `show` with its time 0 at `start`, in place of the test, over the
     /// backdrop or over the scene. An `intro` shows until `start`, with the seconds
-    /// left counted down. Fails when not connected or the overlays can't be set up.
+    /// left counted down, and `captions` under the dot while it plays. Fails when not
+    /// connected or the overlays can't be set up.
     pub async fn play(
         &self,
         show: Show,
         start: Instant,
         backdrop: bool,
         intro: Option<Intro>,
+        captions: Vec<Caption>,
     ) -> Result<(), String> {
         let request = PlayRequest {
             show,
             start,
             backdrop,
             intro,
+            captions,
         };
         let status = self
             .ask(|done| Request::Play(Box::new(request), done))
@@ -822,6 +895,7 @@ impl Worker {
                         start: Instant::now(),
                         looping: true,
                         intro: None,
+                        captions: None,
                     });
                 })
             }
@@ -848,6 +922,7 @@ impl Worker {
             start,
             backdrop,
             intro,
+            captions,
         } = request;
         let look = show.look();
         let seconds = start
@@ -861,14 +936,22 @@ impl Worker {
                 intro
                     .map(|intro| IntroOverlays::load(vr, &intro, seconds))
                     .transpose()
+            })
+            .and_then(|intro| {
+                let captions = (!captions.is_empty())
+                    .then(|| CaptionOverlays::load(vr, &captions))
+                    .transpose()?;
+
+                Ok((intro, captions))
             });
 
-        let result = result.map(|intro| {
+        let result = result.map(|(intro, captions)| {
             self.playing = Some(Playing {
                 show,
                 start,
                 looping: false,
                 intro,
+                captions,
             });
         });
 
@@ -1119,6 +1202,11 @@ impl Worker {
             return;
         }
 
+        let caption = playing
+            .captions
+            .as_mut()
+            .map_or(Ok(()), |captions| captions.show(vr, t));
+
         let frame = playing.show.frame(t);
         let dot_deg = playing.show.look().dot_deg;
 
@@ -1136,6 +1224,7 @@ impl Worker {
             None => vr.hide(RING),
         };
         let results = [
+            caption,
             vr.show_dot(DOT, frame.at, dot_deg, DOT_COLOR),
             ring,
             vr.show_trail(

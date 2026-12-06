@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 
 use calib::Layout;
-use tracking::axes::{AXES, AxisSource, FACE_OUTPUTS, FaceValue, OscOutput, missing_from};
+use tracking::axes::{AXES, AxisSource, FACE_OUTPUTS, FaceValue, OscOutput, missing_from, origin};
 
 /// The per-eye outputs in NEXT's metadata. It also has `gaze_x` and `gaze_y`,
 /// the two eyes combined, which the registry doesn't use.
@@ -71,7 +71,7 @@ fn face_outputs_are_each_used_once() {
                 add(positive);
                 add(negative);
             }
-            AxisSource::Eye { .. } => {}
+            AxisSource::Eye { .. } | AxisSource::Derived { .. } => {}
         }
     }
 
@@ -85,7 +85,7 @@ fn next_outputs_are_each_used_once() {
         .iter()
         .filter_map(|def| match def.source {
             AxisSource::Eye { next, .. } => Some(next),
-            AxisSource::Face(_) => None,
+            AxisSource::Face(_) | AxisSource::Derived { .. } => None,
         })
         .collect();
 
@@ -126,8 +126,34 @@ fn osc_addresses_are_unique_and_well_formed() {
         }
     }
 
-    // 45 face addresses and 10 eye addresses.
-    assert_eq!(seen.len(), FACE_OUTPUTS + NEXT_PER_EYE.len());
+    // 45 face addresses, 10 eye addresses and the two widen addresses.
+    assert_eq!(seen.len(), FACE_OUTPUTS + NEXT_PER_EYE.len() + 2);
+}
+
+// A derived row is worked out from a model row of its own item and side, and the
+// engine's layout must agree that it is derived.
+#[test]
+fn derived_rows_follow_a_model_row() {
+    let layout = Layout::embedded();
+    let mut derived = 0;
+
+    for def in AXES {
+        let AxisSource::Derived { from } = def.source else {
+            continue;
+        };
+        derived += 1;
+
+        assert!(
+            matches!(origin(def), AxisSource::Eye { leap: true, .. }),
+            "{def:?}"
+        );
+        assert_ne!(from, def.axis);
+
+        let axis = layout.item(def.item).and_then(|item| item.axis(def.axis));
+        assert!(axis.is_some_and(|axis| axis.derived), "{def:?}");
+    }
+
+    assert_eq!(derived, 2);
 }
 
 // A user's layout may drop an axis or change its domain, and both count as missing.

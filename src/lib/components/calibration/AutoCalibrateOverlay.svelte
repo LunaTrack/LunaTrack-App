@@ -11,6 +11,9 @@
      */
     const job = $derived(calibration.job && calibration.job.kind !== 'recenter' ? calibration.job : null)
 
+    /** A gaze job in the headset, where the dot leads; the eyelid job in the headset keeps its own steps. */
+    const gazeVr = $derived(job?.vr === true && job.kind !== 'eyelid')
+
     /** The countdown before the gaze's sequence, while the headset shows what to do. */
     const intro = $derived(job?.vr === true && job.kind === 'gazeAuto' && !job.stage)
 
@@ -29,24 +32,29 @@
 
         if (intro) return { title: m.calib_vr_intro_title(), hint: m.calib_vr_intro_hint() }
 
-        if (job.vr && kind === 'recenter') return { title: m.calib_vr_recenter_title(), hint: m.calib_vr_recenter_hint() }
-        if (job.vr && kind === 'lookAround') {
+        if (gazeVr && kind === 'recenter') return { title: m.calib_vr_recenter_title(), hint: m.calib_vr_recenter_hint() }
+        if (gazeVr && kind === 'lookAround') {
             return { title: m.calib_vr_look_around_title(), hint: m.calib_vr_look_around_hint() }
         }
-        if (job.vr && kind === 'gazeCheck') return { title: m.calib_vr_check_title(), hint: m.calib_vr_check_hint() }
-        if (job.vr) return { title: m.calib_vr_dots_title(), hint: m.calib_vr_dots_hint() }
+        if (gazeVr && kind === 'gazeCheck') return { title: m.calib_vr_check_title(), hint: m.calib_vr_check_hint() }
+        if (gazeVr) return { title: m.calib_vr_dots_title(), hint: m.calib_vr_dots_hint() }
 
         if (job.kind === 'expression' && job.phase === 'recording') {
             return { title: m.calib_auto_expression_title(), hint: m.calib_auto_expression_hint() }
         }
         if (job.kind === 'eyelid' && job.phase === 'countdown') {
-            return { title: m.calib_auto_eyelid_countdown_title(), hint: m.calib_auto_eyelid_countdown_hint() }
+            const hint = job.vr ? m.calib_auto_eyelid_vr_countdown_hint() : m.calib_auto_eyelid_countdown_hint()
+
+            return { title: m.calib_auto_eyelid_countdown_title(), hint }
         }
         if (job.kind === 'eyelid' && job.phase === 'keepOpen') {
             return { title: m.calib_auto_eyelid_keep_open_title(), hint: m.calib_auto_eyelid_keep_open_hint() }
         }
         if (job.kind === 'eyelid' && job.phase === 'closeEyes') {
             return { title: m.calib_auto_eyelid_close_title(), hint: m.calib_auto_eyelid_close_hint() }
+        }
+        if (job.kind === 'eyelid' && job.phase === 'openWide') {
+            return { title: m.calib_auto_eyelid_wide_title(), hint: m.calib_auto_eyelid_wide_hint() }
         }
 
         return {
@@ -57,7 +65,7 @@
 
     // A job in the headset switches phase with every dot, so its count and bar run over the whole job, after the
     // countdown before it
-    const left = $derived(job ? (job.vr && !intro ? job.remainingMs : job.phaseRemainingMs) : 0)
+    const left = $derived(job ? (gazeVr && !intro ? job.remainingMs : job.phaseRemainingMs) : 0)
 
     // The status only holds the time left in each phase, so the longest time seen in a phase stands for its length.
     let phase = $state<string | null>(null)
@@ -71,7 +79,7 @@
             return
         }
 
-        const current = intro ? 'intro' : job.vr ? 'vr' : job.phase
+        const current = intro ? 'intro' : gazeVr ? 'vr' : job.phase
 
         if (current !== phase) {
             phase = current
@@ -84,14 +92,15 @@
     const seconds = $derived(job ? Math.max(0, Math.ceil(left / 1000)) : 0)
     const progress = $derived(job && total > 0 ? 1 - left / total : 0)
 
-    // Eyes closed cannot read the screen, so a beep marks the start of the closing
-    let closing = false
+    // Eyes closed cannot read the screen, so a beep marks the start of the closing, and another the start of the
+    // opening wide
+    let cuePhase: string | null = null
 
     $effect(() => {
-        const now = job?.kind === 'eyelid' && job.phase === 'closeEyes'
+        const now = job?.kind === 'eyelid' && (job.phase === 'closeEyes' || job.phase === 'openWide') ? job.phase : null
 
-        if (now && !closing) beep()
-        closing = now
+        if (now && now !== cuePhase) beep()
+        cuePhase = now
     })
 
     // A beep marks the end of an eyelid job too; a cancelled job leaves no result, so it stays silent

@@ -87,7 +87,7 @@ angles:
 - Pupil dilation.
 - Dropping corrupted frames (Baballonia's `FastCorruptionDetector`). Our link
   already detects lost chunks.
-- EyeWiden emulation. Not now.
+- EyeWiden emulation. Not now. (Done later as a derived eyelid widen: `EYE_WIDEN_PLAN.md`.)
 - Changes to smoothing. It stays as it is.
 
 ## Note for testing OSC output

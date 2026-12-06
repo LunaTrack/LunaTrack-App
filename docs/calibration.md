@@ -20,6 +20,7 @@ raw ──► (gaze fit) ──► minus center ──► map ──► filter �
 | Raw | The newest sample from the source. It arrives at the input rate, which is independent of the engine rate. |
 | Gaze fit | Gaze only, with a fit from the VR dot calibration: corrects the eye's raw `(x, y)` together, `u = c0·x + c1·y + c2·x·y + c3` per axis on the normalized raw gaze (section 5.3, VR dot calibration). It needs both axes, so it runs on the frame before the axes split; a frame with one axis uses the other's previous sample. The outputs show `raw` (the source's) and `corrected`. |
 | Lid stage | Eyelids only, with a lid model from the gaze look-around: moves the raw lid for the open level at the eye's gaze (section 5.3, eyelid open level by gaze). |
+| Widen | The eyelid's derived `widen` axis takes the openness' moved sample and turns how far it opens past the open level into 0..1 (section 5.3, eye widen). It has no map, curve or calibration of its own. |
 | Minus center | Subtracts `center`. Only axes with `centerable: true` have a center; others pass through. |
 | Map | Turns the centered value into the output domain, by the side's mode (below). Center and map run when a sample arrives, with the calibration of that moment, so the filter gets each sample at its own time. A calibration edit reaches the samples after it, and the filter glides over. |
 | Filter | Smooths the mapped value (section 2). It works in output units (gaze in ±1, lids in 0..1), so a strength means the same whatever the model's raw scale or the range. It is evaluated at the engine rate, so the output is smooth even when input is slower. |
@@ -152,6 +153,7 @@ Field names are camelCase. Unknown fields are ignored when the file is read.
 | `domain` | `"unit"` or `"signed"` | none | `unit` is `[0, 1]`, `signed` is `[-1, 1]`. Input and output share it. |
 | `centerable` | bool | `false` | The axis has a center offset (gaze yes, eyelid no). |
 | `fastFilter` | bool | `false` | The filter uses the fast strength curve (eyelids), so a blink is not smoothed away. |
+| `derived` | bool | `false` | The engine works the axis out from the item's other axes instead of reading it from a model. Only a unit, non-centerable `widen` beside a non-derived `openness` on the item `eyelid` may be derived (the engine knows no other); anything else is rejected. A derived axis has no entry in `calibration.json` and is left out of the JSON when false. |
 
 **Action**
 
@@ -159,7 +161,7 @@ Field names are camelCase. Unknown fields are ignored when the file is read.
 | --- | --- |
 | `{ "kind": "recenter" }` | Sets the center to where the user looks after a countdown. |
 | `{ "kind": "autoCalibrate", "method": "lookAround" }` | Measures center and range while the user looks around. |
-| `{ "kind": "autoCalibrate", "method": "eyelid" }` | Guided: keep the eyes open, then close them. The range is the closed median to the open median. Unit axes only. |
+| `{ "kind": "autoCalibrate", "method": "eyelid" }` | Guided: keep the eyes open, close them, then open them wide. The range is the closed level to the open median, and the wide median is the side's wide level (section 5.3). Unit axes only, derived ones left out. |
 | `{ "kind": "autoCalibrate", "method": "expression" }` | Make the expression a few times for 8 s. Unit axes get p2 to p98. Signed axes get a symmetric range, because a capture that moved one way would saturate the other. |
 
 A broken layout reports the culprit with a path such as `groups[0].items[2].axes: at least one axis is required`.
@@ -226,7 +228,9 @@ The user's calibration lives in `calibration.json` in the state directory. It is
       "sides": {
         "<side id>": {
           "mode": "simple" | "graph",
-          "lidByGaze": { up, upSquared, side },   // gaze sides only, optional
+          "lidByGaze": { up, down?, upSquared, side, downReach? },   // gaze sides only, optional
+          "wide": 0.66,                           // eyelid sides only, optional: the raw wide level
+          "openCeiling": 0.6,                     // eyelid sides only, optional: a relaxed open eye's raw p95
           "gazeFit": { mean, scale, x: [c0..c3], y: [c0..c3], rmsDeg, dotsUsed, dotsTotal },   // gaze sides only, optional
           "axes": {
             "<axis id>": { filter, center, range: [lo, hi], curve: [{x, y}, ...], clamp: [lo, hi], symmetric }
@@ -262,7 +266,8 @@ Every load and every edit normalises the whole calibration, and the normalised r
 - Curve points: non-finite points are dropped, the rest are clamped to the domain, sorted by x and thinned so neighbours are at least 0.01 apart. Fewer than two points give the straight line. Running it twice changes nothing.
 - Strength is clamped to 0..1. Custom filter values are clamped to their specs.
 - `lrSync` is clamped to 0..1.
-- Missing items, sides and axes of the layout are added with defaults, and everything the layout knows is normalised for its domain.
+- Missing items, sides and axes of the layout are added with defaults, and everything the layout knows is normalised for its domain. A derived axis gets no entry, and a stored one is dropped.
+- A `wide` level that is not a finite number is dropped. `eye.widenDeadZone` is clamped to 0..0.8.
 - Entries the layout does not mention are kept. They are only repaired (non-finite values, ordering), never dropped.
 
 ### 4.4 Corrupt files
@@ -329,6 +334,7 @@ One job runs at a time. A job is started on an item for a kind, and the item mus
 | `recenter` | `recenterDelaySec`. The phase is `countdown`, then `recording` for the last 0.25 s. | `center` becomes the mean of the raw value over the last 0.25 s. Skips inactive axes. Fails with "no samples received" if there were none on any axis. |
 | `lookAround` | `autoCalibrateSec`, always `recording`. | `center` is the median. `range` is the 2nd and 98th percentile minus the center. Fails with "not enough samples" below 10 samples, or "not enough movement on side/axis" when the spread is under 0.05. On the gaze item it also learns each eye's lid model (section 5.3, eyelid open level by gaze), and drops a side's dot fit, putting that side back in Simple mode, since it measured the raw gaze. |
 | `gazeDots` | Until the last dot's capture ends; `recording` inside a capture window, `countdown` between. VR only. | Per eye, a gaze fit and a graph map (section 5.3, VR dot calibration). An eye without samples keeps its calibration; the job fails only when no eye could be fitted, saying why per eye. |
+| `eyelid` | 25 s: `countdown` 10 s (time to read every step, since closed eyes can't read the next), then `keepOpen`, `closeEyes` and `openWide` 5 s each. | Per side, the first 1.5 s of each window don't count: the user reacts to the beep and the lid still moves. The range is the closed level to the median of the open window, with center 0. The closed level is the median of the 2 s after the closed window's settle only: a closed eye reads higher at first and settles lower over seconds, and a blink looks like the first part. Fails with "not enough samples" below 5 samples in the open or closed window, or "the eye didn't seem to close" when open is less than 0.03 above closed or closed is above 0.6 of open (a missed closure). The open window's 95th percentile is the side's `openCeiling`, how high a relaxed open eye reads. The wide window's median is the side's `wide` level when it is at least 1.05 times open; otherwise `wide` is cleared and the result carries a note (`notes`) that the eye didn't seem to open wide, without failing. |
 | `gazeCheck` | Like `gazeDots`; VR only, the last step of `gazeAuto`. | Changes nothing but each eye's `gazeCheck` (section 5.3, VR dot calibration). Never fails. |
 | `gazeAuto` | The gaze's Auto calibrate, VR only: a 10 s countdown, then recenter (2 s), look-around (`autoCalibrateSec`), dots, recenter (2 s) and check, back to back. The status carries `stage: { kind, index, count }` and the phase of the running step; `remainingMs` counts to the end of the whole sequence. Before a step starts (the countdown) the phase is `countdown`, `phaseRemainingMs` counts to the step, and there is no `stage`; the page then says to get ready and counts down the same 10 s as the headset. | Each step starts from what the one before found; the result is applied once, at the end, with one undo snapshot. A failing step fails the whole sequence and changes nothing. The look-around's lid samples join the dots' when the lid model is fitted; its center and range, and the first recenter's center, are replaced by the dots and the last recenter. |
 
@@ -341,21 +347,31 @@ When a job succeeds:
 
 A failed job changes nothing. `cancel_calibration_job` drops the running job without changing anything. `undo_calibration_job` restores the item to its calibration before the last job. Any edit of the item (axis, mode, sync, reset) drops its undo snapshot.
 
-The look-around job is the one full-window moment of the UI: `AutoCalibrateOverlay` covers the window while it runs, with a countdown and Cancel (Escape also cancels).
+The look-around job is the one full-window moment of the UI: `AutoCalibrateOverlay` covers the window while it runs, with a countdown and Cancel (Escape also cancels). In the eyelid job a beep marks the start of `closeEyes` and of `openWide`, since closed eyes can't read the screen, and another the end. With SteamVR connected, the eyelids' Auto calibrate runs in the headset (`docs/vr.md`): the page keeps the eyelid steps and their own countdowns, and its countdown says to read the steps in the headset. A success with a note shows "Calibrated, but" and the note under the item's actions.
+
+On the calibration page a derived axis (the widen) shows a read-only meter of the value it sends, with no range, copy or reset; Advanced leaves it out. Its two settings are in Settings, eye group: "Eye widen" and "Widen dead zone" (0 to 80%).
 
 #### Eyelid open level by gaze
 
 The upper lid rides on the eye, so an open eye looking down reads lower than one looking ahead, and with one fixed open level it looks half closed. Each eye can have a lid model, `lidByGaze` on its side of the gaze item (it is in the gaze's units, so it lives and resets with the gaze):
 
-`open(g) = open · (1 + up·gy + upSquared·gy² + side·gx)`
+`open(g) = open · (1 + up·gy⁺ + down·gy⁻ + upSquared·gy² + side·gx)`
 
-where `open` is the eyelid range's upper end (the eyelid job's open median, taken looking ahead) and `g` is the eye's mapped gaze on ±1. Applying it, the engine moves each raw lid `a` to `closed + (a − closed) · (open − closed) / (open(g) − closed)` before the map, so the map's `[closed, open]` range holds at every gaze. `centered` shows the moved value and `raw` the model's own.
+with `gy⁺ = max(gy, 0)` and `gy⁻ = min(gy, 0)`, after `gy` is raised to `downReach` when it is below it. The lid drops about twice as fast looking down as it rises looking up (LEAP: about 0.22 up and 0.52 down per unit), so each half has its own slope. Below `downReach`, the lowest gaze the fit saw, the open level stays flat: a relaxed lid barely drops further there while the gaze reading keeps going, so stretching the slope would read a relaxed eye as wide. A model saved before the split has no `down` (the `up` slope serves both halves) and no `downReach` (no flat part).
 
-- **Which gaze.** A closing lid hides the pupil, so the engine keeps a held gaze per eye, moved 30% toward each new gaze sample, and only while that eye's lid (this frame's, when it has one) is at least 0.6 open. The vertical part comes from the more open eye, since both eyes look up and down together.
-- **Learning.** During a gaze look-around the job keeps each eye's raw lid with its raw gaze on every tick. At the end, the gaze is mapped with the new gaze calibration, samples under 60% of the median lid count as blinks and go, and `lid = c0 + c1·gy + c2·gy² + c3·gx` is fitted by least squares with a light ridge on c1..c3. The model is `c / c0`, with `up` and `upSquared` within ±0.6 and `side` within ±0.3, and the open level held between 0.3 and 2 times the level ahead. Fewer than 30 open samples give no model. An eye with samples gets the new model or none, since an old one would be in the old gaze units.
+where `open` is the eyelid range's upper end (the eyelid job's open median, taken looking ahead) and `g` is the eye's gaze as the model reads it: the corrected gaze after the center and the Simple-mode range, but before any Graph curve and clamp, so ±1 over the calibrated range and straight on beyond it, up to ±1.5. A curve flattens at its ends, but the lid keeps following the eye, so the model must see how far the eye really turned (`lid::model_gaze`). Applying it, the engine moves each raw lid `a` to `closed + (a − closed) · (open − closed) / (open(g) − closed)` before the map, so the map's `[closed, open]` range holds at every gaze. The divisor is floored at 0.3 of `open − closed` (`lid::rescale`): where `open(g)` drops to the closed level (a missed closure in the eyelid job, or a strong down correction) it would otherwise blow up and flip the lid to closed. `centered` shows the moved value and `raw` the model's own.
+
+- **Which gaze.** A closing lid hides the pupil, so the engine keeps a held gaze per eye, moved 30% toward each new gaze sample, and only while that eye's lid (this frame's, when it has one) is at least 0.6 open. The vertical part comes from the more open eye, since both eyes look up and down together. Looking far down, a relaxed lid drops under 0.6 and hides the pupil (the gaze reading then scatters while the lid stays put), so the eye keeps the last gaze it trusted: the correction reaches about the lowest calibration dot, and a relaxed eye looking further down reads partly closed rather than being stretched open by a gaze it can't trust.
+- **Learning.** During a gaze look-around the job keeps each eye's raw lid with its raw gaze on every tick. At the end, the gaze is read as above with the new gaze calibration, samples under 60% of the median lid count as blinks and go, and `lid = c0 + c1·gy⁺ + c2·gy⁻ + c3·gx` is fitted by least squares with a light ridge (0.001 per sample) on c1..c3. Samples are weighted so each 0.25-wide band of vertical gaze weighs the same (at most 5 times a sample's own weight), so the few samples looking down aren't drowned by the many straight ahead. The model is `c / c0` with `upSquared` 0, `up` within ±0.6, `down` within ±0.8 and `side` within ±0.3, and the open level held between 0.3 and 2 times the level ahead; `downReach` is the gaze 2% of the samples lie below (at most 0). Fewer than 30 open samples give no model. An eye with samples gets the new model or none, since an old one would be in the old gaze units.
 - **Without a model** the open level is constant, as before.
 
 These limits and thresholds are estimates until they are tuned on recordings.
+
+#### Eye widen
+
+VRCFaceTracking reads openness with open at 1 and a separate EyeWide, so the eyelid has a derived `widen` axis: how far the lid opens past its open level. Each openness sample goes to its side's widen too, as its ratio to the open level at the eye's gaze, `a / open(g)` (section 5.3, eyelid open level by gaze), so looking up doesn't read as widening and an eye held wide looking down still widens. A ratio doesn't depend on the closed level, which the openness' rescale pivots on, so a narrow or wrong range doesn't magnify it. The ratio goes through the openness' filter (whatever its map mode), and then the widen is `smoothstep(lo, wide)` of it, with `lo = 1 + deadZone · (wide − 1)`, where `wide` is the side's measured wide level over `open` (the openness range's upper end), or 1.15 without one (or with one below 1.05 times open). `lo` is raised to the side's `openCeiling` over `open` (how high a relaxed open eye read in the eyelid job), whatever the dead zone, and `wide` is then at least `lo + 0.03`. Both ends move up by `0.08 · max(0, r − 0.25)` at the eye's held gaze distance `r` (the lid model's gaze, as in section 5.3): the model misses more away from the middle, which read as widen in the corners. The step comes after the filter, so noise at the dead zone's end averages out instead of adding up to widen. It is clamped to 0..1; left/right sync blends it like the openness. It is active exactly when its openness is, and a source's own widen sample is ignored. The openness is unchanged and still ends at 1.
+
+`eye.widen` (default on) switches it; off, it stays 0. `eye.widenDeadZone` (default 0.25, 0 to 0.8) is the share of the open-to-wide span that gives no widen yet, so an open eye's small moves don't flicker it. Both apply to both eyes.
 
 #### VR dot calibration
 
@@ -365,7 +381,7 @@ The look-around maps the range it saw to ±1, which can't undo a camera that see
 - **Samples.** Raw gaze while the ring is closed on a dot (its capture window). Ticks whose raw lid is under 60% of the eye's median lid are blinks and go. Per dot, samples outside 1.5 IQR of either axis go, and the median is kept; a dot needs 5 samples.
 - **Stage A** (`gazeFit`): `u = c0·x + c1·y + c2·x·y + c3` per axis, on the raw gaze moved by its mean and divided by its spread, by least squares with a small ridge (more on the cross term). While the worst dot misses by more than 2.5 times the RMS and 2°, it is dropped and the fit runs again, down to 8 dots. Fewer than 8 dots, or an eye that didn't move, fails that eye.
 - **Stage B**: per axis, the dots are grouped by target (rows and columns), each group's median stage-A output is paired with its target, neighbours are pooled until they rise, and the ends carry on to ±1. That is the side's graph curve, with `symmetric` off and the side in Graph mode, so the user can still edit it. Fewer than 3 groups leave the straight line.
-- The axes get `center` 0 and `range` ±1, so Simple mode runs on stage A alone. A later recenter moves only the center. The lid model is learned again from the open ticks, with the gaze through both stages. `rmsDeg`, `dotsUsed` and `dotsTotal` report how well the dots land; the calibration page shows them.
+- The axes get `center` 0 and `range` ±1, so Simple mode runs on stage A alone. A later recenter moves only the center. The lid model is learned again from the open ticks, with the gaze through stage A (the curves don't apply to it). `rmsDeg`, `dotsUsed` and `dotsTotal` report how well the dots land; the calibration page shows them.
 
 Without a fit the gaze is as before. Changing the full scale doesn't refit; run Auto calibrate again.
 
@@ -406,7 +422,7 @@ All are registered in [`src-tauri/src/lib.rs`](../src-tauri/src/lib.rs) and wrap
 | `unsubscribe_preview` | none | Nothing. Succeeds when nobody receives them. |
 | `start_calibration_job` | `item`, `kind` | Nothing. Fails if another job runs, the item does not offer it, or the engine cannot run it. |
 | `cancel_calibration_job` | none | Nothing. Also takes down a VR calibration's show. |
-| `start_vr_calibration` | `kind`: `recenter` or `auto` | Nothing. Starts the gaze's quick recenter or its `gazeAuto` sequence, with the show in the headset. Fails if SteamVR isn't connected or another job runs. |
+| `start_vr_calibration` | `kind`: `recenter`, `auto` or `eyelid` | Nothing. Starts the gaze's quick recenter or its `gazeAuto` sequence, or the eyelid job (marked `vr`), with the show in the headset. Fails if SteamVR isn't connected or another job runs. |
 | `show_vr_check` | none | Nothing. Shows the stored check of each eye in the headset for 6 s. Fails without a check or without SteamVR. |
 | `set_vr_preview` | `on` | `VrStatus`. Turns the VR preview of the live gaze on or off (`docs/vr.md`). |
 | `undo_calibration_job` | `item` | The restored `Calibration`. |
@@ -450,6 +466,7 @@ After L/R sync, a stage works on the two gazes and lids together. The plan is in
 - **Divergence clamp** (`eye.divergenceClamp`), in independent mode only: no turning outward, a cap
   on turning in, and a cap on the vertical gap. +x is assumed to look to the user's right.
 - **Gaze has no L/R sync**, whatever a layout says.
+- **Eye widen** (`eye.widen`, `eye.widenDeadZone`): section 5.3, eye widen.
 - **Max divergence** (`maxDivergence` per item with L/R sync): sync lets go at once when the sides
   differ by more than the value, and comes back over about 0.2 s.
 

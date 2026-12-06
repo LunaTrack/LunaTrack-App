@@ -143,6 +143,17 @@
     async function start(kind: JobKind) {
         clearResult()
 
+        // The eyelids are measured looking at a dot in the headset when SteamVR is there, so the gaze stays ahead
+        if (kind === 'eyelid' && vr.connected) {
+            try {
+                await startVrCalibration('eyelid')
+            } catch (error) {
+                toasts.error(toError(error).message)
+            }
+
+            return
+        }
+
         const error = await calibration.startJob(item.id, kind)
         if (error) toasts.error(error)
     }
@@ -286,7 +297,12 @@
             <!-- Every automatic job reports here; a recenter reports as a toast instead -->
             {#if lastJob && lastJob.kind !== 'recenter'}
                 <p class="result" class:problem={!lastJob.ok} role={lastJob.ok ? undefined : 'alert'}>
-                    {lastJob.ok ? m.calib_job_done() : (lastJob.message ?? m.calib_job_failed())}
+                    <!-- A success can carry a note, such as an eye that didn't open wide -->
+                    {#if lastJob.ok}
+                        {lastJob.message ? m.calib_job_done_note({ note: lastJob.message }) : m.calib_job_done()}
+                    {:else}
+                        {lastJob.message ?? m.calib_job_failed()}
+                    {/if}
                 </p>
             {/if}
         </div>

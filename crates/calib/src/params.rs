@@ -259,6 +259,18 @@ pub struct SideCalib {
     /// VR calibration.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gaze_check: Option<GazeCheck>,
+
+    /// On an eyelid side: the raw lid of an eye held wide, from the eyelid job, where
+    /// the widen is full. Without it the widen is full at [`FALLBACK_WIDE_RATIO`] times
+    /// the open level.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wide: Option<f32>,
+
+    /// On an eyelid side: the raw lid a relaxed open eye reached (the open window's
+    /// 95th percentile) in the eyelid job. The widen never starts below it, whatever
+    /// the dead zone, so a person's own lid noise doesn't read as widen.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub open_ceiling: Option<f32>,
 }
 
 /// Allowed range of the max divergence value, in the item's own units.
@@ -332,6 +344,18 @@ impl DivergenceClamp {
 /// Allowed range of the gaze full scale, in degrees.
 pub const GAZE_FULL_SCALE_RANGE: (f32, f32) = (10.0, 60.0);
 
+/// Allowed range of the widen dead zone, as a share of the open-to-wide span.
+pub const WIDEN_DEAD_ZONE_RANGE: (f32, f32) = (0.0, 0.8);
+
+/// Smallest wide level, as a multiple of the open level, that counts as measured. A
+/// stored one below it is ignored for the fallback: it would leave a widen span of a
+/// percent or so of the lid, which noise fills (seen live at 1.01).
+pub const MIN_WIDE_RATIO: f32 = 1.05;
+
+/// Where the widen is full without a measured wide level: this many times the open
+/// level. Babble Frame Runtime starts at 1.15, and LEAP measured about 1.14.
+pub const FALLBACK_WIDE_RATIO: f32 = 1.15;
+
 /// Settings of the eye post stage, which act on the gaze and lid outputs.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -348,6 +372,13 @@ pub struct EyeSettings {
     /// How many degrees a gaze output of ±1 stands for. The VR calibration aims
     /// its dots with it.
     pub gaze_full_scale_deg: f32,
+
+    /// Whether the eyelids' widen is worked out and sent.
+    pub widen: bool,
+
+    /// Share of the open-to-wide span that gives no widen yet, so an open eye's small
+    /// moves don't flicker the widen.
+    pub widen_dead_zone: f32,
 }
 
 impl Default for EyeSettings {
@@ -357,6 +388,8 @@ impl Default for EyeSettings {
             dominant_eye: EyeSide::default(),
             divergence_clamp: DivergenceClamp::default(),
             gaze_full_scale_deg: 30.0,
+            widen: true,
+            widen_dead_zone: 0.25,
         }
     }
 }
@@ -372,6 +405,10 @@ impl EyeSettings {
             Self::default().gaze_full_scale_deg,
         )
         .clamp(lo, hi);
+
+        let (lo, hi) = WIDEN_DEAD_ZONE_RANGE;
+        self.widen_dead_zone =
+            finite_or(self.widen_dead_zone, Self::default().widen_dead_zone).clamp(lo, hi);
 
         self
     }
@@ -439,6 +476,8 @@ impl ItemCalib {
             side.lid_by_gaze = side.lid_by_gaze.map(LidByGaze::normalized);
             side.gaze_fit = side.gaze_fit.and_then(GazeFit::normalized);
             side.gaze_check = side.gaze_check.take().and_then(GazeCheck::normalized);
+            side.wide = side.wide.filter(|wide| wide.is_finite());
+            side.open_ceiling = side.open_ceiling.filter(|ceiling| ceiling.is_finite());
         }
 
         self
@@ -504,6 +543,12 @@ impl Calibration {
                 let side_calib = item_calib.sides.entry(side.id.clone()).or_default();
 
                 for axis in &item.axes {
+                    // A derived axis runs on its source's calibration and has none.
+                    if axis.derived {
+                        side_calib.axes.remove(&axis.id);
+                        continue;
+                    }
+
                     let params = side_calib
                         .axes
                         .entry(axis.id.clone())

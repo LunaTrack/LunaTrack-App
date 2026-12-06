@@ -244,7 +244,8 @@ pub struct JobOutcome {
     /// Whether the new calibration was applied.
     pub ok: bool,
 
-    /// Why the job failed; `None` on success.
+    /// Why the job failed, or on success what went less than well (such as an eye that
+    /// didn't seem to open wide); `None` on a clean success.
     pub message: Option<String>,
 }
 
@@ -1200,6 +1201,7 @@ fn advance_job(shared: &Shared, inner: &mut Inner, t: f64, outputs: &Outputs) {
                 inner.undo.insert(item.clone(), old);
             }
 
+            let notes = result.notes.join("; ");
             inner.calibration.items.insert(item.clone(), result.calib);
             inner.calibration = std::mem::take(&mut inner.calibration).resolve(&shared.layout);
 
@@ -1210,7 +1212,7 @@ fn advance_job(shared: &Shared, inner: &mut Inner, t: f64, outputs: &Outputs) {
             JobOutcome {
                 kind,
                 ok: true,
-                message: None,
+                message: (!notes.is_empty()).then_some(notes),
             }
         }
         JobStep::Failed { message } => JobOutcome {

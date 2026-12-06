@@ -1,14 +1,24 @@
 //! The eyelid open level that follows the gaze: fitting, applying and learning it.
 
-use calib::lid::{BLINK_SHARE, MIN_FIT_SAMPLES, fit, rescale};
+use calib::lid::{BLINK_SHARE, GAZE_LIMIT, MIN_FIT_SAMPLES, fit, model_gaze, rescale};
 use calib::{
-    AxisKey, Calibration, Engine, FilterMode, FilterSettings, FilterTuning, Job, JobKind, JobStep,
-    Layout, LidByGaze, RawFrame,
+    AxisKey, AxisParams, Calibration, Domain, Engine, FilterMode, FilterSettings, FilterTuning,
+    Job, JobKind, JobStep, Layout, LidByGaze, MapMode, Point, RawFrame,
 };
 
 /// A lid that is 0.3 open straight ahead and follows `model`.
 fn open_lid(model: &LidByGaze, gaze: [f32; 2]) -> f32 {
-    0.3 * (1.0 + model.up * gaze[1] + model.up_squared * gaze[1] * gaze[1] + model.side * gaze[0])
+    0.3 * model.factor(gaze)
+}
+
+/// The largest gap between two models' factors over gaze points with y at or above
+/// `lowest`.
+fn factor_gap(a: &LidByGaze, b: &LidByGaze, lowest: f32) -> f32 {
+    gazes(200)
+        .into_iter()
+        .filter(|gaze| gaze[1] >= lowest)
+        .map(|gaze| (a.factor(gaze) - b.factor(gaze)).abs())
+        .fold(0.0, f32::max)
 }
 
 /// Gaze points that cover the whole ±1 square, in a fixed pseudo-random order.
@@ -25,12 +35,13 @@ fn gazes(count: usize) -> Vec<[f32; 2]> {
 
 #[test]
 fn the_fit_finds_the_model_and_skips_blinks() {
-    // Property: open-eye samples give back the coefficients they were made with,
-    // and blinks mixed in don't pull them off.
+    // Property: open-eye samples give back the open level they were made with, over
+    // the gaze the samples covered, and blinks mixed in don't pull it off.
     let truth = LidByGaze {
         up: 0.3,
-        up_squared: -0.1,
+        down: Some(0.4),
         side: 0.05,
+        ..Default::default()
     };
     let mut samples: Vec<(f32, [f32; 2])> = gazes(400)
         .into_iter()
@@ -43,13 +54,92 @@ fn the_fit_finds_the_model_and_skips_blinks() {
     }
 
     let found = fit(&samples).expect("a fit");
+    let reach = found.down_reach.expect("a reach");
 
-    assert!((found.up - truth.up).abs() < 0.05, "{found:?}");
+    assert!(reach < -0.8, "{found:?}");
+    assert!(factor_gap(&found, &truth, reach) < 0.02, "{found:?}");
+    assert!((found.side - truth.side).abs() < 0.02, "{found:?}");
+}
+
+#[test]
+fn the_fit_finds_a_steeper_slope_down() {
+    // Property: a lid that drops twice as fast looking down as it rises looking up
+    // gives two slopes (LEAP: about 0.22 up and 0.52 down).
+    let truth = LidByGaze {
+        up: 0.22,
+        down: Some(0.52),
+        ..Default::default()
+    };
+    // Down to -0.7 only: further down this lid falls under the blink share of the
+    // median and is dropped, as a blink would be.
+    let samples: Vec<(f32, [f32; 2])> = gazes(400)
+        .into_iter()
+        .map(|[x, y]| [x, y * 0.85 + 0.15])
+        .map(|gaze| (open_lid(&truth, gaze), gaze))
+        .collect();
+
+    let found = fit(&samples).expect("a fit");
+
+    assert!(factor_gap(&found, &truth, -0.65) < 0.02, "{found:?}");
     assert!(
-        (found.up_squared - truth.up_squared).abs() < 0.05,
+        (found.factor([0.0, -0.6]) - 0.688).abs() < 0.02,
         "{found:?}"
     );
-    assert!((found.side - truth.side).abs() < 0.05, "{found:?}");
+    assert!((found.factor([0.0, 0.6]) - 1.132).abs() < 0.02, "{found:?}");
+}
+
+#[test]
+fn the_balance_keeps_a_few_samples_looking_down() {
+    // Property: a look-around spends most of its time straight ahead. Twenty samples
+    // at the lowest dot among four hundred near the middle still set the down slope;
+    // without the balance the ridge would pull it most of the way to 0.
+    let truth = LidByGaze {
+        up: 0.22,
+        down: Some(0.52),
+        ..Default::default()
+    };
+    let samples: Vec<(f32, [f32; 2])> = gazes(400)
+        .into_iter()
+        .map(|[x, y]| [x, y.abs() * 0.3])
+        .chain((0..20).map(|k| [k as f32 / 10.0 - 1.0, -0.6]))
+        .map(|gaze| (open_lid(&truth, gaze), gaze))
+        .collect();
+
+    let found = fit(&samples).expect("a fit");
+
+    assert!(
+        (found.factor([0.0, -0.6]) - 0.688).abs() < 0.03,
+        "{found:?}"
+    );
+}
+
+#[test]
+fn below_its_reach_the_factor_stays_flat() {
+    // Property: past the lowest gaze the fit saw, the factor holds its value there,
+    // so a gaze reading that keeps going down doesn't keep lowering the open level.
+    let model = LidByGaze {
+        up: 0.22,
+        down: Some(0.52),
+        down_reach: Some(-0.6),
+        ..Default::default()
+    };
+
+    assert_eq!(model.factor([0.0, -0.97]), model.factor([0.0, -0.6]));
+    assert!(model.factor([0.0, -0.3]) > model.factor([0.0, -0.6]));
+    assert!(model.factor([0.0, 0.9]) > model.factor([0.0, 0.6]));
+}
+
+#[test]
+fn an_old_model_uses_its_up_slope_both_ways() {
+    // Property: a model saved before the split has no down slope and no reach; it
+    // reads as before, with the up slope serving both halves.
+    let old: LidByGaze =
+        serde_json::from_str(r#"{"up": 0.2, "upSquared": 0.05, "side": -0.02}"#).expect("old");
+
+    assert_eq!(old.down, None);
+    assert_eq!(old.down_reach, None);
+    assert!((old.factor([0.0, -1.0]) - (1.0 - 0.2 + 0.05)).abs() < 1e-6);
+    assert!((old.factor([0.5, 1.0]) - (1.0 + 0.2 + 0.05 - 0.01)).abs() < 1e-6);
 }
 
 #[test]
@@ -74,6 +164,7 @@ fn coefficients_and_factor_stay_in_bounds() {
         up: 5.0,
         up_squared: f32::NAN,
         side: -5.0,
+        ..Default::default()
     }
     .normalized();
 
@@ -91,6 +182,26 @@ fn rescale_moves_the_open_level() {
     assert!((rescale(0.3 * 0.7, range, 0.7) - 0.3).abs() < 1e-6);
     assert!((rescale(0.05, range, 0.7) - 0.05).abs() < 1e-6);
     assert_eq!(rescale(0.2, range, 1.0), 0.2);
+}
+
+#[test]
+fn rescale_never_flips_when_the_open_level_drops_to_closed() {
+    // Property: a factor that puts the open level at or below closed would divide by
+    // about 0 or flip the sign. The span is floored at 0.3 of the one straight ahead, so
+    // the result stays finite, rises with the lid and never reads below closed for a
+    // lid above it.
+    let range = [0.39, 0.52];
+
+    for factor in [0.75, 0.7, 0.5, 0.3] {
+        let low = rescale(0.40, range, factor);
+        let high = rescale(0.63, range, factor);
+
+        assert!(low.is_finite() && high.is_finite(), "{factor}");
+        assert!(low >= 0.39 && high > low, "{factor}: {low} {high}");
+    }
+
+    // Above the floor nothing changes: the open level here maps to open.
+    assert!((rescale(0.52 * 0.9, range, 0.9) - 0.52).abs() < 1e-6);
 }
 
 /// The embedded layout's calibration, unfiltered, with the lids calibrated to
@@ -164,6 +275,7 @@ fn looking_down_is_not_closing() {
         up: 0.4,
         up_squared: 0.0,
         side: 0.0,
+        ..Default::default()
     };
     let down = [0.0, -0.8];
     let frames = vec![left_eye(Some(down), open_lid(&model, down)); 5];
@@ -183,6 +295,7 @@ fn a_closed_eye_keeps_the_gaze_it_had() {
         up: 0.4,
         up_squared: 0.0,
         side: 0.0,
+        ..Default::default()
     };
     let down = [0.0, -0.8];
     let open = open_lid(&model, down);
@@ -194,6 +307,74 @@ fn a_closed_eye_keeps_the_gaze_it_had() {
     let value = left_lid(&calibration(Some(model)), &frames);
 
     assert!((value - 1.0).abs() < 1e-3, "{value}");
+}
+
+#[test]
+fn the_model_reads_the_gaze_before_the_curve() {
+    // Property: a Graph curve that flattens doesn't stop the lid model, which reads the
+    // gaze before the curve, so an eye looking past the curve's flat end still reads open.
+    // Read through the curve, the gaze would stop at -0.5 and the lid read 0.89.
+    let model = LidByGaze {
+        up: 0.2,
+        up_squared: 0.0,
+        side: 0.0,
+        ..Default::default()
+    };
+    let mut calibration = calibration(Some(model));
+
+    let gaze = calibration
+        .items
+        .get_mut("gaze")
+        .and_then(|item| item.sides.get_mut("left"))
+        .expect("gaze");
+    gaze.mode = MapMode::Graph;
+    gaze.axes.get_mut("y").expect("y").curve = vec![
+        Point { x: -1.0, y: -0.5 },
+        Point { x: -0.5, y: -0.5 },
+        Point { x: 0.5, y: 0.5 },
+        Point { x: 1.0, y: 0.5 },
+    ];
+
+    let down = [0.0, -0.9];
+    let frames = vec![left_eye(Some(down), open_lid(&model, down)); 5];
+    let value = left_lid(&calibration, &frames);
+
+    assert!((value - 1.0).abs() < 1e-3, "{value}");
+}
+
+#[test]
+fn model_gaze_is_bounded() {
+    // Property: the model's gaze goes on past ±1 up to its limit, and a NaN reads as
+    // straight ahead.
+    let params = AxisParams::default_for(Domain::Signed);
+
+    assert_eq!(model_gaze(&params, -1.2), -1.2);
+    assert_eq!(model_gaze(&params, 9.0), GAZE_LIMIT);
+    assert_eq!(model_gaze(&params, f32::NAN), 0.0);
+}
+
+#[test]
+fn a_relaxed_lid_far_down_keeps_the_last_trusted_gaze() {
+    // Property: looking far down, a relaxed lid drops below the open-enough level and
+    // hides the pupil, so the lid stage keeps the gaze it had and doesn't stretch the
+    // correction with a gaze it can't trust. The lid then reads partly closed, not wide.
+    let model = LidByGaze {
+        up: 0.2,
+        up_squared: -0.1,
+        side: 0.0,
+        ..Default::default()
+    };
+    let low = [0.0, -0.6];
+    let far = [0.0, -1.2];
+
+    let mut frames = vec![left_eye(Some(low), open_lid(&model, low)); 30];
+    frames.extend(vec![left_eye(Some(far), 0.15); 30]);
+    let value = left_lid(&calibration(Some(model)), &frames);
+
+    // Corrected for the held gaze at `low`: (0.15 - closed) / (open(low) - closed).
+    let expected = (0.15 - 0.05) / (open_lid(&model, low) - 0.05);
+    assert!((value - expected).abs() < 1e-3, "{value} vs {expected}");
+    assert!(value < 1.0);
 }
 
 #[test]
@@ -218,6 +399,7 @@ fn a_gaze_look_around_learns_the_lid_model() {
         up: 0.4,
         up_squared: 0.0,
         side: 0.0,
+        ..Default::default()
     };
 
     let mut result = None;

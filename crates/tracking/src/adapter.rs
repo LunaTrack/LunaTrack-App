@@ -3,7 +3,7 @@
 use calib::{AxisKey, RawFrame};
 use serde::{Deserialize, Serialize};
 
-use crate::axes::{AXES, AxisDef, AxisSource};
+use crate::axes::{AXES, AxisDef, AxisSource, origin};
 use crate::face::FaceAdapter;
 use crate::frames::{CameraRole, Pixels};
 use crate::leap::LeapAdapter;
@@ -64,7 +64,7 @@ pub fn items_of_slot(slot: TrackingSlot) -> Vec<&'static str> {
 
     for def in AXES {
         let from_slot = matches!(
-            (def.source, slot),
+            (origin(def), slot),
             (AxisSource::Eye { .. }, TrackingSlot::Eye) | (AxisSource::Face(_), TrackingSlot::Face)
         );
 
@@ -78,14 +78,15 @@ pub fn items_of_slot(slot: TrackingSlot) -> Vec<&'static str> {
 
 /// The camera a registry row depends on.
 pub fn camera_of(def: &AxisDef) -> CameraRole {
-    match (def.source, def.side) {
+    match (origin(def), def.side) {
         (AxisSource::Face(_), _) => CameraRole::Face,
-        (AxisSource::Eye { .. }, "left") => CameraRole::LeftEye,
-        (AxisSource::Eye { .. }, _) => CameraRole::RightEye,
+        (_, "left") => CameraRole::LeftEye,
+        _ => CameraRole::RightEye,
     }
 }
 
-/// Every axis a model type provides, with the camera it depends on.
+/// Every axis a model type provides, with the camera it depends on. A derived axis
+/// isn't among them: the engine works it out.
 pub fn provided(kind: ModelKind) -> Vec<(AxisKey, CameraRole)> {
     AXES.iter()
         .filter(|def| kind.provides(def.source))
@@ -115,14 +116,16 @@ pub fn axis_availability(
 ) -> Vec<(&'static AxisDef, Availability)> {
     AXES.iter()
         .map(|def| {
-            let slot = match def.source {
+            // A derived axis can get values exactly when the axis it comes from can.
+            let source = origin(def);
+            let slot = match source {
                 AxisSource::Face(_) => face,
-                AxisSource::Eye { .. } => eye,
+                AxisSource::Eye { .. } | AxisSource::Derived { .. } => eye,
             };
 
             let availability = match slot {
                 None => Availability::NoModel,
-                Some((kind, _)) if !kind.provides(def.source) => Availability::NotProvided,
+                Some((kind, _)) if !kind.provides(source) => Availability::NotProvided,
                 Some((_, true)) => Availability::Provided,
                 Some((_, false)) => Availability::NotRunning,
             };

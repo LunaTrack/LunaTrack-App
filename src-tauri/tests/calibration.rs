@@ -844,6 +844,8 @@ fn eye_settings_apply_persist_and_normalize() {
             max_gap_y: 0.2,
         },
         gaze_full_scale_deg: 99.0,
+        widen: false,
+        widen_dead_zone: 0.95,
     };
 
     let calibration = service
@@ -851,6 +853,8 @@ fn eye_settings_apply_persist_and_normalize() {
         .expect("edits");
 
     assert_eq!(calibration.eye.gaze_full_scale_deg, 60.0);
+    assert!(!calibration.eye.widen);
+    assert_eq!(calibration.eye.widen_dead_zone, 0.8);
 
     assert_eq!(calibration.eye.gaze_mode, GazeMode::Fused);
     assert_eq!(calibration.eye.divergence_clamp.max_converge_x, 2.0);
@@ -915,15 +919,35 @@ fn max_divergence_edit_drops_the_undo_of_its_item() {
     assert!(service.undo_job("eyelid").is_err(), "the snapshot is gone");
 }
 
+/// Eyelids that follow the eyelid job's steps: open, closed from 15 s, wide from 20 s.
+/// The synthetic source's lids only wander around 0.7 and never close.
+struct EyelidSteps;
+
+impl calib::RawSource for EyelidSteps {
+    fn sample(&mut self, t: f64) -> calib::RawFrame {
+        let lid = match t {
+            t if t < 15.0 => 0.5,
+            t if t < 20.0 => 0.1,
+            _ => 0.6,
+        };
+        let mut frame = calib::RawFrame::new();
+        for side in ["left", "right"] {
+            frame.set("eyelid", side, "openness", lid);
+        }
+
+        frame
+    }
+}
+
 /// A service on which the eyelid job has run to its end.
 fn after_eyelid_job() -> CalibrationService {
     let service = in_memory();
-    let mut runtime = service.runtime(7);
+    let mut runtime = service.runtime_with_tracking(7, Box::new(EyelidSteps));
 
     service
         .start_job_at("eyelid", JobKind::Eyelid, 0.0)
         .expect("starts");
-    drive(&mut runtime, 0.0, 25.0);
+    drive(&mut runtime, 0.0, 26.0);
 
     service
 }

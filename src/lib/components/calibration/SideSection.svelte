@@ -79,12 +79,14 @@
                 {/if}
             </span>
 
+            <!-- A derived axis (the widen) has no range of its own: its bar is a read-only meter of the value it sends,
+                 since its raw value is the lid's and would read as a widen -->
             <div class="bar">
                 <RangeBar
                     domain={axis.domain}
                     range={params?.range}
                     clamp={params?.clamp}
-                    live={live ? { raw: live.raw, final: live.final } : null}
+                    live={live ? { raw: axis.derived ? live.final : live.raw, final: live.final } : null}
                     label={m.calib_range_label({ axis: name })}
                     onInput={range => previewRange(axis, range)}
                     onCommit={range => setRange(axis, range)}
@@ -102,11 +104,13 @@
                     />
                 {/if}
 
-                <ResetButton
-                    label={m.calib_reset_axis({ axis: name })}
-                    confirmLabel={m.calib_reset_confirm()}
-                    onConfirm={() => resetAxis(axis)}
-                />
+                {#if !axis.derived}
+                    <ResetButton
+                        label={m.calib_reset_axis({ axis: name })}
+                        confirmLabel={m.calib_reset_confirm()}
+                        onConfirm={() => resetAxis(axis)}
+                    />
+                {/if}
             </span>
         </div>
     {/each}

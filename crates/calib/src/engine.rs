@@ -18,9 +18,11 @@ use serde::{Deserialize, Serialize};
 use crate::curve::{MonotoneCubic, Point};
 use crate::eye::{EyeFrame, EyeSlots, EyeStage, smoothstep};
 use crate::filter::{AxisFilter, FilterMode, FilterSettings, build};
-use crate::layout::{Domain, Layout};
+use crate::layout::{DERIVED_WIDEN, Domain, Layout};
 use crate::lid;
-use crate::params::{AxisParams, Calibration, Global, MapMode, MaxDivergence};
+use crate::params::{
+    AxisParams, Calibration, FALLBACK_WIDE_RATIO, Global, MIN_WIDE_RATIO, MapMode, MaxDivergence,
+};
 
 /// The item the eye post stage reads its gaze from. It never gets left/right sync,
 /// because the stage already blends the two eyes in a way sync would undo.
@@ -37,6 +39,19 @@ const LID_OPEN_ENOUGH: f32 = 0.6;
 
 /// How far each new gaze sample moves the held gaze, 0 to 1.
 const HELD_GAZE_STEP: f32 = 0.3;
+
+/// The widen's span moves up by this share of the open level per unit of held gaze
+/// past [`WIDEN_MARGIN_FROM`]. The lid model misses more away from the middle: a
+/// relaxed lid read up to 1.05 times its predicted open level straight ahead, but 1.11
+/// to 1.13 at gaze 0.5 to 1.25 (LEAP, 2026-12-06), which read as widen in the corners.
+const WIDEN_MARGIN_PER_GAZE: f32 = 0.08;
+
+/// Gaze distance from the middle up to which the widen needs no extra margin.
+const WIDEN_MARGIN_FROM: f32 = 0.25;
+
+/// Narrowest widen span, as a share of the open level, when the relaxed ceiling
+/// pushes its start up to the wide level.
+const MIN_WIDEN_SPAN: f32 = 0.03;
 
 /// How long a left/right weight takes to rise back to 1, in seconds. A drop is at
 /// once, so a wink isn't delayed. The rise keeps the weight from flickering at the edge.
@@ -256,6 +271,18 @@ struct Slot {
 
     /// Whether the source provides this axis right now.
     active: bool,
+
+    /// Derived axes only (the eyelid's widen): the slot it is worked out from. It gets
+    /// that slot's samples, open level, calibration and filter.
+    source: Option<usize>,
+
+    /// Widen only: the span `[lo, hi]` of the lid's ratio to the open level over which
+    /// the widen rises from 0 to 1, or `None` while the widen is off.
+    widen_span: Option<[f32; 2]>,
+
+    /// Eyelids and their widen: how far the widen's span moves up at the eye's gaze,
+    /// as a share of the open level ([`WIDEN_MARGIN_PER_GAZE`]). 0 elsewhere.
+    widen_margin: f32,
 }
 
 impl Slot {
@@ -298,6 +325,20 @@ impl Slot {
     /// The centered and the mapped value of raw sample `x`. An eyelid's sample is
     /// first moved for the open level at its eye's gaze, and `centered` shows that.
     fn map(&mut self, x: f32, params: &AxisParams, mode: MapMode) -> (f32, f32) {
+        // The widen ignores the map mode and the curve: it starts where the open level
+        // ends, which a curve flattens away. Up to the filter it is the lid's ratio to
+        // the open level at this gaze, so the filter sees the lid itself; the step comes
+        // after ([`Self::widen`]). A ratio doesn't hang on the closed level, which a
+        // rescale pivots on and so magnifies with a narrow range (a missed closure in
+        // the eyelid job). Looking down the lid drops, so an eye held wide there is wide
+        // against the lower open level of that gaze.
+        if self.source.is_some() {
+            let open = params.range[1] * self.open_factor;
+            let ratio = if open > 0.0 { x / open } else { 0.0 };
+
+            return (x, ratio);
+        }
+
         let x = if self.open_factor == 1.0 {
             x
         } else {
@@ -325,6 +366,17 @@ impl Slot {
         };
 
         (centered, mapped)
+    }
+
+    /// A widen slot's widen for `ratio`, the lid over the open level (1 is open).
+    ///
+    /// The step comes after the filter: a step before it would turn noise around the
+    /// dead zone's end into widen that the filter can only average upward.
+    fn widen(&self, ratio: f32) -> f32 {
+        let margin = self.widen_margin;
+
+        self.widen_span
+            .map_or(0.0, |[lo, hi]| smoothstep(lo + margin, hi + margin, ratio))
     }
 
     /// Maps sample `x` that arrived at time `t`, corrected from `source`, feeds it to
@@ -373,13 +425,22 @@ impl Slot {
         // Before the first sample the stages show what a raw 0 would give.
         let corrected = self.last_raw.map_or(0.0, |(x, _)| x);
         let raw = self.last_source.unwrap_or(corrected);
-        let (centered, mapped) = self.map(corrected, params, mode);
-        let value = if self.last_raw.is_some() {
+        let (centered, mut mapped) = self.map(corrected, params, mode);
+        let mut value = if self.last_raw.is_some() {
             self.filter.output(t)
         } else {
             mapped
         };
-        self.clamp = params.clamp;
+
+        // The widen borrows the openness' calibration, but not its output bounds.
+        self.clamp = if self.source.is_some() {
+            mapped = self.widen(mapped);
+            value = self.widen(value);
+
+            self.domain.range().into()
+        } else {
+            params.clamp
+        };
 
         AxisOutput {
             raw,
@@ -387,7 +448,7 @@ impl Slot {
             centered,
             mapped,
             value,
-            final_value: params.clamp_output(value),
+            final_value: value.clamp(self.clamp[0], self.clamp[1]),
             active: self.active,
         }
     }
@@ -427,8 +488,10 @@ pub struct Engine {
 /// What the lid stage keeps of one eye.
 #[derive(Debug, Clone, Copy, Default)]
 struct LidSide {
-    /// The eye's mapped gaze while its lid was clearly open, smoothed a little. A
-    /// closing lid hides the pupil, so its gaze then means little.
+    /// The eye's gaze as the lid model reads it ([`lid::model_gaze`]) while its lid was
+    /// clearly open, smoothed a little. A closing lid hides the pupil, so its gaze then
+    /// means little; the same holds for a relaxed lid looking far down, which keeps the
+    /// last gaze it trusted.
     held_gaze: Option<[f32; 2]>,
 
     /// The lid's newest mapped openness, before the filter.
@@ -446,7 +509,16 @@ impl Engine {
             let start = slots.len();
 
             for side in &item.sides {
+                let side_start = slots.len();
+
                 for axis in &item.axes {
+                    // The layout checks that a derived axis sits beside its source.
+                    let source = axis
+                        .derived
+                        .then(|| item.axes.iter().position(|a| a.id == DERIVED_WIDEN.2))
+                        .flatten()
+                        .map(|a| side_start + a);
+
                     keys.push(AxisKey::new(&item.id, &side.id, &axis.id));
                     slots.push(Slot {
                         domain: axis.domain,
@@ -461,6 +533,9 @@ impl Engine {
                         clamp: axis.domain.range().into(),
                         open_factor: 1.0,
                         active: true,
+                        source,
+                        widen_span: None,
+                        widen_margin: 0.0,
                     });
                 }
             }
@@ -499,8 +574,11 @@ impl Engine {
     /// An axis that comes back starts from a clean filter, so it doesn't glide in
     /// from whatever it held when it went away.
     pub fn set_active(&mut self, mask: Option<&BTreeSet<AxisKey>>) {
-        for (key, slot) in self.keys.iter().zip(self.slots.iter_mut()) {
+        for i in 0..self.slots.len() {
+            // A derived axis comes from its source, so it is there exactly when that is.
+            let key = &self.keys[self.slots[i].source.unwrap_or(i)];
             let active = mask.is_none_or(|mask| mask.contains(key));
+            let slot = &mut self.slots[i];
 
             if active && !slot.active {
                 slot.reset_filter();
@@ -557,7 +635,8 @@ impl Engine {
             if let Some(&i) = self.index.get(key) {
                 let slot = &mut self.slots[i];
 
-                if !slot.active {
+                // A derived axis gets its samples from its source, never from a model.
+                if !slot.active || slot.source.is_some() {
                     continue;
                 }
 
@@ -571,7 +650,41 @@ impl Engine {
                 {
                     self.lids[side].openness = Some(mapped);
                 }
+
+                self.ingest_derived(i, key, raw, x, t, calibration);
             }
+        }
+    }
+
+    /// Feeds the axes worked out from slot `source` (key `key`) the sample it just got.
+    fn ingest_derived(
+        &mut self,
+        source: usize,
+        key: &AxisKey,
+        raw: f32,
+        x: f32,
+        t: f64,
+        calibration: &Calibration,
+    ) {
+        let (params, _) = params_of(calibration, key);
+        let open_factor = self.slots[source].open_factor;
+        let widen_margin = self.slots[source].widen_margin;
+
+        for slot in self
+            .slots
+            .iter_mut()
+            .filter(|slot| slot.source == Some(source))
+        {
+            if !slot.active {
+                continue;
+            }
+
+            let fallback = Arc::clone(&slot.fallback);
+
+            slot.open_factor = open_factor;
+            slot.widen_margin = widen_margin;
+            slot.widen_span = widen_span(calibration, key, params.unwrap_or(&fallback));
+            slot.ingest(raw, x, t, &calibration.global, params, MapMode::Simple);
         }
     }
 
@@ -658,11 +771,13 @@ impl Engine {
                 continue;
             }
 
-            let (x_params, x_mode) = params_of(calibration, x_key);
-            let (y_params, y_mode) = params_of(calibration, y_key);
+            // The model reads the gaze before the curve, which keeps following the eye
+            // where the curve has flattened.
+            let x_fallback = Arc::clone(&self.slots[x_index].fallback);
+            let y_fallback = Arc::clone(&self.slots[y_index].fallback);
             let gaze = [
-                map_with(&mut self.slots[x_index], x, x_params, x_mode),
-                map_with(&mut self.slots[y_index], y, y_params, y_mode),
+                lid::model_gaze(params_of(calibration, x_key).0.unwrap_or(&x_fallback), x),
+                lid::model_gaze(params_of(calibration, y_key).0.unwrap_or(&y_fallback), y),
             ];
 
             let lid = &mut self.lids[side];
@@ -681,23 +796,27 @@ impl Engine {
             let own = self.lids[side];
             let other = self.lids[1 - side];
 
-            let factor = match (model, own.held_gaze) {
-                (Some(model), Some(gaze)) => {
-                    // Both eyes look up and down together, and the more open one sees
-                    // its pupil better, so the vertical gaze comes from that one.
-                    let vertical = match (other.held_gaze, other.openness, own.openness) {
-                        (Some(other_gaze), Some(theirs), Some(mine)) if theirs > mine => {
-                            other_gaze[1]
-                        }
-                        _ => gaze[1],
-                    };
+            // Both eyes look up and down together, and the more open one sees its pupil
+            // better, so the vertical gaze comes from that one.
+            let gaze = own.held_gaze.map(|gaze| {
+                let vertical = match (other.held_gaze, other.openness, own.openness) {
+                    (Some(other_gaze), Some(theirs), Some(mine)) if theirs > mine => other_gaze[1],
+                    _ => gaze[1],
+                };
 
-                    model.factor([gaze[0], vertical])
-                }
+                [gaze[0], vertical]
+            });
+
+            let factor = match (model, gaze) {
+                (Some(model), Some(gaze)) => model.factor(gaze),
                 _ => 1.0,
             };
+            let margin = gaze.map_or(0.0, |[x, y]| {
+                WIDEN_MARGIN_PER_GAZE * (x.hypot(y) - WIDEN_MARGIN_FROM).max(0.0)
+            });
 
             self.slots[lid_index].open_factor = factor;
+            self.slots[lid_index].widen_margin = margin;
         }
     }
 
@@ -709,8 +828,15 @@ impl Engine {
 
         let mut values = Vec::with_capacity(self.slots.len());
 
-        for (key, slot) in self.keys.iter().zip(self.slots.iter_mut()) {
+        for (i, slot) in self.slots.iter_mut().enumerate() {
+            let key = &self.keys[slot.source.unwrap_or(i)];
             let (params, mode) = params_of(calibration, key);
+
+            if slot.source.is_some() {
+                let fallback = Arc::clone(&slot.fallback);
+
+                slot.widen_span = widen_span(calibration, key, params.unwrap_or(&fallback));
+            }
 
             values.push(slot.compute(t, &calibration.global, params, mode));
         }
@@ -794,6 +920,52 @@ fn params_of<'a>(calibration: &'a Calibration, key: &AxisKey) -> (Option<&'a Axi
         side.and_then(|side| side.axes.get(&key.axis)),
         side.map_or(MapMode::Simple, |side| side.mode),
     )
+}
+
+/// The span over which an eyelid's widen rises, as ratios to the open level, for the
+/// openness at `key` with calibration `params`; `None` while the widen is off or the
+/// span makes no sense.
+///
+/// It starts past the dead zone above the open level, and no lower than the side's
+/// relaxed ceiling, and ends at the side's measured wide level, or at
+/// [`FALLBACK_WIDE_RATIO`] times open when there is none or it is below
+/// [`MIN_WIDE_RATIO`] times open. The eye's gaze moves both ends up (`widen_margin`).
+fn widen_span(calibration: &Calibration, key: &AxisKey, params: &AxisParams) -> Option<[f32; 2]> {
+    let eye = &calibration.eye;
+    if !eye.widen {
+        return None;
+    }
+
+    let open = params.range[1];
+    if open.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
+        return None;
+    }
+
+    let measured = calibration
+        .items
+        .get(&key.item)
+        .and_then(|item| item.sides.get(&key.side))
+        .and_then(|side| side.wide)
+        .filter(|&wide| wide > open);
+    let wide = measured
+        .map(|wide| wide / open)
+        .filter(|&ratio| ratio >= MIN_WIDE_RATIO)
+        .unwrap_or(FALLBACK_WIDE_RATIO);
+
+    if wide.partial_cmp(&1.0) != Some(std::cmp::Ordering::Greater) {
+        return None;
+    }
+
+    // The widen never starts below what a relaxed open eye reached in the eyelid job.
+    let ceiling = calibration
+        .items
+        .get(&key.item)
+        .and_then(|item| item.sides.get(&key.side))
+        .and_then(|side| side.open_ceiling)
+        .map_or(1.0, |ceiling| ceiling / open);
+    let lo = (1.0 + eye.widen_dead_zone * (wide - 1.0)).max(ceiling);
+
+    Some([lo, wide.max(lo + MIN_WIDEN_SPAN)])
 }
 
 /// Where the eye stage's gaze and lid axes are, if the layout has all of them.

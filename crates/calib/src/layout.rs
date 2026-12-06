@@ -8,6 +8,9 @@ use serde::{Deserialize, Serialize};
 /// The only layout format version this build understands.
 pub const LAYOUT_VERSION: u32 = 1;
 
+/// The one derived axis the engine knows: (item, axis, the axis it is worked out from).
+pub const DERIVED_WIDEN: (&str, &str, &str) = ("eyelid", "widen", "openness");
+
 /// The layout shipped inside the binary.
 const EMBEDDED_JSON: &str = include_str!("../schema/default_layout.json");
 
@@ -118,6 +121,12 @@ pub struct Axis {
     /// smoothed away).
     #[serde(default)]
     pub fast_filter: bool,
+
+    /// Whether the engine works the axis out from the item's other axes instead of
+    /// reading it from a model (the eyelid's widen). Its map comes from those axes,
+    /// so it has no range or curve of its own to calibrate.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub derived: bool,
 }
 
 /// A calibratable thing: a set of sides that each carry the same axes.
@@ -342,6 +351,30 @@ fn validate_item(path: &str, item: &Item) -> Result<(), LayoutError> {
             return Err(invalid(
                 format!("{path}.gazeView"),
                 "requires signed axes with ids \"x\" and \"y\"",
+            ));
+        }
+    }
+
+    // The engine only knows how to work out the eyelid's widen, from its openness. Any
+    // other derived axis would silently stay at 0.
+    for (a, axis) in item
+        .axes
+        .iter()
+        .enumerate()
+        .filter(|(_, axis)| axis.derived)
+    {
+        let known = item.id == DERIVED_WIDEN.0
+            && axis.id == DERIVED_WIDEN.1
+            && axis.domain == Domain::Unit
+            && !axis.centerable
+            && item
+                .axis(DERIVED_WIDEN.2)
+                .is_some_and(|source| !source.derived);
+
+        if !known {
+            return Err(invalid(
+                format!("{path}.axes[{a}].derived"),
+                "only a unit axis \"widen\" beside \"openness\" on the item \"eyelid\" can be derived",
             ));
         }
     }

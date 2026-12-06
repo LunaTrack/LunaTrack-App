@@ -30,6 +30,11 @@ pub enum AxisSource {
 
     /// The face model.
     Face(FaceValue),
+
+    /// No model: the calibration engine works it out from axis `from` of the same
+    /// item and side (the eyelid's widen from its openness). It comes and goes with
+    /// that axis.
+    Derived { from: &'static str },
 }
 
 /// Where a calibrated value is sent.
@@ -114,6 +119,18 @@ const fn eye(
         source: AxisSource::Eye { next, leap },
         osc: OscOutput::Direct(address),
     }
+}
+
+/// Where the raw values of `def` really come from: its own source, or for a derived
+/// row the source of the row it is worked out from.
+pub fn origin(def: &AxisDef) -> AxisSource {
+    let AxisSource::Derived { from } = def.source else {
+        return def.source;
+    };
+
+    AXES.iter()
+        .find(|row| row.item == def.item && row.side == def.side && row.axis == from)
+        .map_or(def.source, |row| row.source)
 }
 
 /// A row for NEXT's brow on one side.
@@ -231,8 +248,25 @@ pub const AXES: &[AxisDef] = &[
     // raised brow, so only the lowered side is sent.
     brow("left", "eyebrow_l", "/LeftEyeBrow"),
     brow("right", "eyebrow_r", "/RightEyeBrow"),
-    // Squeeze is the EyeSquint address. No model gives a widen value, so nothing
-    // is sent to EyeWiden.
+    // No model gives a widen value: the engine works it out from how far the lid
+    // opens past its open level, which the receiver reads as EyeWide.
+    AxisDef {
+        item: "eyelid",
+        side: "left",
+        axis: "widen",
+        domain: Domain::Unit,
+        source: AxisSource::Derived { from: "openness" },
+        osc: OscOutput::Direct("/LeftEyeWiden"),
+    },
+    AxisDef {
+        item: "eyelid",
+        side: "right",
+        axis: "widen",
+        domain: Domain::Unit,
+        source: AxisSource::Derived { from: "openness" },
+        osc: OscOutput::Direct("/RightEyeWiden"),
+    },
+    // Squeeze is the EyeSquint address.
     eye(
         "squeeze",
         "left",

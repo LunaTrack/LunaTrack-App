@@ -23,7 +23,7 @@ export interface AvatarPose {
 const EASE_SEC = 0.04
 
 /** The names of the eye values, which are not shape keys of their own. */
-const EYE_NAME = /^(?:Left|Right)Eye(?:X|Y|Lid|Squint|Brow)$/
+const EYE_NAME = /^(?:Left|Right)Eye(?:X|Y|Lid|Squint|Widen|Brow)$/
 
 /** The face at rest, looking ahead. */
 export function restPose(): AvatarPose {
@@ -60,6 +60,7 @@ export function avatarPose(names: readonly string[], values: readonly (number | 
         const lower = side.toLowerCase() as 'left' | 'right'
         const lid = byName.get(`${side}EyeLid`)
         const squint = byName.get(`${side}EyeSquint`)
+        const widen = byName.get(`${side}EyeWiden`)
         const brow = byName.get(`${side}EyeBrow`)
 
         // The eyes turn by their bones only: the model's eyeLook shapes would move them a second time
@@ -68,6 +69,7 @@ export function avatarPose(names: readonly string[], values: readonly (number | 
 
         if (lid !== undefined) pose.shapes.set(`eyeblink${lower}`, weight(1 - lid))
         if (squint !== undefined) pose.shapes.set(`eyesquint${lower}`, weight(squint))
+        if (widen !== undefined) pose.shapes.set(`eyewide${lower}`, weight(widen))
 
         // The brow is signed around its rest, raised above zero
         if (brow !== undefined) {

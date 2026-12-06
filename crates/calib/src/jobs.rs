@@ -3,7 +3,6 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::curve::MonotoneCubic;
 use crate::engine::{AxisKey, EYE_SIDES, EYELID_ITEM, GAZE_ITEM, Outputs};
 use crate::gaze_fit::{self, CheckDot, DotSample, EyeFit, GazeCheck};
 use crate::layout::{Axis, Domain, Item};
@@ -26,17 +25,41 @@ pub const EXPRESSION_SEC: f64 = 8.0;
 /// Smallest movement an expression must show to be trusted.
 pub const MIN_EXPRESSION_SPAN: f32 = 0.05;
 
-/// Countdown before the eyelid job records anything.
-pub const EYELID_PREPARE_SEC: f64 = 2.0;
+/// Countdown before the eyelid job records anything: time to read all the steps,
+/// since closed eyes can't read the next one.
+pub const EYELID_PREPARE_SEC: f64 = 10.0;
 
-/// Length of the eyelid job's open window.
-pub const EYELID_OPEN_SEC: f64 = 3.0;
+/// Length of the eyelid job's open window, settle time included.
+pub const EYELID_OPEN_SEC: f64 = 5.0;
 
 /// Length of the eyelid job's closed window, settle time included.
-pub const EYELID_CLOSED_SEC: f64 = 3.0;
+pub const EYELID_CLOSED_SEC: f64 = 5.0;
 
-/// Start of the closed window that is skipped: the lid still moves.
-pub const EYELID_SETTLE_SEC: f64 = 0.75;
+/// Length of the eyelid job's wide window, settle time included.
+pub const EYELID_WIDE_SEC: f64 = 5.0;
+
+/// Start of each eyelid window that is skipped: the user hears the beep (or sees the
+/// step change), reacts, and the lid still moves. About a second goes to the reaction.
+pub const EYELID_SETTLE_SEC: f64 = 1.5;
+
+/// How much of the closed window, after the settle, gives the closed level. A closed
+/// eye reads higher at first and settles lower over seconds (LEAP: about 0.20, then
+/// 0.09); a blink looks like the first part, so that is the level that reads closed.
+pub const EYELID_CLOSED_MEASURE_SEC: f64 = 2.0;
+
+/// The closed level must be at most this share of the open level. A higher one means
+/// the eye didn't really close in the window (LEAP measured about 0.4; a missed
+/// closure gave 0.76).
+pub const MAX_CLOSED_SHARE: f32 = 0.6;
+
+/// Percentile of the open window that gives the relaxed ceiling (`open_ceiling`): how
+/// high a relaxed open eye reads, short of the rare outlier.
+pub const OPEN_CEILING_PERCENTILE: f32 = 0.95;
+
+/// Smallest wide level, as a multiple of the open level, that counts as measured.
+/// A smaller one is noise, and the widen keeps its fallback (the engine treats a
+/// stored one the same way).
+pub const MIN_WIDE_RATIO: f32 = crate::params::MIN_WIDE_RATIO;
 
 /// Fewest samples each eyelid window needs.
 pub const MIN_EYELID_SAMPLES: usize = 5;
@@ -119,6 +142,9 @@ pub enum JobPhase {
 
     /// The eyes close and stay closed.
     CloseEyes,
+
+    /// The eyes open as wide as they can and stay so.
+    OpenWide,
 }
 
 /// Progress of a running job, for the UI.
@@ -161,6 +187,10 @@ pub struct JobResult {
 
     /// The item's new calibration; the caller keeps the old one for undo.
     pub calib: ItemCalib,
+
+    /// What went less than well without failing the job, in plain English.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
 }
 
 /// What [`Job::advance`] reports.
@@ -288,7 +318,7 @@ impl Job {
                 centerable_targets(item)?,
             ),
             JobKind::Eyelid => (
-                EYELID_PREPARE_SEC + EYELID_OPEN_SEC + EYELID_CLOSED_SEC,
+                EYELID_PREPARE_SEC + EYELID_OPEN_SEC + EYELID_CLOSED_SEC + EYELID_WIDE_SEC,
                 unit_targets(item)?,
             ),
             JobKind::Expression => (EXPRESSION_SEC, targets_where(item, |_| true)),
@@ -514,10 +544,11 @@ impl Job {
         }
 
         match self.finish() {
-            Ok(calib) => JobStep::Done(JobResult {
+            Ok((calib, notes)) => JobStep::Done(JobResult {
                 kind: self.kind,
                 item: self.item.clone(),
                 calib,
+                notes,
             }),
             Err(message) => JobStep::Failed { message },
         }
@@ -596,6 +627,7 @@ impl Job {
                                 kind: self.kind,
                                 item: self.item.clone(),
                                 calib: result.calib,
+                                notes: result.notes,
                             });
                         }
 
@@ -654,28 +686,32 @@ impl Job {
             JobKind::Eyelid => {
                 let open_from = self.started + EYELID_PREPARE_SEC;
                 let closed_from = open_from + EYELID_OPEN_SEC;
+                let wide_from = closed_from + EYELID_CLOSED_SEC;
 
                 if t < open_from {
                     (JobPhase::Countdown, open_from)
                 } else if t < closed_from {
                     (JobPhase::KeepOpen, closed_from)
+                } else if t < wide_from {
+                    (JobPhase::CloseEyes, wide_from)
                 } else {
-                    (JobPhase::CloseEyes, self.end())
+                    (JobPhase::OpenWide, self.end())
                 }
             }
         }
     }
 
     /// Computes the new calibration from the collected samples.
-    fn finish(&self) -> Result<ItemCalib, String> {
+    fn finish(&self) -> Result<(ItemCalib, Vec<String>), String> {
         if self.kind == JobKind::GazeDots {
-            return self.finish_dots();
+            return Ok((self.finish_dots()?, Vec::new()));
         }
         if self.kind == JobKind::GazeCheck {
-            return Ok(self.finish_check());
+            return Ok((self.finish_check(), Vec::new()));
         }
 
         let mut calib = self.base.clone();
+        let mut notes = Vec::new();
 
         // With one eye's camera missing, the other eye can still be calibrated.
         // The missing one keeps what it has.
@@ -696,10 +732,8 @@ impl Job {
                 .filter(|&(_, v)| v.is_finite())
                 .collect();
 
-            let params = calib
-                .sides
-                .entry(target.side.clone())
-                .or_default()
+            let side = calib.sides.entry(target.side.clone()).or_default();
+            let params = side
                 .axes
                 .entry(target.axis.clone())
                 .or_insert_with(|| AxisParams::default_for(target.domain));
@@ -736,8 +770,21 @@ impl Job {
                     params.range = range;
                 }
                 JobKind::Eyelid => {
+                    let (range, wide, ceiling) = self.eyelid_fit(&timed, target)?;
+
                     params.center = 0.0;
-                    params.range = self.eyelid_fit(&timed, target)?;
+                    params.range = range;
+
+                    // A wide level from an older run belongs to the old range, so it
+                    // goes even when this run didn't measure a new one.
+                    side.wide = wide;
+                    side.open_ceiling = Some(ceiling);
+                    if wide.is_none() {
+                        notes.push(format!(
+                            "the {} eye didn't seem to open wide, so its widen uses the default level",
+                            target.side
+                        ));
+                    }
                 }
             }
 
@@ -764,7 +811,7 @@ impl Job {
             self.fit_lid_by_gaze(&mut calib);
         }
 
-        Ok(calib)
+        Ok((calib, notes))
     }
 
     /// Keeps each eye's raw gaze, and raw lid, while a dot is being captured.
@@ -921,9 +968,11 @@ impl Job {
         }
     }
 
-    /// Learns each eye's lid open level by gaze, with the gaze mapped by the new
-    /// calibration in `calib`. An eye with samples gets a new model, or none when
-    /// they don't fit, since an old one would be in the old gaze units.
+    /// Learns each eye's lid open level by gaze, with the gaze read as the model reads
+    /// it under the new calibration in `calib`. An eye with samples gets a new model,
+    /// or none when they don't fit, since an old one would be in the old gaze units.
+    ///
+    /// The look-around drops the side's gaze fit, so the raw gaze is the corrected one.
     fn fit_lid_by_gaze(&self, calib: &mut ItemCalib) {
         for (side, samples) in EYE_SIDES.iter().zip(&self.lid_samples) {
             if samples.is_empty() {
@@ -933,7 +982,6 @@ impl Job {
             let Some(side_calib) = calib.sides.get_mut(*side) else {
                 continue;
             };
-            let mode = side_calib.mode;
             let (Some(x), Some(y)) = (side_calib.axes.get("x"), side_calib.axes.get("y")) else {
                 continue;
             };
@@ -941,12 +989,7 @@ impl Job {
             let mapped: Vec<(f32, [f32; 2])> = samples
                 .iter()
                 .map(|&(lid, [raw_x, raw_y])| {
-                    let gaze = [
-                        x.evaluate(Domain::Signed, mode, raw_x - x.center),
-                        y.evaluate(Domain::Signed, mode, raw_y - y.center),
-                    ];
-
-                    (lid, gaze)
+                    (lid, [lid::model_gaze(x, raw_x), lid::model_gaze(y, raw_y)])
                 })
                 .collect();
 
@@ -954,26 +997,40 @@ impl Job {
         }
     }
 
-    /// The closed and open values of an eyelid, as the `[closed, open]` range.
-    fn eyelid_fit(&self, timed: &[(f64, f32)], target: &Target) -> Result<[f32; 2], String> {
-        let open_from = self.started + EYELID_PREPARE_SEC;
-        let open_to = open_from + EYELID_OPEN_SEC;
-        let closed_from = open_to + EYELID_SETTLE_SEC;
-        let closed_to = self.end();
+    /// The closed and open values of an eyelid, as the `[closed, open]` range, its wide
+    /// value when the eye opened clearly wider than open, and its relaxed ceiling.
+    fn eyelid_fit(
+        &self,
+        timed: &[(f64, f32)],
+        target: &Target,
+    ) -> Result<([f32; 2], Option<f32>, f32), String> {
+        let open_start = self.started + EYELID_PREPARE_SEC;
+        let closed_start = open_start + EYELID_OPEN_SEC;
+        let wide_start = closed_start + EYELID_CLOSED_SEC;
 
-        let open = window_median_values(timed, open_from, open_to);
-        let closed = window_median_values(timed, closed_from, closed_to);
+        let open_from = open_start + EYELID_SETTLE_SEC;
+        let open = window_median_values(timed, open_from, closed_start);
+        let ceiling = window_percentile(timed, open_from, closed_start, OPEN_CEILING_PERCENTILE);
+        let closed_from = closed_start + EYELID_SETTLE_SEC;
+        let closed = window_median_values(
+            timed,
+            closed_from,
+            (closed_from + EYELID_CLOSED_MEASURE_SEC).min(wide_start),
+        );
 
-        let (Some(open), Some(closed)) = (open, closed) else {
+        let (Some(open), Some(closed), Some(ceiling)) = (open, closed, ceiling) else {
             return Err("not enough samples".to_owned());
         };
 
         // A reversed pair fails too: swapping it would turn the axis around.
-        if open - closed < MIN_EYELID_SPAN {
+        if open - closed < MIN_EYELID_SPAN || closed > MAX_CLOSED_SHARE * open {
             return Err(format!("the eye didn't seem to close on {}", target.side));
         }
 
-        Ok([closed, open])
+        let wide = window_median_values(timed, wide_start + EYELID_SETTLE_SEC, self.end())
+            .filter(|&wide| wide >= MIN_WIDE_RATIO * open);
+
+        Ok(([closed, open], wide, ceiling))
     }
 }
 
@@ -1072,12 +1129,16 @@ fn apply_dot_fit(
         *params = std::mem::take(params).normalized_for(Domain::Signed);
     }
 
-    // The lid model is in the gaze's output units, so the gaze goes through both stages.
-    let curves = fit.curves.clone().map(|points| MonotoneCubic::new(&points));
+    // The lid model reads the corrected gaze before the curves, as the engine gives
+    // it: the correction, then the center 0 and range ±1 just set.
+    let axes = ["x", "y"].map(|axis| side_calib.axes.get(axis).cloned().unwrap_or_default());
     let through = |gaze: [f32; 2]| {
         let u = fit.stage_a.apply(gaze);
 
-        [curves[0].eval(u[0]), curves[1].eval(u[1])]
+        [
+            lid::model_gaze(&axes[0], u[0]),
+            lid::model_gaze(&axes[1], u[1]),
+        ]
     };
 
     // A look-around before the dots covers the gaze more evenly, so its samples
@@ -1098,9 +1159,10 @@ fn targets_where(item: &Item, keep: impl Fn(&Axis) -> bool) -> Vec<Target> {
     item.sides
         .iter()
         .flat_map(|side| {
+            // A derived axis follows its source, so there is nothing of its own to measure.
             item.axes
                 .iter()
-                .filter(|axis| keep(axis))
+                .filter(|axis| !axis.derived && keep(axis))
                 .map(|axis| Target {
                     side: side.id.clone(),
                     axis: axis.id.clone(),
@@ -1140,6 +1202,12 @@ fn values_of(timed: &[(f64, f32)]) -> Vec<f32> {
 /// The median of the values taken in `[from, to)`, or `None` when a window has
 /// fewer than [`MIN_EYELID_SAMPLES`] of them.
 fn window_median_values(timed: &[(f64, f32)], from: f64, to: f64) -> Option<f32> {
+    window_percentile(timed, from, to, 0.5)
+}
+
+/// The `at` percentile (0 to 1) of the values taken in `[from, to)`, or `None` when a
+/// window has fewer than [`MIN_EYELID_SAMPLES`] of them.
+fn window_percentile(timed: &[(f64, f32)], from: f64, to: f64, at: f32) -> Option<f32> {
     let mut values: Vec<f32> = timed
         .iter()
         .filter(|&&(t, _)| t >= from && t < to)
@@ -1152,7 +1220,7 @@ fn window_median_values(timed: &[(f64, f32)], from: f64, to: f64) -> Option<f32>
 
     values.sort_by(f32::total_cmp);
 
-    Some(percentile(&values, 0.5))
+    Some(percentile(&values, at))
 }
 
 /// The center (median) and range (2nd to 98th percentile around it) of a look-around.
