@@ -29,6 +29,7 @@ use tokio::sync::oneshot;
 
 use crate::calibration::{
     CalibrationEdit, CalibrationService, CalibrationStats, InputSource, LayoutInfo, LiveSnapshot,
+    PreviewFrame,
 };
 use crate::config::{
     ConfigDomain, ConfigError, ConfigItem, ConfigKey, ConfigParamSpecs, RestartResult,
@@ -613,6 +614,24 @@ pub async fn watch_calibration(
 #[tauri::command]
 pub async fn unwatch_calibration(state: State<'_, AppState>) -> CommandResult<()> {
     state.calibration().unwatch();
+
+    Ok(())
+}
+
+/// Sends the values of the avatar preview to `channel`, at most 30 times a second,
+/// and returns their names. A second call replaces the first subscriber.
+#[tauri::command]
+pub async fn subscribe_preview(
+    state: State<'_, AppState>,
+    channel: Channel<PreviewFrame>,
+) -> CommandResult<Vec<String>> {
+    Ok(state.calibration().subscribe_preview(channel))
+}
+
+/// Stops the preview frames; succeeds when nobody receives them.
+#[tauri::command]
+pub async fn unsubscribe_preview(state: State<'_, AppState>) -> CommandResult<()> {
+    state.calibration().unsubscribe_preview();
 
     Ok(())
 }

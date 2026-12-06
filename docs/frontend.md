@@ -29,6 +29,8 @@ The app is a SvelteKit SPA with `ssr = false` and `adapter-static` (see [`src/ro
 | [`src/lib/state/log.ts`](../src/lib/state/log.ts) | `appendLog`, a bounded log (500 lines). |
 | [`src/lib/state/frames.svelte.ts`](../src/lib/state/frames.svelte.ts) | Latest-frame buffers per stream (not reactive). |
 | [`src/lib/state/landmarks.ts`](../src/lib/state/landmarks.ts) | Latest landmarks per camera (not reactive), subscribed only while a view holds them. |
+| [`src/lib/state/avatarFeed.ts`](../src/lib/state/avatarFeed.ts) | Latest values for the avatar preview (not reactive), subscribed only while a view holds them. |
+| [`src/lib/avatar/`](../src/lib/avatar) | The avatar preview: `mapping.ts` (values to a pose), `rig.ts` and `orbit.ts` (eye bones, shape keys, the mouse view), `scene.ts` (three.js), and `client.ts`, `protocol.ts` and `scene.worker.ts` around the drawing worker. |
 | [`src/lib/state/action.svelte.ts`](../src/lib/state/action.svelte.ts) | `Action`: pending and error state for one user action. |
 | [`src/lib/render.ts`](../src/lib/render.ts) | `grayToRgba`: expands grayscale pixels into a reused RGBA buffer. |
 | [`src/lib/components/`](../src/lib/components) | Components by area: `shell/`, `devices/`, `tracking/`, `calibration/`, `settings/` (section 6). |
@@ -204,6 +206,12 @@ Components read the stores directly. The M6 panels (`StartupBanner`, `DevicesPan
 - **Calibration** (`routes/calibration`, `components/calibration/`, `components/settings/Calibration*.svelte`). The layout of [`calibration.md`](calibration.md) drives everything.
   - `+layout.svelte` loads the store, shows the layout warning and a retry on a load error, and holds the list column (`ItemList`, `ItemRow`, the "Simulated" badge) with `PreviewPane` under it. It also marks an item as Advanced when it holds advanced values on loading. `+page.svelte` opens the first item.
   - `[item]/+page.svelte` is the detail: the item title and its Simple/Advanced switch, then `ItemActions` (Auto Calibrate, `RecenterButton`, Reset center, undo of the last job, the L/R sync slider, and for gaze items a `GazeView` per side). Auto Calibrate is disabled in Advanced.
+- **Avatar preview** (`PreviewPane`, `AvatarView`, `lib/avatar/`). The pane under the item list shows the output on a VRM avatar, mirrored: looking right turns its eyes to the right of the screen.
+  - **Values.** `avatarFeed` holds the `subscribe_preview` subscription while a view runs. `avatarPose` turns the named values into shape key weights and two eye angles, and `approachPose` eases towards them; an axis without data eases to rest. The page does this once per animation frame and sends the pose to the worker.
+  - **Drawing.** A canvas is handed to `scene.worker.ts` as an `OffscreenCanvas`, so loading the 25 MB model and uploading it to the graphics card stay off the page's thread. Only the worker loads three.js and three-vrm. The page fetches the file once and gives each worker a copy. Closing the view ends the worker, which frees the model and the context. The worker draws at most once per frame of its own.
+  - **Model.** `static/models/FacialPreviewFemale.vrm`, VRM 0.x, stored with Git LFS: a checkout without `git lfs` has only a pointer file, so the model fails to load. Face values drive the shape key of the same name, ignoring case; names the model lacks are skipped. The eyes turn by their bones, `EYE_BONE_RATIO` degrees per degree of gaze. `vrm.update()` is not called, since its look-at and expressions would write over the pose. The materials are MToon, so a light follows the camera.
+  - **View.** Drag turns, right-drag or Shift-drag moves, the wheel zooms and a double click resets.
+  - **Pause and the larger preview.** Pause keeps the picture and releases the subscription. The larger preview is a dialog into which the one view is moved, so nothing loads again and a paused picture and the view's angle stay; beside it are the three cameras (`CameraView` with `frozen` while paused, without landmarks then; a view opened paused shows the next frame). A collapsed pane holds no view unless the dialog shows it. The dialog does not take `viewHold`.
   - Simple renders a `SideSection` per side with a `RangeBar` per axis (handles edit the simple-mode sensitivity range, shown as text next to the axis name and updated while dragging), and a `ResetButton` that resets the axis.
   - Advanced renders `AdvancedPane`: every side stacked, each with a Range/Graph switch and one `AxisPanel` per axis with `FilterControls`, the range or the `CurveEditor`, and the clamp.
   - Simple and Advanced are separate. Simple holds nothing it does not show, so switching back asks first if the item has a graph fit, custom filter or changed clamp, then turns those off. `advancedSnapshot` keeps them in `advancedSnapshots` in the UI settings and `restoreEdits` brings them back on returning to Advanced; a range edited on Simple is kept. `advancedItems` remembers each item's switch. These helpers are in `state/calibration.ts`.
@@ -281,9 +289,11 @@ The Workbench redesign adds these, also pure:
 | `src/lib/components/tracking/{panelParams,targets}.test.ts` | Every ordinary camera parameter is in exactly one place (the panel or the tile), developer rows stay apart, Reset leaves out what cannot be written, and targets map to cameras both ways. |
 | `src/lib/components/tracking/cropEdit.test.ts` | Angles wrap into (-180, 180], corners follow the turn, a resize keeps the opposite edge, a side stays in range, the turn snaps, a crop is clamped and rounded to a tenth, Window view is centred on the window and falls back to the whole area in Wide (which has no Window view), and the window's place on the stage is a percentage of it. |
 | `src/lib/state/landmarks.test.ts` | The landmark subscription runs once while any view holds it and ends with the last; a change replaces a camera's points, and releasing forgets them. |
+| `src/lib/state/avatarFeed.test.ts` | The preview subscription runs once while any view holds it, ends with the last, and keeps no values afterwards. |
+| `src/lib/avatar/{mapping,rig,orbit}.test.ts` | Values become shapes and eye angles, with a missing value at rest, and ease; eye bones turn the right way and shapes are found ignoring case; the mouse view turns, shifts and zooms within limits. |
 | `src/lib/components/calibration/first-item.test.ts` | The bare calibration address opens the first item of the first group that has one. |
 
-`pnpm test` runs 367 test cases in 40 files.
+`pnpm test` runs 381 test cases in 44 files.
 
 ### 8.2 Commands
 

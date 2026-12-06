@@ -70,6 +70,19 @@ impl OscOutput {
 
         std::iter::once(first).chain(second)
     }
+
+    /// The addresses and values the preview shows for calibrated `value`. They are
+    /// what [`Self::messages`] sends, except that a [`Self::Negative`] address keeps
+    /// the signed value: only the receiver lacks the other side, and the preview
+    /// shows what was tracked.
+    pub fn preview(self, value: f32) -> impl Iterator<Item = (&'static str, f32)> {
+        let signed = match self {
+            Self::Negative(address) => Self::Direct(address),
+            other => other,
+        };
+
+        signed.messages(value)
+    }
 }
 
 /// One row of the registry.

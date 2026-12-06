@@ -26,6 +26,7 @@ import type {
     Point,
     PolicyOutcome,
     Preset,
+    PreviewFrame,
     Processor,
     RecordingState,
     RestartResult,
@@ -305,6 +306,24 @@ export async function watchCalibration(item: string, onSnapshot: (snapshot: Live
         await unwatchCalibration()
     }
 }
+
+/**
+ * Receive the values of the avatar preview. A new subscription replaces the previous one on the Rust side; stop with
+ * {@link unsubscribePreview}.
+ *
+ * @param onFrame Called for each frame.
+ * @returns The names of the values in each frame: the OSC addresses without the leading slash. Frames may arrive before
+ *   the names do.
+ */
+export async function subscribePreview(onFrame: (frame: PreviewFrame) => void): Promise<string[]> {
+    const channel = new Channel<PreviewFrame>()
+    channel.onmessage = onFrame
+
+    return call<string[]>('subscribe_preview', { channel })
+}
+
+/** Stop the preview frames. */
+export const unsubscribePreview = () => call<void>('unsubscribe_preview')
 
 /** The tracking state: models, slots, output settings and axis availability. */
 export const getTrackingState = () => call<TrackingState>('get_tracking_state')
