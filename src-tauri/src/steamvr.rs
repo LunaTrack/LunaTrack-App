@@ -40,9 +40,13 @@ const AUTO_CONNECT_AFTER_QUIT: Duration = Duration::from_secs(10);
 /// new eye distance.
 const EYE_REFRESH: Duration = Duration::from_secs(1);
 
-/// The dot grid: ±25° by ±18° and half of that on the axes. The calibration and
-/// the test both use it.
-pub const GRID: [(f32, f32); 13] = [
+/// The dot grid: ±25° by ±18°, half of that on the axes, and the four half-way
+/// corners last. The calibration and the test both use it.
+///
+/// The half-way corners give the outer rows something between their ends, so a fit
+/// with terms that bend along a row isn't pinned by three dots alone, and an offline
+/// fit can leave them out to compare with the first 13.
+pub const GRID: [(f32, f32); 17] = [
     (0.0, 0.0),
     (-25.0, 18.0),
     (0.0, 18.0),
@@ -56,6 +60,10 @@ pub const GRID: [(f32, f32); 13] = [
     (12.5, 0.0),
     (0.0, 9.0),
     (0.0, -9.0),
+    (12.5, -9.0),
+    (12.5, 9.0),
+    (-12.5, 9.0),
+    (-12.5, -9.0),
 ];
 
 /// Colors from the app's theme (`src/app.css`): the backdrop is `--night`, the dot

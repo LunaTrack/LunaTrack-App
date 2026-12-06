@@ -148,12 +148,12 @@ is hidden; Cancel takes it down at once.
     6 s, about 25°/s at 30°), and spirals back. Reaching the full scale makes the
     look-around's ±1 the same angle the dots use. Its trail ends where the dot was
     0.15 s before;
-  - the 13 dots from the middle, each captured in its Capture phase. Each eye's target
+  - the 17 dots from the middle, each captured in its Capture phase. Each eye's target
     is its own angle to the dot at 2 m, from the eye positions SteamVR reports (read
     again on IPD changes and every second);
-  - the check: five dots from the last of the 13 with the same choreography, at random places
+  - the check: five dots from the last of the 17 with the same choreography, at random places
     within ±22° by ±16° and at least 8° apart (a new draw each run), each eye's target
-    worked out as for the 13 dots.
+    worked out as for the 17 dots.
 
 A chain readies the ring overlays for the largest ring of its parts. Between two parts
 the earlier one holds its last dot.
@@ -179,7 +179,7 @@ can show it again with **Show the check in VR**.
 
 ## Preview
 
-**Preview in VR** on the gaze item shows the 13-dot grid as `--ink-dim` rings on the
+**Preview in VR** on the gaze item shows the 17-dot grid as `--ink-dim` rings on the
 backdrop and each eye's gaze as a dot in its color, moved every frame (about 90 Hz).
 The gaze is what the avatar gets: the calibration engine's final value per eye, read
 from the last tick, times the gaze full scale in degrees. Each eye's dot is placed
@@ -191,7 +191,7 @@ ends it; it is off after a reconnect.
 ## Developer test
 
 Settings → Developer → SteamVR connects, shows the eye distance SteamVR reports, and
-switches a test overlay: a dot straight ahead over the scene, or the 13-dot
+switches a test overlay: a dot straight ahead over the scene, or the 17-dot
 calibration grid (±25° by ±18°, and half of that on the axes) on the backdrop with the
 full choreography, looping. Dot `--star`, ring `--moon`.
 `cargo run -p vr --example dots` shows the same grid without the app.

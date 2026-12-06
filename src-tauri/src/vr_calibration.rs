@@ -9,7 +9,7 @@
 //!   center is taken as it closes.
 //! - **Auto** (the gaze's Auto calibrate): after a 10 s countdown under what to do,
 //!   one sequence on the backdrop, applied at its end: a recenter, a look-around following a dot that spirals out to the
-//!   gaze full scale and back, the 13 dots, and a check: five dots at random places,
+//!   gaze full scale and back, the 17 dots, and a check: five dots at random places,
 //!   where the finished calibration's miss is measured. [`show_check`] then shows the
 //!   result in the headset. No recenter follows the dots: they have just measured
 //!   straight ahead, and a short recenter there only adds noise.

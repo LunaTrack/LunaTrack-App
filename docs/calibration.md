@@ -375,7 +375,7 @@ VRCFaceTracking reads openness with open at 1 and a separate EyeWide, so the eye
 
 #### VR dot calibration
 
-The look-around maps the range it saw to ±1, which can't undo a camera that sees the eye from below and to the side: there x and y mix, flip and bend. The dot calibration shows 13 dots at known angles in the headset (`docs/vr.md`) and fits, per eye:
+The look-around maps the range it saw to ±1, which can't undo a camera that sees the eye from below and to the side: there x and y mix, flip and bend. The dot calibration shows 17 dots at known angles (±25° by ±18°, half of that on the axes, and the four half-way corners) in the headset (`docs/vr.md`) and fits, per eye:
 
 - **Targets.** Each eye's angle to the dot at 2 m, from SteamVR's eye positions, over `eye.gazeFullScaleDeg` (default 30, 10 to 60): the output units, +x right, +y up.
 - **Samples.** Raw gaze while the ring is closed on a dot (its capture window). Ticks whose raw lid is under 60% of the eye's median lid are blinks and go. Per dot, samples outside 1.5 IQR of either axis go, and the median is kept; a dot needs 5 samples.

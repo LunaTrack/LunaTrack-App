@@ -735,8 +735,8 @@ Every command is registered in `lib.rs` through `tauri::generate_handler!`. The 
 | `disconnect_vr` | none | `VrStatus` | Removes the overlays and lets go of SteamVR. |
 | `start_vr_calibration` | `kind: 'recenter' \| 'auto' \| 'eyelid'` | `void` | Starts a calibration guided in the headset: the gaze's quick recenter or Auto calibrate sequence, or the eyelid job with a dot straight ahead. The job and its show on the VR thread run on one clock. Fails when SteamVR isn't connected or a job runs. `cancel_calibration_job` also takes the show down. See `docs/vr.md` and `docs/calibration.md` 5.3. |
 | `show_vr_check` | none | `void` | Shows the gaze's last check in the headset for 6 s: the check dots, where each eye landed, and each eye's median miss. Fails without a check or without SteamVR. |
-| `set_vr_preview` | `on: boolean` | `VrStatus` | The VR preview: the 13-dot grid and each eye's live final gaze as dots, until turned off or replaced by a test, a show or a check result. |
-| `set_vr_test` | `test: 'off' \| 'center' \| 'grid'` | `VrStatus` | Developer test overlay: nothing, a dot straight ahead, or the 13-dot grid's choreography on the backdrop, looping (see `docs/vr.md`). `ipdMm` follows eye distance changes within a second. |
+| `set_vr_preview` | `on: boolean` | `VrStatus` | The VR preview: the 17-dot grid and each eye's live final gaze as dots, until turned off or replaced by a test, a show or a check result. |
+| `set_vr_test` | `test: 'off' \| 'center' \| 'grid'` | `VrStatus` | Developer test overlay: nothing, a dot straight ahead, or the 17-dot grid's choreography on the backdrop, looping (see `docs/vr.md`). `ipdMm` follows eye distance changes within a second. |
 | `start_embedded_sim` | `key?: string \| null` | `{ key: string; controlAddr: string }` | `embedded-sim` only. Empty or missing key generates one. |
 | `stop_embedded_sim` | none | `void` | `embedded-sim` only. |
 | `set_sim_faults` | `faults: FaultsArg` | `void` | `embedded-sim` only. Rejects with `the embedded simulator is not running` if none runs. |

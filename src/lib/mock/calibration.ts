@@ -247,14 +247,14 @@ export function createCalibrationHandlers(): Record<string, (args: Args) => unkn
             ]
         }
         if (kind === 'expression') plan = [{ phase: 'recording', ms: 8000 }]
-        // The 13 dots of 2.5 s each after a 1 s lead-in, as src-tauri/src/vr_calibration.rs plays them
-        if (kind === 'gazeDots') plan = [{ phase: 'recording', ms: 1000 + 13 * 2500 }]
-        // A 10 s countdown, then recenter 2 s, look-around, 13 dots of 2.5 s and 5 check dots, as
+        // The 17 dots of 2.5 s each after a 1 s lead-in, as src-tauri/src/vr_calibration.rs plays them
+        if (kind === 'gazeDots') plan = [{ phase: 'recording', ms: 1000 + 17 * 2500 }]
+        // A 10 s countdown, then recenter 2 s, look-around, 17 dots of 2.5 s and 5 check dots, as
         // src-tauri/src/vr_calibration.rs plays them
         if (kind === 'gazeAuto')
             plan = [
                 { phase: 'countdown', ms: 10000 },
-                { phase: 'recording', ms: 2000 + calibration.global.autoCalibrateSec * 1000 + 18 * 2500 }
+                { phase: 'recording', ms: 2000 + calibration.global.autoCalibrateSec * 1000 + 22 * 2500 }
             ]
 
         let end = start
