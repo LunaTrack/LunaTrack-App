@@ -18,9 +18,9 @@ use serde::{Deserialize, Serialize};
 use crate::curve::{MonotoneCubic, Point};
 use crate::eye::{EyeFrame, EyeSlots, EyeStage, smoothstep};
 use crate::filter::{AxisFilter, FilterMode, FilterSettings, build};
-use crate::layout::{Domain, Layout};
+use crate::layout::{DERIVED_WIDEN, Domain, Layout};
 use crate::lid;
-use crate::params::{AxisParams, Calibration, Global, MapMode, MaxDivergence};
+use crate::params::{AxisParams, Calibration, FALLBACK_WIDE_SHARE, Global, MapMode, MaxDivergence};
 
 /// The item the eye post stage reads its gaze from. It never gets left/right sync,
 /// because the stage already blends the two eyes in a way sync would undo.
@@ -256,6 +256,14 @@ struct Slot {
 
     /// Whether the source provides this axis right now.
     active: bool,
+
+    /// Derived axes only (the eyelid's widen): the slot it is worked out from. It gets
+    /// that slot's samples, open level, calibration and filter.
+    source: Option<usize>,
+
+    /// Widen only: the raw span `[lo, hi]`, after the open-level move, over which the
+    /// widen rises from 0 to 1, or `None` while the widen is off.
+    widen_span: Option<[f32; 2]>,
 }
 
 impl Slot {
@@ -304,6 +312,14 @@ impl Slot {
             lid::rescale(x, params.range, self.open_factor)
         };
 
+        // The widen ignores the map mode and the curve: it starts where the open level
+        // ends, which a curve flattens away. Up to the filter it is the openness' linear
+        // map, unclamped, so the filter sees the openness itself; the step comes after
+        // ([`Self::widen`]).
+        if self.source.is_some() {
+            return (x, params.map_simple(Domain::Unit, x));
+        }
+
         let centered = if self.centerable {
             x - params.center
         } else {
@@ -325,6 +341,19 @@ impl Slot {
         };
 
         (centered, mapped)
+    }
+
+    /// A widen slot's widen for the openness `mapped` in its linear map (1 is open).
+    ///
+    /// The step comes after the filter: a step before it would turn noise around the
+    /// dead zone's end into widen that the filter can only average upward.
+    fn widen(&self, params: &AxisParams, mapped: f32) -> f32 {
+        self.widen_span.map_or(0.0, |[lo, hi]| {
+            let lo = params.map_simple(Domain::Unit, lo);
+            let hi = params.map_simple(Domain::Unit, hi);
+
+            smoothstep(lo, hi, mapped)
+        })
     }
 
     /// Maps sample `x` that arrived at time `t`, corrected from `source`, feeds it to
@@ -373,13 +402,22 @@ impl Slot {
         // Before the first sample the stages show what a raw 0 would give.
         let corrected = self.last_raw.map_or(0.0, |(x, _)| x);
         let raw = self.last_source.unwrap_or(corrected);
-        let (centered, mapped) = self.map(corrected, params, mode);
-        let value = if self.last_raw.is_some() {
+        let (centered, mut mapped) = self.map(corrected, params, mode);
+        let mut value = if self.last_raw.is_some() {
             self.filter.output(t)
         } else {
             mapped
         };
-        self.clamp = params.clamp;
+
+        // The widen borrows the openness' calibration, but not its output bounds.
+        self.clamp = if self.source.is_some() {
+            mapped = self.widen(params, mapped);
+            value = self.widen(params, value);
+
+            self.domain.range().into()
+        } else {
+            params.clamp
+        };
 
         AxisOutput {
             raw,
@@ -387,7 +425,7 @@ impl Slot {
             centered,
             mapped,
             value,
-            final_value: params.clamp_output(value),
+            final_value: value.clamp(self.clamp[0], self.clamp[1]),
             active: self.active,
         }
     }
@@ -448,7 +486,16 @@ impl Engine {
             let start = slots.len();
 
             for side in &item.sides {
+                let side_start = slots.len();
+
                 for axis in &item.axes {
+                    // The layout checks that a derived axis sits beside its source.
+                    let source = axis
+                        .derived
+                        .then(|| item.axes.iter().position(|a| a.id == DERIVED_WIDEN.2))
+                        .flatten()
+                        .map(|a| side_start + a);
+
                     keys.push(AxisKey::new(&item.id, &side.id, &axis.id));
                     slots.push(Slot {
                         domain: axis.domain,
@@ -463,6 +510,8 @@ impl Engine {
                         clamp: axis.domain.range().into(),
                         open_factor: 1.0,
                         active: true,
+                        source,
+                        widen_span: None,
                     });
                 }
             }
@@ -501,8 +550,11 @@ impl Engine {
     /// An axis that comes back starts from a clean filter, so it doesn't glide in
     /// from whatever it held when it went away.
     pub fn set_active(&mut self, mask: Option<&BTreeSet<AxisKey>>) {
-        for (key, slot) in self.keys.iter().zip(self.slots.iter_mut()) {
+        for i in 0..self.slots.len() {
+            // A derived axis comes from its source, so it is there exactly when that is.
+            let key = &self.keys[self.slots[i].source.unwrap_or(i)];
             let active = mask.is_none_or(|mask| mask.contains(key));
+            let slot = &mut self.slots[i];
 
             if active && !slot.active {
                 slot.reset_filter();
@@ -559,7 +611,8 @@ impl Engine {
             if let Some(&i) = self.index.get(key) {
                 let slot = &mut self.slots[i];
 
-                if !slot.active {
+                // A derived axis gets its samples from its source, never from a model.
+                if !slot.active || slot.source.is_some() {
                     continue;
                 }
 
@@ -573,7 +626,39 @@ impl Engine {
                 {
                     self.lids[side].openness = Some(mapped);
                 }
+
+                self.ingest_derived(i, key, raw, x, t, calibration);
             }
+        }
+    }
+
+    /// Feeds the axes worked out from slot `source` (key `key`) the sample it just got.
+    fn ingest_derived(
+        &mut self,
+        source: usize,
+        key: &AxisKey,
+        raw: f32,
+        x: f32,
+        t: f64,
+        calibration: &Calibration,
+    ) {
+        let (params, _) = params_of(calibration, key);
+        let open_factor = self.slots[source].open_factor;
+
+        for slot in self
+            .slots
+            .iter_mut()
+            .filter(|slot| slot.source == Some(source))
+        {
+            if !slot.active {
+                continue;
+            }
+
+            let fallback = Arc::clone(&slot.fallback);
+
+            slot.open_factor = open_factor;
+            slot.widen_span = widen_span(calibration, key, params.unwrap_or(&fallback));
+            slot.ingest(raw, x, t, &calibration.global, params, MapMode::Simple);
         }
     }
 
@@ -713,8 +798,15 @@ impl Engine {
 
         let mut values = Vec::with_capacity(self.slots.len());
 
-        for (key, slot) in self.keys.iter().zip(self.slots.iter_mut()) {
+        for (i, slot) in self.slots.iter_mut().enumerate() {
+            let key = &self.keys[slot.source.unwrap_or(i)];
             let (params, mode) = params_of(calibration, key);
+
+            if slot.source.is_some() {
+                let fallback = Arc::clone(&slot.fallback);
+
+                slot.widen_span = widen_span(calibration, key, params.unwrap_or(&fallback));
+            }
 
             values.push(slot.compute(t, &calibration.global, params, mode));
         }
@@ -798,6 +890,33 @@ fn params_of<'a>(calibration: &'a Calibration, key: &AxisKey) -> (Option<&'a Axi
         side.and_then(|side| side.axes.get(&key.axis)),
         side.map_or(MapMode::Simple, |side| side.mode),
     )
+}
+
+/// The raw span over which an eyelid's widen rises, for the openness at `key` with
+/// calibration `params`; `None` while the widen is off or the span makes no sense.
+///
+/// It starts past the dead zone above the open level and ends at the side's measured
+/// wide level, or at [`FALLBACK_WIDE_SHARE`] of the closed-to-open span above open.
+fn widen_span(calibration: &Calibration, key: &AxisKey, params: &AxisParams) -> Option<[f32; 2]> {
+    let eye = &calibration.eye;
+    if !eye.widen {
+        return None;
+    }
+
+    let [closed, open] = params.range;
+    let measured = calibration
+        .items
+        .get(&key.item)
+        .and_then(|item| item.sides.get(&key.side))
+        .and_then(|side| side.wide)
+        .filter(|&wide| wide > open);
+    let wide = measured.unwrap_or(open + FALLBACK_WIDE_SHARE * (open - closed));
+
+    if wide.partial_cmp(&open) != Some(std::cmp::Ordering::Greater) {
+        return None;
+    }
+
+    Some([open + eye.widen_dead_zone * (wide - open), wide])
 }
 
 /// Where the eye stage's gaze and lid axes are, if the layout has all of them.

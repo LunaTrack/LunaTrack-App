@@ -34,8 +34,15 @@ pub const EYELID_OPEN_SEC: f64 = 3.0;
 /// Length of the eyelid job's closed window, settle time included.
 pub const EYELID_CLOSED_SEC: f64 = 3.0;
 
-/// Start of the closed window that is skipped: the lid still moves.
+/// Length of the eyelid job's wide window, settle time included.
+pub const EYELID_WIDE_SEC: f64 = 3.0;
+
+/// Start of the closed and the wide window that is skipped: the lid still moves.
 pub const EYELID_SETTLE_SEC: f64 = 0.75;
+
+/// Smallest rise from open to wide, as a share of the closed-to-open span, that counts
+/// as a measured wide level. A smaller one is noise, and the widen keeps its fallback.
+pub const MIN_WIDE_SHARE: f32 = 0.05;
 
 /// Fewest samples each eyelid window needs.
 pub const MIN_EYELID_SAMPLES: usize = 5;
@@ -118,6 +125,9 @@ pub enum JobPhase {
 
     /// The eyes close and stay closed.
     CloseEyes,
+
+    /// The eyes open as wide as they can and stay so.
+    OpenWide,
 }
 
 /// Progress of a running job, for the UI.
@@ -160,6 +170,10 @@ pub struct JobResult {
 
     /// The item's new calibration; the caller keeps the old one for undo.
     pub calib: ItemCalib,
+
+    /// What went less than well without failing the job, in plain English.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
 }
 
 /// What [`Job::advance`] reports.
@@ -287,7 +301,7 @@ impl Job {
                 centerable_targets(item)?,
             ),
             JobKind::Eyelid => (
-                EYELID_PREPARE_SEC + EYELID_OPEN_SEC + EYELID_CLOSED_SEC,
+                EYELID_PREPARE_SEC + EYELID_OPEN_SEC + EYELID_CLOSED_SEC + EYELID_WIDE_SEC,
                 unit_targets(item)?,
             ),
             JobKind::Expression => (EXPRESSION_SEC, targets_where(item, |_| true)),
@@ -513,10 +527,11 @@ impl Job {
         }
 
         match self.finish() {
-            Ok(calib) => JobStep::Done(JobResult {
+            Ok((calib, notes)) => JobStep::Done(JobResult {
                 kind: self.kind,
                 item: self.item.clone(),
                 calib,
+                notes,
             }),
             Err(message) => JobStep::Failed { message },
         }
@@ -595,6 +610,7 @@ impl Job {
                                 kind: self.kind,
                                 item: self.item.clone(),
                                 calib: result.calib,
+                                notes: result.notes,
                             });
                         }
 
@@ -653,28 +669,32 @@ impl Job {
             JobKind::Eyelid => {
                 let open_from = self.started + EYELID_PREPARE_SEC;
                 let closed_from = open_from + EYELID_OPEN_SEC;
+                let wide_from = closed_from + EYELID_CLOSED_SEC;
 
                 if t < open_from {
                     (JobPhase::Countdown, open_from)
                 } else if t < closed_from {
                     (JobPhase::KeepOpen, closed_from)
+                } else if t < wide_from {
+                    (JobPhase::CloseEyes, wide_from)
                 } else {
-                    (JobPhase::CloseEyes, self.end())
+                    (JobPhase::OpenWide, self.end())
                 }
             }
         }
     }
 
     /// Computes the new calibration from the collected samples.
-    fn finish(&self) -> Result<ItemCalib, String> {
+    fn finish(&self) -> Result<(ItemCalib, Vec<String>), String> {
         if self.kind == JobKind::GazeDots {
-            return self.finish_dots();
+            return Ok((self.finish_dots()?, Vec::new()));
         }
         if self.kind == JobKind::GazeCheck {
-            return Ok(self.finish_check());
+            return Ok((self.finish_check(), Vec::new()));
         }
 
         let mut calib = self.base.clone();
+        let mut notes = Vec::new();
 
         // With one eye's camera missing, the other eye can still be calibrated.
         // The missing one keeps what it has.
@@ -695,10 +715,8 @@ impl Job {
                 .filter(|&(_, v)| v.is_finite())
                 .collect();
 
-            let params = calib
-                .sides
-                .entry(target.side.clone())
-                .or_default()
+            let side = calib.sides.entry(target.side.clone()).or_default();
+            let params = side
                 .axes
                 .entry(target.axis.clone())
                 .or_insert_with(|| AxisParams::default_for(target.domain));
@@ -735,8 +753,20 @@ impl Job {
                     params.range = range;
                 }
                 JobKind::Eyelid => {
+                    let (range, wide) = self.eyelid_fit(&timed, target)?;
+
                     params.center = 0.0;
-                    params.range = self.eyelid_fit(&timed, target)?;
+                    params.range = range;
+
+                    // A wide level from an older run belongs to the old range, so it
+                    // goes even when this run didn't measure a new one.
+                    side.wide = wide;
+                    if wide.is_none() {
+                        notes.push(format!(
+                            "the {} eye didn't seem to open wide, so its widen uses the default level",
+                            target.side
+                        ));
+                    }
                 }
             }
 
@@ -763,7 +793,7 @@ impl Job {
             self.fit_lid_by_gaze(&mut calib);
         }
 
-        Ok(calib)
+        Ok((calib, notes))
     }
 
     /// Keeps each eye's raw gaze, and raw lid, while a dot is being captured.
@@ -949,12 +979,19 @@ impl Job {
         }
     }
 
-    /// The closed and open values of an eyelid, as the `[closed, open]` range.
-    fn eyelid_fit(&self, timed: &[(f64, f32)], target: &Target) -> Result<[f32; 2], String> {
+    /// The closed and open values of an eyelid, as the `[closed, open]` range, and its
+    /// wide value when the eye opened clearly wider than open.
+    fn eyelid_fit(
+        &self,
+        timed: &[(f64, f32)],
+        target: &Target,
+    ) -> Result<([f32; 2], Option<f32>), String> {
         let open_from = self.started + EYELID_PREPARE_SEC;
         let open_to = open_from + EYELID_OPEN_SEC;
         let closed_from = open_to + EYELID_SETTLE_SEC;
-        let closed_to = self.end();
+        let closed_to = open_to + EYELID_CLOSED_SEC;
+        let wide_from = closed_to + EYELID_SETTLE_SEC;
+        let wide_to = self.end();
 
         let open = window_median_values(timed, open_from, open_to);
         let closed = window_median_values(timed, closed_from, closed_to);
@@ -968,7 +1005,10 @@ impl Job {
             return Err(format!("the eye didn't seem to close on {}", target.side));
         }
 
-        Ok([closed, open])
+        let wide = window_median_values(timed, wide_from, wide_to)
+            .filter(|&wide| wide - open >= MIN_WIDE_SHARE * (open - closed));
+
+        Ok(([closed, open], wide))
     }
 }
 
@@ -1097,9 +1137,10 @@ fn targets_where(item: &Item, keep: impl Fn(&Axis) -> bool) -> Vec<Target> {
     item.sides
         .iter()
         .flat_map(|side| {
+            // A derived axis follows its source, so there is nothing of its own to measure.
             item.axes
                 .iter()
-                .filter(|axis| keep(axis))
+                .filter(|axis| !axis.derived && keep(axis))
                 .map(|axis| Target {
                     side: side.id.clone(),
                     axis: axis.id.clone(),

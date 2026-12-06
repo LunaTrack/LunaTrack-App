@@ -204,8 +204,9 @@ For tuning, developer mode can record the raw 224 frames before the crop (`recor
 
   With `--calibration` the values also run through the calibration engine, at the recorded
   times and with only the recorded eyes active, and it prints the mapped gaze, the lid's gaze
-  factor, the lid before and after the clamp, and an eye widen estimate. `--lid` replaces both
-  eyelid sides' range (Simple mode), so a stale saved range doesn't skew the numbers; `--csv`
+  factor, the lid before and after the clamp, and the engine's eye widen. `--lid` replaces both
+  eyelid sides' range (Simple mode) and their wide level (the third value; without one the
+  engine's fallback), so stale saved levels don't skew the numbers; `--dead-zone` replaces the saved widen dead zone; `--csv`
   writes one row per eye frame.
 
 ### Timing and missing cameras
@@ -277,8 +278,10 @@ It's off by default, and the default target is `127.0.0.1:8888`.
 - **Rate:** at most 60 rounds a second. The cameras run at about 25 fps and a round is 60-odd
   datagrams, so more would only add load.
 - **Addresses** come from the axis registry. A signed axis split in two sends both directions every
-  round, so VRCFaceTracking never holds an old value. `squeeze` goes to `/…EyeSquint`, and
-  `/…EyeWiden` isn't sent because no model gives it.
+  round, so VRCFaceTracking never holds an old value. `squeeze` goes to `/…EyeSquint`. No model
+  gives a widen: the registry's derived rows (`AxisSource::Derived`) send the calibration engine's
+  eyelid `widen` to `/…EyeWiden`. Adapters skip derived rows, and a derived row is available
+  exactly when the axis it comes from is.
 - **Brow:** NEXT's brow is signed around its rest (raised above zero, lowered below), and its
   recenter measures the rest. The module (4.0.0) reads `/…EyeBrow` as a brow lowerer with no input
   for a raised brow, so only the lowered side is sent, as `0..1`; a resting or raised brow sends 0.

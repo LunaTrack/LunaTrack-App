@@ -5,7 +5,8 @@ use std::collections::BTreeSet;
 use calib::jobs::EXPRESSION_SEC;
 use calib::{
     Action, AutoMethod, AxisKey, Calibration, Domain, Engine, FilterMode, FilterSettings,
-    FilterTuning, ItemCalib, Job, JobError, JobKind, JobPhase, JobStep, Layout, RawFrame,
+    FilterTuning, ItemCalib, Job, JobError, JobKind, JobPhase, JobResult, JobStep, Layout,
+    RawFrame,
 };
 
 const RATE: f64 = 60.0;
@@ -81,8 +82,12 @@ impl Rig {
 }
 
 fn done(step: JobStep) -> ItemCalib {
+    done_result(step).calib
+}
+
+fn done_result(step: JobStep) -> JobResult {
     match step {
-        JobStep::Done(result) => result.calib,
+        JobStep::Done(result) => result,
         other => panic!("expected Done, got {other:?}"),
     }
 }
@@ -255,8 +260,9 @@ fn job_step_json_shape() {
         serde_json::json!({"state":"failed","message":"x"})
     );
     assert_eq!(
-        serde_json::to_value([JobPhase::KeepOpen, JobPhase::CloseEyes]).expect("json"),
-        serde_json::json!(["keepOpen", "closeEyes"])
+        serde_json::to_value([JobPhase::KeepOpen, JobPhase::CloseEyes, JobPhase::OpenWide])
+            .expect("json"),
+        serde_json::json!(["keepOpen", "closeEyes", "openWide"])
     );
     assert_eq!(
         serde_json::to_value([JobKind::Eyelid, JobKind::Expression]).expect("json"),
@@ -330,9 +336,75 @@ fn eyelid_takes_the_median_of_each_window() {
     }
 }
 
+/// An eyelid run: open 0.5 and closed 0.1, then `wide` in the wide window, with the
+/// settle seconds of each window at values that must not count.
+fn eyelid_signal(wide: f32) -> impl Fn(f64) -> f32 {
+    move |t| match t {
+        t if t < 2.0 => 0.9,
+        t if t < 5.0 => 0.5,
+        t if t < 5.75 => 0.3,
+        t if t < 8.0 => 0.1,
+        t if t < 8.75 => 0.9,
+        _ => wide,
+    }
+}
+
+#[test]
+fn eyelid_measures_the_wide_level() {
+    // Property: the wide window's median becomes the side's wide level, its settle
+    // seconds don't count, and nothing is noted.
+    let mut rig = Rig::new();
+    let (step, _) = rig.run_item("eyelid", JobKind::Eyelid, eyelid_signal(0.6));
+    let result = done_result(step);
+
+    for side in ["left", "right"] {
+        let side = &result.calib.sides[side];
+
+        assert!((side.axes["openness"].range[0] - 0.1).abs() < 1e-6);
+        assert!((side.axes["openness"].range[1] - 0.5).abs() < 1e-6);
+        assert!((side.wide.expect("wide") - 0.6).abs() < 1e-6);
+        assert!(
+            !side.axes.contains_key("widen"),
+            "a derived axis is not measured"
+        );
+    }
+    assert!(result.notes.is_empty(), "{:?}", result.notes);
+}
+
+#[test]
+fn eyelid_without_a_clear_wide_level_keeps_the_fallback() {
+    // Property: a wide window barely above open (under 5% of the span) or missing
+    // still saves the range, clears an old wide level and notes it for each eye.
+    for wide in [0.51_f32, f32::NAN] {
+        let mut rig = Rig::new();
+        for side in ["left", "right"] {
+            rig.calibration
+                .items
+                .get_mut("eyelid")
+                .expect("eyelid")
+                .sides
+                .get_mut(side)
+                .expect("side")
+                .wide = Some(0.7);
+        }
+
+        let (step, _) = rig.run_item("eyelid", JobKind::Eyelid, eyelid_signal(wide));
+        let result = done_result(step);
+
+        for side in ["left", "right"] {
+            let side = &result.calib.sides[side];
+
+            assert!((side.axes["openness"].range[1] - 0.5).abs() < 1e-6);
+            assert_eq!(side.wide, None);
+        }
+        assert_eq!(result.notes.len(), 2, "{:?}", result.notes);
+        assert!(result.notes[0].contains("open wide"), "{:?}", result.notes);
+    }
+}
+
 #[test]
 fn eyelid_reports_its_phases_in_order() {
-    // Property: the job goes countdown, keep open, close eyes, and each phase
+    // Property: the job goes countdown, keep open, close eyes, open wide, and each phase
     // reports how long it has left, while the job reports its whole time.
     let mut rig = Rig::new();
     let (_, running) = rig.run_item("eyelid", JobKind::Eyelid, |_| 0.2);
@@ -353,7 +425,12 @@ fn eyelid_reports_its_phases_in_order() {
     }
     assert_eq!(
         phases,
-        [JobPhase::Countdown, JobPhase::KeepOpen, JobPhase::CloseEyes]
+        [
+            JobPhase::Countdown,
+            JobPhase::KeepOpen,
+            JobPhase::CloseEyes,
+            JobPhase::OpenWide
+        ]
     );
 
     // The first step of each phase shows that phase's full length.
@@ -366,7 +443,8 @@ fn eyelid_reports_its_phases_in_order() {
     assert_eq!(first_of(JobPhase::Countdown).phase_remaining_ms, 2000);
     assert_eq!(first_of(JobPhase::KeepOpen).phase_remaining_ms, 3000);
     assert_eq!(first_of(JobPhase::CloseEyes).phase_remaining_ms, 3000);
-    assert_eq!(statuses[0].remaining_ms, 8000);
+    assert_eq!(first_of(JobPhase::OpenWide).phase_remaining_ms, 3000);
+    assert_eq!(statuses[0].remaining_ms, 11000);
     assert!(statuses.iter().all(|status| status.kind == JobKind::Eyelid));
 }
 

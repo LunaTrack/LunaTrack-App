@@ -1,4 +1,4 @@
-# Eye widen and look-down lid plan (W0-W2 done; W3 next)
+# Eye widen and look-down lid plan (W0-W3 done; W4 next)
 
 ## Context
 
@@ -81,10 +81,11 @@ Extend `crates/tracking/examples/replay_eval.rs` (keep its current output):
 - `--csv <file>`: per-frame `t, raw gaze x/y, raw lid, mapped gaze x/y, lid factor, final lid, widen`.
 - Run A–E2 with the user's `calibration.json` (read-only copy) and `--lid 0.145,0.5825,0.666` as the **baseline**;
   record the table in the plan doc.
-- `--dead-zone` (default 0.25): until W3 the tool prints a widen **estimate**,
+- `--dead-zone`: until W3 the tool printed a widen **estimate**,
   `smoothstep(1 + dz·(W − 1), W, value)` on the filtered, unclamped mapped openness, with `W = (wide − closed) /
-  (open − closed)` (fallback `wide = open + 0.2·(open − closed)`). The lid factor is read back from the engine's
-  moved sample (`centered`).
+  (open − closed)` (fallback `wide = open + 0.2·(open − closed)`). Since W3 it prints the engine's widen, and
+  `--dead-zone` replaces the saved `eye.widenDeadZone`. The lid factor is read back from the engine's moved sample
+  (`centered`).
 
 #### W1 baseline (2026-12-06, done)
 
@@ -181,12 +182,51 @@ unchanged (`eye.rs`, `LID_OPEN_ENOUGH`).
   windows, wide accepted/rejected, old two-phase expectations updated); `tests/params.rs` (defaults, clamp, old file
   without fields); `tests/layout.rs` (derived flag).
 
+#### W3 done (2026-12-06)
+
+- Layout: `Axis.derived` (serde default false, left out when false). Validation accepts only a unit,
+  non-centerable `widen` beside a non-derived `openness` on `eyelid` (`layout::DERIVED_WIDEN`). The default layout's
+  eyelid has the `widen` axis (`fastFilter`, label `calib_axis_widen`).
+- Params: `SideCalib.wide: Option<f32>` (non-finite dropped); `EyeSettings.widen` (default true) and
+  `widenDeadZone` (default 0.25, `WIDEN_DEAD_ZONE_RANGE` 0–0.8); `FALLBACK_WIDE_SHARE` 0.2. `resolve` gives a
+  derived axis no params entry and drops a stored one. The settings field is `widen`, not `widen_enabled`.
+- Engine: a derived slot has `source` (its openness slot). Each openness sample is fed to it with the openness'
+  open factor, params (filter) and the span from `widen_span`. Up to the filter it is the openness' linear map
+  (ignoring the map mode, unclamped); after the filter `Slot::widen` applies `smoothstep(lo, wide)` in those mapped
+  units. A step before the filter turned noise at the dead zone's end into widen the filter could only average
+  upward (E p98 0.23 in a first version). Its clamp is the domain, not the openness clamp. Active exactly when the openness is; a
+  frame's own widen sample is ignored. L/R sync blends it like the openness.
+- Eyelid job: `JobPhase::OpenWide` after `closeEyes` (`EYELID_WIDE_SEC` 3 s, settle 0.75 s), 11 s in all.
+  `wide` is accepted at ≥ `MIN_WIDE_SHARE` (0.05) of the span above open; otherwise it is cleared and
+  `JobResult.notes` (serde default, left out when empty) says the eye didn't seem to open wide. Derived axes are
+  never job targets.
+- Registry, pulled forward from W4 so the workspace tests stay green: `AxisSource::Derived { from }`, rows
+  `eyelid/{left,right}/widen` → `/LeftEyeWiden`, `/RightEyeWiden`; `adapter::origin` gives a derived row its
+  source's camera, slot and availability; `provided` leaves derived rows out.
+- Tests: `crates/calib/tests/widen.rs` (dead zone, wide, fallback, switch, gaze correction first, activity, stray
+  sample, L/R blend), `jobs.rs` (wide accepted, rejected or missing with notes, four phases), `params.rs`,
+  `layout.rs`, `tracking/tests/axes.rs` (derived rows, 57 addresses).
+- The service puts the job's notes into the outcome's `message` on a success (`ok: true`); the UI doesn't show a
+  success message yet (W4).
+- OSC sends `/…EyeWiden` from W3 on. Until W4 the frontend doesn't know the derived axis (it skips the widen where
+  params are missing, `pnpm check` and vitest pass), nor the `openWide` phase of the now 11 s eyelid job.
+
+Offline check (same inputs as W2: refit model, `--lid 0.145,0.5825,0.666`, dead zone 0.25; p50, engine widen):
+
+| Clip | Lid factor | Lid final | Widen p50 | Widen p98 |
+|---|---|---|---|---|
+| A | 0.992 | 1.000 | 0.00 | 0.00 |
+| B | 0.976 | 1.000 | 1.00 | 1.00 (p2 0.00, a blink) |
+| C | 1.057 | 1.000 | 0.00 | 0.00 |
+| D | 0.710 | 1.000 | 1.00 | 1.00 (p2 1.00) |
+| E | 0.879 | 0.987 | 0.00 | 0.00 (mean 0.001) |
+| E2 | 1.000 (no trusted gaze in a lone replay) | 0.392 | 0.00 | 0.00 |
+
+All acceptance checks pass. Blinks are unchanged (the openness path is untouched).
+
 ### W4. Output, UI and preview
-- Registry (`crates/tracking/src/axes.rs`): new `AxisSource::Derived`; rows `eyelid/left/widen` → `/LeftEyeWiden`,
-  `eyelid/right/widen` → `/RightEyeWiden` (`OscOutput::Direct`). Adapters must skip derived rows. Update the
-  "nothing is sent to EyeWiden" comment. Fix tests: `tests/axes.rs` (address count 45 + 10 → +2,
-  `leap_provides_gaze_and_eyelids_only`, every-layout-axis-has-a-row), `tests/osc.rs`, `tests/preview.rs`,
-  `tests/adapters.rs`.
+- Registry: done in W3 (see above). Still check `tests/osc.rs` and `tests/preview.rs` cover the widen addresses.
+- Show a successful job's `message` (the "didn't open wide" note) in the overlay or the item actions.
 - Frontend types and state: `src/lib/api/types.ts` (`JobPhase` gains `openWide`, `EyeSettings` fields, layout
   `derived`), `src/lib/state/calibration.ts` (`DEFAULT_EYE`, `normalizeEye` mirroring the Rust range) + tests;
   mock (`src/lib/mock/calibration.ts`) produces the new phase and a widen value.

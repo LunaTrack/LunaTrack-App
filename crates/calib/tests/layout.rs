@@ -172,6 +172,44 @@ fn gaze_view_needs_signed_x_and_y() {
 }
 
 #[test]
+fn only_the_eyelid_widen_can_be_derived() {
+    // Property: the embedded eyelid's widen is derived, other axes aren't and leave
+    // the flag out of the JSON, and a derived axis the engine can't work out is
+    // rejected.
+    let layout = Layout::embedded();
+    let eyelid = layout.item("eyelid").expect("eyelid");
+    assert!(eyelid.axis("widen").expect("widen").derived);
+    assert!(!eyelid.axis("openness").expect("openness").derived);
+
+    let json = serde_json::to_value(eyelid).expect("json");
+    assert_eq!(json["axes"][0].get("derived"), None);
+    assert_eq!(json["axes"][1]["derived"], true);
+
+    let item = |id: &str, axes: &str| {
+        layout_with_item(&format!(
+            r#"{{"id":"{id}","label":"i","sides":[{SIDE}],"axes":[{axes}]}}"#
+        ))
+    };
+    let openness = r#"{"id":"openness","label":"o","domain":"unit"}"#;
+    let widen = |domain: &str| {
+        format!(r#"{{"id":"widen","label":"w","domain":"{domain}","derived":true}}"#)
+    };
+
+    Layout::parse(&item("eyelid", &format!("{openness},{}", widen("unit")))).expect("valid");
+    for bad in [
+        item("mouth", &format!("{openness},{}", widen("unit"))),
+        item("eyelid", &format!("{openness},{}", widen("signed"))),
+        item("eyelid", &widen("unit")),
+        item(
+            "eyelid",
+            r#"{"id":"openness","label":"o","domain":"unit","derived":true}"#,
+        ),
+    ] {
+        assert!(rejection(&bad).contains("derived"), "{bad}");
+    }
+}
+
+#[test]
 fn lr_sync_needs_exactly_two_sides() {
     // Property: lrSync with one side is invalid.
     let item = format!(

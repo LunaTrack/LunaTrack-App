@@ -661,7 +661,7 @@ export interface JobResultView {
     kind: JobKind
     /** Whether the new calibration was applied. */
     ok: boolean
-    /** Why it failed; null on success. */
+    /** Why it failed, or on success what went less than well (an eye that didn't open wide); null on a clean success. */
     message: string | null
 }
 

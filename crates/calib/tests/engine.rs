@@ -268,7 +268,7 @@ fn outputs_are_addressable_by_item() {
     let out = engine.tick(0.0, &unfiltered());
 
     assert_eq!(out.item("gaze").count(), 4);
-    assert_eq!(out.item("eyelid").count(), 2);
+    assert_eq!(out.item("eyelid").count(), 4);
     assert_eq!(out.item("missing").count(), 0);
     assert!(out.item("gaze").all(|(k, _)| k.item == "gaze"));
     assert_eq!(

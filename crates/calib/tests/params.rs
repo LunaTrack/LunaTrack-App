@@ -77,7 +77,8 @@ fn clamp_bounds_apply_in_both_modes() {
 #[test]
 fn resolve_fills_missing_entries() {
     // Property: resolving an empty calibration creates every item, side and
-    // axis of the layout with domain-correct defaults.
+    // axis of the layout with domain-correct defaults. A derived axis gets none: it
+    // runs on its source's calibration.
     let layout = Layout::embedded();
     let calibration = resolved();
 
@@ -86,6 +87,11 @@ fn resolve_fills_missing_entries() {
 
         for side in &item.sides {
             for axis in &item.axes {
+                if axis.derived {
+                    assert!(!calib.sides[&side.id].axes.contains_key(&axis.id));
+                    continue;
+                }
+
                 let params = &calib.sides[&side.id].axes[&axis.id];
 
                 assert_eq!(params.range, AxisParams::default_for(axis.domain).range);
@@ -116,6 +122,7 @@ fn resolve_keeps_unknown_entries() {
                 lid_by_gaze: None,
                 gaze_fit: None,
                 gaze_check: None,
+                wide: None,
             },
         );
 
@@ -343,6 +350,60 @@ fn eye_and_divergence_values_are_brought_into_range() {
     let resolved = calibration.resolve(&Layout::embedded());
 
     assert_eq!(resolved.items["eyelid"].max_divergence.value, 0.3);
+}
+
+#[test]
+fn widen_settings_and_wide_level_load_repair_and_round_trip() {
+    // Property: an old file gets the widen on with a 25% dead zone and no wide level;
+    // the dead zone is kept in range, a non-finite wide level is dropped, a stored
+    // widen params entry goes, and the names are the ones the frontend reads.
+    let old: Calibration = serde_json::from_str(r#"{"eye":{"gazeMode":"fused"}}"#).expect("old");
+    assert!(old.eye.widen);
+    assert_eq!(old.eye.widen_dead_zone, 0.25);
+
+    let stored = serde_json::json!({
+        "eye": { "widen": false, "widenDeadZone": 2.0 },
+        "items": {
+            "eyelid": {
+                "sides": {
+                    "left": { "wide": 0.66, "axes": { "widen": { "range": [0.2, 0.4] } } },
+                    "right": { "wide": null }
+                }
+            }
+        }
+    });
+    let calibration: Calibration = serde_json::from_value(stored).expect("stored");
+    let resolved = calibration.resolve(&Layout::embedded());
+    let sides = &resolved.items["eyelid"].sides;
+
+    assert!(!resolved.eye.widen);
+    assert_eq!(resolved.eye.widen_dead_zone, 0.8);
+    assert_eq!(sides["left"].wide, Some(0.66));
+    assert!(!sides["left"].axes.contains_key("widen"));
+    assert_eq!(sides["right"].wide, None);
+
+    let json = serde_json::to_value(&resolved).expect("write");
+    assert_eq!(json["eye"]["widen"], false);
+    assert!(
+        json["items"]["eyelid"]["sides"]["right"]
+            .get("wide")
+            .is_none()
+    );
+
+    let mut broken = Calibration::default();
+    broken.eye.widen_dead_zone = f32::NAN;
+    broken
+        .items
+        .entry("eyelid".to_owned())
+        .or_default()
+        .sides
+        .entry("left".to_owned())
+        .or_default()
+        .wide = Some(f32::INFINITY);
+    let repaired = broken.normalized();
+
+    assert_eq!(repaired.eye.widen_dead_zone, 0.25);
+    assert_eq!(repaired.items["eyelid"].sides["left"].wide, None);
 }
 
 #[test]

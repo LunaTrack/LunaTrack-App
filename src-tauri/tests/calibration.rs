@@ -844,6 +844,8 @@ fn eye_settings_apply_persist_and_normalize() {
             max_gap_y: 0.2,
         },
         gaze_full_scale_deg: 99.0,
+        widen: false,
+        widen_dead_zone: 0.95,
     };
 
     let calibration = service
@@ -851,6 +853,8 @@ fn eye_settings_apply_persist_and_normalize() {
         .expect("edits");
 
     assert_eq!(calibration.eye.gaze_full_scale_deg, 60.0);
+    assert!(!calibration.eye.widen);
+    assert_eq!(calibration.eye.widen_dead_zone, 0.8);
 
     assert_eq!(calibration.eye.gaze_mode, GazeMode::Fused);
     assert_eq!(calibration.eye.divergence_clamp.max_converge_x, 2.0);

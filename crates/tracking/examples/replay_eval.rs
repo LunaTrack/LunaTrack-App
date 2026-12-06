@@ -13,8 +13,9 @@
 //!
 //! With `--calibration`, the model's values also go through the calibration engine as
 //! the app runs them, and the mapped gaze, the lid's gaze factor, the lid before and
-//! after the clamp, and an estimate of the eye widen are printed too. `--lid` replaces
-//! the eyelid range of both sides, so a stale saved range doesn't skew the numbers.
+//! after the clamp, and the engine's eye widen are printed too. `--lid` replaces the
+//! eyelid range (and wide level) of both sides, so stale saved levels don't skew the
+//! numbers, and `--dead-zone` replaces the saved widen dead zone.
 
 use std::collections::BTreeSet;
 use std::fs::{self, File};
@@ -22,7 +23,6 @@ use std::io::{BufReader, BufWriter, Write};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use calib::eye::smoothstep;
 use calib::{AxisKey, Calibration, Engine, Layout, MapMode, Outputs};
 use clap::{Parser, ValueEnum};
 use tracking::adapter::{self, CameraValues, Input, ModelKind};
@@ -30,10 +30,6 @@ use tracking::frames::{CameraRole, FRAME_PIXELS, Pixels};
 use tracking::preprocess::{Crop, apply_crop};
 use tracking::recording::{Record, RecordingReader};
 use tracking::runtime::{self, ModelSession, Provider, SessionOptions};
-
-/// Share of the closed-to-open span above open that stands in for the wide level when
-/// `--lid` gives none. Babble Frame Runtime seeds 15% above open; LEAP measured 19%.
-const FALLBACK_WIDE_SHARE: f32 = 0.2;
 
 const SIDES: [&str; 2] = ["left", "right"];
 
@@ -68,9 +64,9 @@ struct Args {
     #[arg(long, value_delimiter = ',', requires = "calibration")]
     lid: Option<Vec<f32>>,
 
-    /// Share of the open-to-wide span that gives no widen yet.
-    #[arg(long, default_value_t = 0.25, requires = "calibration")]
-    dead_zone: f32,
+    /// Share of the open-to-wide span that gives no widen yet, in place of the saved one.
+    #[arg(long, requires = "calibration")]
+    dead_zone: Option<f32>,
 
     /// Write one row per eye frame to this CSV file. Needs `--calibration`.
     #[arg(long, requires = "calibration")]
@@ -100,33 +96,15 @@ struct EngineSeries {
     widen: Vec<f32>,
 }
 
-/// One eye's lid levels in raw units, and the widen estimate's bounds in mapped units.
+/// One eye's lid levels in raw units; `wide` is `None` where the engine uses its fallback.
 #[derive(Clone, Copy)]
 struct LidLevels {
     closed: f32,
     open: f32,
-
-    /// Where the widen starts and where it is full, as mapped openness (1 is open).
-    widen_from: f32,
-    widen_full: f32,
+    wide: Option<f32>,
 }
 
 impl LidLevels {
-    fn new(closed: f32, open: f32, wide: Option<f32>, dead_zone: f32) -> Self {
-        let span = open - closed;
-        let wide = wide.unwrap_or(open + FALLBACK_WIDE_SHARE * span);
-
-        // In mapped units open is 1, so the wide level is its share of the span past 1.
-        let widen_full = (wide - closed) / span;
-
-        Self {
-            closed,
-            open,
-            widen_from: 1.0 + dead_zone * (widen_full - 1.0),
-            widen_full,
-        }
-    }
-
     /// The open level at the eye's gaze, as a share of the open level straight ahead,
     /// read back from the engine's moved sample. `None` where it can't be told.
     fn factor(&self, raw: f32, moved: f32) -> Option<f32> {
@@ -138,15 +116,6 @@ impl LidLevels {
         }
 
         Some((raw_off * (self.open - self.closed) / moved_off + self.closed) / self.open)
-    }
-
-    /// The widen estimate for the filtered, unclamped mapped openness `value`.
-    fn widen(&self, value: f32) -> f32 {
-        if self.widen_full <= self.widen_from {
-            return 0.0;
-        }
-
-        smoothstep(self.widen_from, self.widen_full, value)
     }
 }
 
@@ -179,6 +148,7 @@ impl EngineRun {
             if range[1] - range[0] < 1e-3 {
                 return Err("--lid needs open above closed".into());
             }
+            let wide = lid.get(2).copied();
 
             for side in SIDES {
                 let side_calib = calibration
@@ -189,22 +159,32 @@ impl EngineRun {
 
                 // A graph curve caps at 1, which would hide everything above open.
                 side_calib.mode = MapMode::Simple;
+                side_calib.wide = wide;
                 if let Some(params) = side_calib.axes.get_mut("openness") {
                     params.range = range;
                 }
             }
         }
 
+        if let Some(dead_zone) = args.dead_zone {
+            calibration.eye.widen_dead_zone = dead_zone;
+            calibration = calibration.normalized();
+        }
+
         let levels = SIDES.map(|side| {
-            let range = calibration
+            let side = calibration
                 .items
                 .get("eyelid")
-                .and_then(|item| item.sides.get(side))
+                .and_then(|item| item.sides.get(side));
+            let [closed, open] = side
                 .and_then(|side| side.axes.get("openness"))
                 .map_or([0.0, 1.0], |params| params.range);
-            let wide = args.lid.as_ref().and_then(|lid| lid.get(2).copied());
 
-            LidLevels::new(range[0], range[1], wide, args.dead_zone)
+            LidLevels {
+                closed,
+                open,
+                wide: side.and_then(|side| side.wide),
+            }
         });
 
         let mut engine = Engine::new(&layout);
@@ -261,17 +241,18 @@ impl EngineRun {
     fn record(&mut self, t: f64, index: usize, outputs: &Outputs) -> std::io::Result<()> {
         let side = SIDES[index];
         let get = |item: &str, axis: &str| outputs.get(&AxisKey::new(item, side, axis)).copied();
-        let (Some(gaze_x), Some(gaze_y), Some(lid)) = (
+        let (Some(gaze_x), Some(gaze_y), Some(lid), Some(widen)) = (
             get("gaze", "x"),
             get("gaze", "y"),
             get("eyelid", "openness"),
+            get("eyelid", "widen"),
         ) else {
             return Ok(());
         };
 
         let levels = self.levels[index];
         let factor = levels.factor(lid.raw, lid.centered);
-        let widen = levels.widen(lid.value);
+        let widen = widen.final_value;
 
         let series = &mut self.series[index];
         series.gaze_x.push(gaze_x.final_value);
@@ -310,9 +291,12 @@ impl EngineRun {
             }
 
             let levels = self.levels[index];
+            let wide = levels
+                .wide
+                .map_or("the fallback".to_owned(), |wide| format!("{wide:.4}"));
             println!(
-                "\n{} eye through the engine: lid closed {:.4}, open {:.4}; widen from {:.3} to {:.3} (mapped)",
-                SIDES[index], levels.closed, levels.open, levels.widen_from, levels.widen_full
+                "\n{} eye through the engine: lid closed {:.4}, open {:.4}, wide {wide}; widen dead zone {:.2}",
+                SIDES[index], levels.closed, levels.open, self.calibration.eye.widen_dead_zone
             );
             print_header();
             print_row("gaze x", &series.gaze_x);

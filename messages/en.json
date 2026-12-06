@@ -19,6 +19,7 @@
     "calib_axis_lower": "Lower",
     "calib_axis_openness": "Openness",
     "calib_axis_upper": "Upper",
+    "calib_axis_widen": "Widen",
     "calib_axis_x": "Horizontal",
     "calib_axis_y": "Vertical",
     "calib_axis_z": "Depth",
