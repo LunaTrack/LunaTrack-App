@@ -29,6 +29,11 @@ const LIMITS: LidByGaze = LidByGaze {
 /// The open level never shrinks or grows past these shares of the level straight ahead.
 const FACTOR_RANGE: (f32, f32) = (0.3, 2.0);
 
+/// The closed-to-open span at a gaze is never taken as less than this share of the
+/// span straight ahead. Where the open level drops to the closed one (a bad range, or
+/// a strong down correction) the rescale would blow up and flip the lid to closed.
+const MIN_SPAN_SHARE: f32 = 0.5;
+
 /// A sample whose lid is below this share of the median counts as a blink and is
 /// left out of the fit.
 pub const BLINK_SHARE: f32 = 0.6;
@@ -103,14 +108,22 @@ pub fn model_gaze(params: &AxisParams, corrected: f32) -> f32 {
 /// share of the one straight ahead.
 pub fn rescale(raw: f32, range: [f32; 2], factor: f32) -> f32 {
     let [closed, open] = range;
-    let here = open * factor - closed;
+    let span = open - closed;
 
     // A degenerate range has nothing to stretch.
-    if here.abs() < 1e-6 || (open - closed).abs() < 1e-6 {
+    if span.is_nan() || span.abs() < 1e-6 {
         return raw;
     }
 
-    closed + (raw - closed) * (open - closed) / here
+    // Kept on the span's side, and at least the floor's share of it.
+    let here = (open * factor - closed) / span;
+    let here = if here.is_finite() {
+        here.max(MIN_SPAN_SHARE)
+    } else {
+        1.0
+    };
+
+    closed + (raw - closed) / here
 }
 
 /// Fits the coefficients to samples of (raw lid, mapped gaze) taken with the eye open.

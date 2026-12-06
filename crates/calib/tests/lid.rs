@@ -93,6 +93,26 @@ fn rescale_moves_the_open_level() {
     assert_eq!(rescale(0.2, range, 1.0), 0.2);
 }
 
+#[test]
+fn rescale_never_flips_when_the_open_level_drops_to_closed() {
+    // Property: a factor that puts the open level at or below closed would divide by
+    // about 0 or flip the sign. The span is floored at half the one straight ahead, so
+    // the result stays finite, rises with the lid and never reads below closed for a
+    // lid above it.
+    let range = [0.39, 0.52];
+
+    for factor in [0.75, 0.7, 0.5, 0.3] {
+        let low = rescale(0.40, range, factor);
+        let high = rescale(0.63, range, factor);
+
+        assert!(low.is_finite() && high.is_finite(), "{factor}");
+        assert!(low >= 0.39 && high > low, "{factor}: {low} {high}");
+    }
+
+    // Above the floor nothing changes: the open level here maps to open.
+    assert!((rescale(0.52 * 0.9, range, 0.9) - 0.52).abs() < 1e-6);
+}
+
 /// The embedded layout's calibration, unfiltered, with the lids calibrated to
 /// closed 0.05 and open 0.3, and the left eye's lid following `model`.
 fn calibration(model: Option<LidByGaze>) -> Calibration {

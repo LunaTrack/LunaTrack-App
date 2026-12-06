@@ -261,8 +261,8 @@ pub struct SideCalib {
     pub gaze_check: Option<GazeCheck>,
 
     /// On an eyelid side: the raw lid of an eye held wide, from the eyelid job, where
-    /// the widen is full. Without it the widen is full at [`FALLBACK_WIDE_SHARE`] of the
-    /// closed-to-open span above open.
+    /// the widen is full. Without it the widen is full at [`FALLBACK_WIDE_RATIO`] times
+    /// the open level.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub wide: Option<f32>,
 }
@@ -341,10 +341,9 @@ pub const GAZE_FULL_SCALE_RANGE: (f32, f32) = (10.0, 60.0);
 /// Allowed range of the widen dead zone, as a share of the open-to-wide span.
 pub const WIDEN_DEAD_ZONE_RANGE: (f32, f32) = (0.0, 0.8);
 
-/// Where the widen is full without a measured wide level: this share of the
-/// closed-to-open span above open. Babble Frame Runtime starts at 15% above open, and
-/// LEAP measured about 19%.
-pub const FALLBACK_WIDE_SHARE: f32 = 0.2;
+/// Where the widen is full without a measured wide level: this many times the open
+/// level. Babble Frame Runtime starts at 1.15, and LEAP measured about 1.14.
+pub const FALLBACK_WIDE_RATIO: f32 = 1.15;
 
 /// Settings of the eye post stage, which act on the gaze and lid outputs.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

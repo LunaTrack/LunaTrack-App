@@ -112,13 +112,33 @@ fn the_openness_stays_within_its_bounds() {
 
 #[test]
 fn without_a_measured_wide_level_the_fallback_is_used() {
-    // Property: with no wide level, wide is open plus 20% of the closed-to-open span
-    // (0.58), so the dead zone ends at 0.52. A stored wide level at or below open is
-    // no level either.
+    // Property: with no wide level, wide is 1.15 times open (0.575), so the dead zone
+    // ends at 0.51875. A stored wide level at or below open is no level either.
     for calibration in [calibration(), with_wide(calibration(), 0.45)] {
-        assert_eq!(left_widen(&calibration, 0.52), 0.0);
-        assert!((left_widen(&calibration, 0.55) - 0.5).abs() < 1e-4);
-        assert_eq!(left_widen(&calibration, 0.58), 1.0);
+        assert_eq!(left_widen(&calibration, 0.518), 0.0);
+        assert!((left_widen(&calibration, 0.546875) - 0.5).abs() < 1e-4);
+        assert_eq!(left_widen(&calibration, 0.575), 1.0);
+    }
+}
+
+#[test]
+fn the_widen_does_not_hang_on_the_closed_level() {
+    // Property: the widen is the lid's ratio to open, so a closed level far off (a
+    // missed closure in the eyelid job) changes nothing.
+    let near = with_wide(calibration(), 0.7);
+    let mut far = near.clone();
+    far.items
+        .get_mut("eyelid")
+        .and_then(|item| item.sides.get_mut("left"))
+        .and_then(|side| side.axes.get_mut("openness"))
+        .expect("lid")
+        .range = [0.45, 0.5];
+
+    for lid in [0.5, 0.56, 0.6, 0.65, 0.7] {
+        assert!(
+            (left_widen(&near, lid) - left_widen(&far, lid)).abs() < 1e-5,
+            "{lid}"
+        );
     }
 }
 
@@ -163,6 +183,45 @@ fn the_gaze_correction_comes_first() {
 
     let (_, widen) = left_after(&plain, &frames);
     assert!(widen.final_value > 0.2, "{widen:?}");
+}
+
+#[test]
+fn looking_down_the_widen_is_against_the_lower_open_level() {
+    // Property: a relaxed lid at the open level of a down gaze reads open with no
+    // widen, and the same span above it (as a ratio) widens as it would straight ahead.
+    // The lid of an eye held wide drops with the gaze too, so its raw level there is
+    // what the straight-ahead open level was.
+    let model = LidByGaze {
+        up: 0.4,
+        up_squared: 0.0,
+        side: 0.0,
+    };
+    let down = Some([0.0, -0.5]);
+    let mut calibration = with_wide(calibration(), 0.7);
+    calibration
+        .items
+        .get_mut("gaze")
+        .and_then(|item| item.sides.get_mut("left"))
+        .expect("gaze")
+        .lid_by_gaze = Some(model);
+
+    // Open here is 0.5 * (1 - 0.4 * 0.5) = 0.4, wide 0.4 * 1.4 = 0.56, and the dead
+    // zone ends at 0.4 * 1.1 = 0.44.
+    let (openness, widen) = left_after(&calibration, &vec![frame(0.4, 0.4, down); 10]);
+    assert!((openness.final_value - 1.0).abs() < 1e-4, "{openness:?}");
+    assert_eq!(widen.final_value, 0.0);
+    assert_eq!(
+        left_after(&calibration, &vec![frame(0.43, 0.43, down); 10])
+            .1
+            .final_value,
+        0.0
+    );
+    assert_eq!(
+        left_after(&calibration, &vec![frame(0.56, 0.56, down); 10])
+            .1
+            .final_value,
+        1.0
+    );
 }
 
 #[test]

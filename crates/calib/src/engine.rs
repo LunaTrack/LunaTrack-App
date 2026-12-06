@@ -20,7 +20,7 @@ use crate::eye::{EyeFrame, EyeSlots, EyeStage, smoothstep};
 use crate::filter::{AxisFilter, FilterMode, FilterSettings, build};
 use crate::layout::{DERIVED_WIDEN, Domain, Layout};
 use crate::lid;
-use crate::params::{AxisParams, Calibration, FALLBACK_WIDE_SHARE, Global, MapMode, MaxDivergence};
+use crate::params::{AxisParams, Calibration, FALLBACK_WIDE_RATIO, Global, MapMode, MaxDivergence};
 
 /// The item the eye post stage reads its gaze from. It never gets left/right sync,
 /// because the stage already blends the two eyes in a way sync would undo.
@@ -261,8 +261,8 @@ struct Slot {
     /// that slot's samples, open level, calibration and filter.
     source: Option<usize>,
 
-    /// Widen only: the raw span `[lo, hi]`, after the open-level move, over which the
-    /// widen rises from 0 to 1, or `None` while the widen is off.
+    /// Widen only: the span `[lo, hi]` of the lid's ratio to the open level over which
+    /// the widen rises from 0 to 1, or `None` while the widen is off.
     widen_span: Option<[f32; 2]>,
 }
 
@@ -306,19 +306,25 @@ impl Slot {
     /// The centered and the mapped value of raw sample `x`. An eyelid's sample is
     /// first moved for the open level at its eye's gaze, and `centered` shows that.
     fn map(&mut self, x: f32, params: &AxisParams, mode: MapMode) -> (f32, f32) {
+        // The widen ignores the map mode and the curve: it starts where the open level
+        // ends, which a curve flattens away. Up to the filter it is the lid's ratio to
+        // the open level at this gaze, so the filter sees the lid itself; the step comes
+        // after ([`Self::widen`]). A ratio doesn't hang on the closed level, which a
+        // rescale pivots on and so magnifies with a narrow range (a missed closure in
+        // the eyelid job). Looking down the lid drops, so an eye held wide there is wide
+        // against the lower open level of that gaze.
+        if self.source.is_some() {
+            let open = params.range[1] * self.open_factor;
+            let ratio = if open > 0.0 { x / open } else { 0.0 };
+
+            return (x, ratio);
+        }
+
         let x = if self.open_factor == 1.0 {
             x
         } else {
             lid::rescale(x, params.range, self.open_factor)
         };
-
-        // The widen ignores the map mode and the curve: it starts where the open level
-        // ends, which a curve flattens away. Up to the filter it is the openness' linear
-        // map, unclamped, so the filter sees the openness itself; the step comes after
-        // ([`Self::widen`]).
-        if self.source.is_some() {
-            return (x, params.map_simple(Domain::Unit, x));
-        }
 
         let centered = if self.centerable {
             x - params.center
@@ -343,17 +349,13 @@ impl Slot {
         (centered, mapped)
     }
 
-    /// A widen slot's widen for the openness `mapped` in its linear map (1 is open).
+    /// A widen slot's widen for `ratio`, the lid over the open level (1 is open).
     ///
     /// The step comes after the filter: a step before it would turn noise around the
     /// dead zone's end into widen that the filter can only average upward.
-    fn widen(&self, params: &AxisParams, mapped: f32) -> f32 {
-        self.widen_span.map_or(0.0, |[lo, hi]| {
-            let lo = params.map_simple(Domain::Unit, lo);
-            let hi = params.map_simple(Domain::Unit, hi);
-
-            smoothstep(lo, hi, mapped)
-        })
+    fn widen(&self, ratio: f32) -> f32 {
+        self.widen_span
+            .map_or(0.0, |[lo, hi]| smoothstep(lo, hi, ratio))
     }
 
     /// Maps sample `x` that arrived at time `t`, corrected from `source`, feeds it to
@@ -411,8 +413,8 @@ impl Slot {
 
         // The widen borrows the openness' calibration, but not its output bounds.
         self.clamp = if self.source.is_some() {
-            mapped = self.widen(params, mapped);
-            value = self.widen(params, value);
+            mapped = self.widen(mapped);
+            value = self.widen(value);
 
             self.domain.range().into()
         } else {
@@ -892,31 +894,36 @@ fn params_of<'a>(calibration: &'a Calibration, key: &AxisKey) -> (Option<&'a Axi
     )
 }
 
-/// The raw span over which an eyelid's widen rises, for the openness at `key` with
-/// calibration `params`; `None` while the widen is off or the span makes no sense.
+/// The span over which an eyelid's widen rises, as ratios to the open level, for the
+/// openness at `key` with calibration `params`; `None` while the widen is off or the
+/// span makes no sense.
 ///
 /// It starts past the dead zone above the open level and ends at the side's measured
-/// wide level, or at [`FALLBACK_WIDE_SHARE`] of the closed-to-open span above open.
+/// wide level, or at [`FALLBACK_WIDE_RATIO`] times open.
 fn widen_span(calibration: &Calibration, key: &AxisKey, params: &AxisParams) -> Option<[f32; 2]> {
     let eye = &calibration.eye;
     if !eye.widen {
         return None;
     }
 
-    let [closed, open] = params.range;
+    let open = params.range[1];
+    if open.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
+        return None;
+    }
+
     let measured = calibration
         .items
         .get(&key.item)
         .and_then(|item| item.sides.get(&key.side))
         .and_then(|side| side.wide)
         .filter(|&wide| wide > open);
-    let wide = measured.unwrap_or(open + FALLBACK_WIDE_SHARE * (open - closed));
+    let wide = measured.map_or(FALLBACK_WIDE_RATIO, |wide| wide / open);
 
-    if wide.partial_cmp(&open) != Some(std::cmp::Ordering::Greater) {
+    if wide.partial_cmp(&1.0) != Some(std::cmp::Ordering::Greater) {
         return None;
     }
 
-    Some([open + eye.widen_dead_zone * (wide - open), wide])
+    Some([1.0 + eye.widen_dead_zone * (wide - 1.0), wide])
 }
 
 /// Where the eye stage's gaze and lid axes are, if the layout has all of them.

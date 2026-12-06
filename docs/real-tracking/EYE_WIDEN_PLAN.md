@@ -1,4 +1,4 @@
-# Eye widen and look-down lid plan (W0-W4 done; W5 next)
+# Eye widen and look-down lid plan (W0-W4b done; W4c next)
 
 ## Context
 
@@ -257,6 +257,76 @@ All acceptance checks pass. Blinks are unchanged (the openness path is untouched
   while dragged); the slider hides while the widen is off.
 - Preview (`src/lib/avatar/mapping.ts`): `EyeWiden` → `eyeWide{left,right}` (the VRM has `eyeWideLeft`/`Right`).
 - Tests: state (defaults, old settings, derived axis without params), mapping (widen shape).
+
+### W4b. Widen as a ratio, rescale floor (done 2026-12-06)
+
+First live test (user, 2026-12-06): widen far too sensitive even at an 80% dead zone, and a relaxed look down
+read as widen. The saved left eyelid levels were closed 0.391, open 0.517, wide 0.609: the closed phase missed the
+closure (a relaxed look fully down reads 0.32, below "closed") and the open level sat below the relaxed lid (A
+0.58), likely from reading the monitor and the late reaction to the beep. That span (0.126 against about 0.44)
+magnified every lid move about 3.5 times. The replay also showed two engine bugs:
+
+- `lid::rescale` had no floor: where `open·factor` fell to the closed level the result flipped sign. D (wide, fully
+  down) read about −27, so fully closed. Now the span at a gaze is floored at half the one straight ahead.
+- The widen ran through the openness' rescale, which pivots on the closed level, so a wrong closed level magnified
+  it (E, relaxed lowest dot, widen 1.0). Now the widen is the lid's ratio to the open level at the gaze,
+  `a / (open·factor)`, filtered, then `smoothstep(1 + dz·(w − 1), w)` with `w = wide / open`. Fallback wide
+  1.15·open (`FALLBACK_WIDE_RATIO`, was open + 0.2·span). Capping the factor at 1 (no down correction in the widen)
+  was tried and rejected: it cut D to p50 0.45 and doesn't help a low open level.
+
+Replay (left eye, widen p50 / p98; saved calibration with the saved levels vs `--lid 0.145,0.5825,0.666`, dead zone
+0.25):
+
+| Clip | Saved levels, dz 0.8 | Saved levels, dz 0.25 | Baseline levels, dz 0.25 |
+|---|---|---|---|
+| A relaxed straight | 0.13 / 0.67 | 0.89 / 0.97 | 0.00 / 0.00 |
+| B wide straight | 1.00 / 1.00 | 1.00 / 1.00 | 1.00 / 1.00 |
+| C relaxed up | 0.00 / 0.00 | 0.51 / 0.65 | 0.00 / 0.00 |
+| D wide fully down | 1.00 / 1.00 | 1.00 / 1.00 | 1.00 / 1.00 |
+| E relaxed lowest dot | 0.00 / 0.84 | 0.72 / 0.99 | 0.00 / 0.00 |
+| E2 relaxed fully down | 0.00 / 0.00 | 0.00 / 0.00 | 0.00 / 0.00 |
+
+With right levels the widen is clean; with an open level below the relaxed lid no widen model can be, so the
+eyelid job is fixed next (W4c). The clips may be from an earlier headset fit than the saved calibration; a fresh
+clip set in the current fit is needed before tuning defaults. Tests: `tests/widen.rs` (closed level doesn't matter,
+looking down, new fallback), `tests/lid.rs` (rescale floor).
+
+### W4c. Eyelid job timing and robustness
+
+Fresh clips in the current fit (user, 2026-12-06, `2_*.ltrec`, 10 s each, left eye, raw lid p50):
+
+| Clip | Raw lid p50 (p25–p75) | Mapped gaze y p50 |
+|---|---|---|
+| `2_straight_relaxed` | 0.475 (0.471–0.494) | −0.02 |
+| `2_up_relaxed` | 0.545 | 0.67 |
+| `2_down_relaxed` (lowest dot) | 0.328 | −0.60 |
+| `2_fulldown_relaxed` | 0.301 | −0.97 |
+| `2_straight_wide` | 0.539 (0.537–0.549) | −0.23 |
+| `2_closed` | 0.172; about 0.20 for the first 6 s, then drifts to 0.09 | — |
+
+- The saved levels then were closed 0.199, open 0.545, wide 0.551. Open sits at the relaxed *up* level, so relaxed
+  straight read 0.78, and wide was only 1.01 times open, so the widen span was about 1% of the lid: that is the
+  "way too sensitive even at 80%". Widen step straight: 1.14 times relaxed again.
+- With levels from the clips (`--lid 0.199,0.4746,0.539`, dead zone 0.25) the widen p50 is 0 for every relaxed
+  clip and closed, and 1 for wide. Relaxed straight reads 0.98, up 1.0, closed 0.
+- A closed eye reads about 0.20 at first and settles lower over seconds, so the closed level should come from the
+  first part of the closed window (or a high percentile), not a low one: a blink looks like the first part.
+- Looking down is asymmetric: +15% at gy 0.67, −31% at gy −0.60 (slopes about 0.22 up and 0.52 down). The symmetric
+  model (up 0.28) gives 0.80 at the lowest dot where 0.69 is needed, so a relaxed lid there reads 0.65.
+
+Plan:
+
+- Per phase: about 10 s to read before the job starts, then 5 s per measured phase (user, 2026-12-06).
+- Skip about 1.5 s after each beep (reaction), not 0.75 s.
+- Open and wide from the median of their windows; closed from the first part of its window (a closed eye settles
+  lower over seconds).
+- A measured wide level below 1.05 times open is raised to 1.05 (in the engine too), so a failed wide phase can't
+  shrink the widen span to nothing.
+- Fail or note when closed isn't clearly below open (a missed closure).
+
+### W4d. VR overlay for the eyelid job
+
+- A dot straight ahead with the phase text, so the open level is taken looking ahead, not at the monitor.
 
 ### W5. Docs and live test
 - Docs: `docs/calibration.md` (eyelid job with the wide phase; widen axis and the derived flag; lid model section
