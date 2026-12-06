@@ -113,8 +113,13 @@ fn the_openness_stays_within_its_bounds() {
 #[test]
 fn without_a_measured_wide_level_the_fallback_is_used() {
     // Property: with no wide level, wide is 1.15 times open (0.575), so the dead zone
-    // ends at 0.51875. A stored wide level at or below open is no level either.
-    for calibration in [calibration(), with_wide(calibration(), 0.45)] {
+    // ends at 0.51875. A stored wide level at or below open is no level either, and
+    // neither is one under 1.05 times open (0.51 here), which noise would fill.
+    for calibration in [
+        calibration(),
+        with_wide(calibration(), 0.45),
+        with_wide(calibration(), 0.51),
+    ] {
         assert_eq!(left_widen(&calibration, 0.518), 0.0);
         assert!((left_widen(&calibration, 0.546875) - 0.5).abs() < 1e-4);
         assert_eq!(left_widen(&calibration, 0.575), 1.0);
@@ -163,6 +168,7 @@ fn the_gaze_correction_comes_first() {
         up: 0.4,
         up_squared: 0.0,
         side: 0.0,
+        ..Default::default()
     };
     let up = [0.0, 0.5];
 
@@ -195,6 +201,7 @@ fn looking_down_the_widen_is_against_the_lower_open_level() {
         up: 0.4,
         up_squared: 0.0,
         side: 0.0,
+        ..Default::default()
     };
     let down = Some([0.0, -0.5]);
     let mut calibration = with_wide(calibration(), 0.7);

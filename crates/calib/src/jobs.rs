@@ -25,24 +25,37 @@ pub const EXPRESSION_SEC: f64 = 8.0;
 /// Smallest movement an expression must show to be trusted.
 pub const MIN_EXPRESSION_SPAN: f32 = 0.05;
 
-/// Countdown before the eyelid job records anything.
-pub const EYELID_PREPARE_SEC: f64 = 2.0;
+/// Countdown before the eyelid job records anything: time to read all the steps,
+/// since closed eyes can't read the next one.
+pub const EYELID_PREPARE_SEC: f64 = 10.0;
 
-/// Length of the eyelid job's open window.
-pub const EYELID_OPEN_SEC: f64 = 3.0;
+/// Length of the eyelid job's open window, settle time included.
+pub const EYELID_OPEN_SEC: f64 = 5.0;
 
 /// Length of the eyelid job's closed window, settle time included.
-pub const EYELID_CLOSED_SEC: f64 = 3.0;
+pub const EYELID_CLOSED_SEC: f64 = 5.0;
 
 /// Length of the eyelid job's wide window, settle time included.
-pub const EYELID_WIDE_SEC: f64 = 3.0;
+pub const EYELID_WIDE_SEC: f64 = 5.0;
 
-/// Start of the closed and the wide window that is skipped: the lid still moves.
-pub const EYELID_SETTLE_SEC: f64 = 0.75;
+/// Start of each eyelid window that is skipped: the user hears the beep (or sees the
+/// step change), reacts, and the lid still moves. About a second goes to the reaction.
+pub const EYELID_SETTLE_SEC: f64 = 1.5;
 
-/// Smallest rise from open to wide, as a share of the closed-to-open span, that counts
-/// as a measured wide level. A smaller one is noise, and the widen keeps its fallback.
-pub const MIN_WIDE_SHARE: f32 = 0.05;
+/// How much of the closed window, after the settle, gives the closed level. A closed
+/// eye reads higher at first and settles lower over seconds (LEAP: about 0.20, then
+/// 0.09); a blink looks like the first part, so that is the level that reads closed.
+pub const EYELID_CLOSED_MEASURE_SEC: f64 = 2.0;
+
+/// The closed level must be at most this share of the open level. A higher one means
+/// the eye didn't really close in the window (LEAP measured about 0.4; a missed
+/// closure gave 0.76).
+pub const MAX_CLOSED_SHARE: f32 = 0.6;
+
+/// Smallest wide level, as a multiple of the open level, that counts as measured.
+/// A smaller one is noise, and the widen keeps its fallback (the engine treats a
+/// stored one the same way).
+pub const MIN_WIDE_RATIO: f32 = crate::params::MIN_WIDE_RATIO;
 
 /// Fewest samples each eyelid window needs.
 pub const MIN_EYELID_SAMPLES: usize = 5;
@@ -986,27 +999,29 @@ impl Job {
         timed: &[(f64, f32)],
         target: &Target,
     ) -> Result<([f32; 2], Option<f32>), String> {
-        let open_from = self.started + EYELID_PREPARE_SEC;
-        let open_to = open_from + EYELID_OPEN_SEC;
-        let closed_from = open_to + EYELID_SETTLE_SEC;
-        let closed_to = open_to + EYELID_CLOSED_SEC;
-        let wide_from = closed_to + EYELID_SETTLE_SEC;
-        let wide_to = self.end();
+        let open_start = self.started + EYELID_PREPARE_SEC;
+        let closed_start = open_start + EYELID_OPEN_SEC;
+        let wide_start = closed_start + EYELID_CLOSED_SEC;
 
-        let open = window_median_values(timed, open_from, open_to);
-        let closed = window_median_values(timed, closed_from, closed_to);
+        let open = window_median_values(timed, open_start + EYELID_SETTLE_SEC, closed_start);
+        let closed_from = closed_start + EYELID_SETTLE_SEC;
+        let closed = window_median_values(
+            timed,
+            closed_from,
+            (closed_from + EYELID_CLOSED_MEASURE_SEC).min(wide_start),
+        );
 
         let (Some(open), Some(closed)) = (open, closed) else {
             return Err("not enough samples".to_owned());
         };
 
         // A reversed pair fails too: swapping it would turn the axis around.
-        if open - closed < MIN_EYELID_SPAN {
+        if open - closed < MIN_EYELID_SPAN || closed > MAX_CLOSED_SHARE * open {
             return Err(format!("the eye didn't seem to close on {}", target.side));
         }
 
-        let wide = window_median_values(timed, wide_from, wide_to)
-            .filter(|&wide| wide - open >= MIN_WIDE_SHARE * (open - closed));
+        let wide = window_median_values(timed, wide_start + EYELID_SETTLE_SEC, self.end())
+            .filter(|&wide| wide >= MIN_WIDE_RATIO * open);
 
         Ok(([closed, open], wide))
     }

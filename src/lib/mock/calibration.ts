@@ -240,10 +240,10 @@ export function createCalibrationHandlers(): Record<string, (args: Args) => unkn
         if (kind === 'recenter') plan = [{ phase: 'countdown', ms: calibration.global.recenterDelaySec * 1000 }]
         if (kind === 'eyelid') {
             plan = [
-                { phase: 'countdown', ms: 2000 },
-                { phase: 'keepOpen', ms: 3000 },
-                { phase: 'closeEyes', ms: 3000 },
-                { phase: 'openWide', ms: 3000 }
+                { phase: 'countdown', ms: 10000 },
+                { phase: 'keepOpen', ms: 5000 },
+                { phase: 'closeEyes', ms: 5000 },
+                { phase: 'openWide', ms: 5000 }
             ]
         }
         if (kind === 'expression') plan = [{ phase: 'recording', ms: 8000 }]

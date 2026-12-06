@@ -536,8 +536,12 @@ export interface GazeFit {
 /** How an eye's lid open level changes with its gaze, as shares of the level straight ahead. */
 export interface LidByGaze {
     up: number
+    /** Per unit of downward gaze; absent in a model saved before the split, where `up` serves both ways. */
+    down?: number
     upSquared: number
     side: number
+    /** The lowest vertical gaze the open level follows; below it, it stays as it is there. */
+    downReach?: number
 }
 
 /**

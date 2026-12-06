@@ -20,7 +20,9 @@ use crate::eye::{EyeFrame, EyeSlots, EyeStage, smoothstep};
 use crate::filter::{AxisFilter, FilterMode, FilterSettings, build};
 use crate::layout::{DERIVED_WIDEN, Domain, Layout};
 use crate::lid;
-use crate::params::{AxisParams, Calibration, FALLBACK_WIDE_RATIO, Global, MapMode, MaxDivergence};
+use crate::params::{
+    AxisParams, Calibration, FALLBACK_WIDE_RATIO, Global, MIN_WIDE_RATIO, MapMode, MaxDivergence,
+};
 
 /// The item the eye post stage reads its gaze from. It never gets left/right sync,
 /// because the stage already blends the two eyes in a way sync would undo.
@@ -899,7 +901,8 @@ fn params_of<'a>(calibration: &'a Calibration, key: &AxisKey) -> (Option<&'a Axi
 /// span makes no sense.
 ///
 /// It starts past the dead zone above the open level and ends at the side's measured
-/// wide level, or at [`FALLBACK_WIDE_RATIO`] times open.
+/// wide level, or at [`FALLBACK_WIDE_RATIO`] times open when there is none or it is
+/// below [`MIN_WIDE_RATIO`] times open.
 fn widen_span(calibration: &Calibration, key: &AxisKey, params: &AxisParams) -> Option<[f32; 2]> {
     let eye = &calibration.eye;
     if !eye.widen {
@@ -917,7 +920,10 @@ fn widen_span(calibration: &Calibration, key: &AxisKey, params: &AxisParams) -> 
         .and_then(|item| item.sides.get(&key.side))
         .and_then(|side| side.wide)
         .filter(|&wide| wide > open);
-    let wide = measured.map_or(FALLBACK_WIDE_RATIO, |wide| wide / open);
+    let wide = measured
+        .map(|wide| wide / open)
+        .filter(|&ratio| ratio >= MIN_WIDE_RATIO)
+        .unwrap_or(FALLBACK_WIDE_RATIO);
 
     if wide.partial_cmp(&1.0) != Some(std::cmp::Ordering::Greater) {
         return None;

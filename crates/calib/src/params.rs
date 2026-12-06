@@ -341,6 +341,11 @@ pub const GAZE_FULL_SCALE_RANGE: (f32, f32) = (10.0, 60.0);
 /// Allowed range of the widen dead zone, as a share of the open-to-wide span.
 pub const WIDEN_DEAD_ZONE_RANGE: (f32, f32) = (0.0, 0.8);
 
+/// Smallest wide level, as a multiple of the open level, that counts as measured. A
+/// stored one below it is ignored for the fallback: it would leave a widen span of a
+/// percent or so of the lid, which noise fills (seen live at 1.01).
+pub const MIN_WIDE_RATIO: f32 = 1.05;
+
 /// Where the widen is full without a measured wide level: this many times the open
 /// level. Babble Frame Runtime starts at 1.15, and LEAP measured about 1.14.
 pub const FALLBACK_WIDE_RATIO: f32 = 1.15;

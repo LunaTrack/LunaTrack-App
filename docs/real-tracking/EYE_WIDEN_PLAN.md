@@ -1,4 +1,4 @@
-# Eye widen and look-down lid plan (W0-W4b done; W4c next)
+# Eye widen and look-down lid plan (W0-W4c done; W4d next)
 
 ## Context
 
@@ -323,6 +323,31 @@ Plan:
 - A measured wide level below 1.05 times open is raised to 1.05 (in the engine too), so a failed wide phase can't
   shrink the widen span to nothing.
 - Fail or note when closed isn't clearly below open (a missed closure).
+
+#### W4c done (2026-12-06)
+
+- Eyelid job (`jobs.rs`): countdown 10 s with every step in its hint, then keep open, close and open wide 5 s each;
+  1.5 s settle at the start of each window (open too); closed level from the 2 s after the settle; fails when closed
+  is above 0.6 of open; wide accepted from 1.05 times open (`MIN_WIDE_RATIO`, `params.rs`), and the engine ignores a
+  stored wide level below that for the fallback.
+- Lid model (`lid.rs`, user decision 2026-12-06: separate slopes): `1 + up·gy⁺ + down·gy⁻ + upSquared·gy² +
+  side·gx`, flat below `downReach` (2nd percentile of the fit's gaze). Old models: `down` absent → `up` both ways,
+  no reach. The fit drops the y² term (it traded off against the slopes), balances 0.25-wide vertical bins (weight
+  capped at 5), and the ridge is 0.001 (0.02 shrank a slope by about a tenth). `down` limit 0.8. The rescale floor
+  went from 0.5 to 0.3 of the span: the lowest dot needs 0.46.
+- Frontend: mock phases, overlay strings (the countdown hint carries all steps), `LidByGaze` type.
+- Replay of the `2_*` clips with a model fitted from straight, up and lowest-dot relaxed (up 0.21, down 0.48, reach
+  −0.69; side kept from the saved model since these clips barely move in x), `--lid 0.199,0.4746,0.539`, dead zone
+  0.25, p50:
+
+| Clip | Factor | Lid | Widen (p98) |
+|---|---|---|---|
+| straight relaxed | 1.01 | 0.98 | 0 (0.13) |
+| up relaxed | 1.11 | 1.00 | 0 (0.03) |
+| lowest dot relaxed | 0.71 | 0.92 (was 0.65) | 0 (0.00) |
+| fully down relaxed | 1.00 (no held gaze in the clip) | 0.37 | 0 |
+| straight wide | 0.89 | 1.00 | 1.00 |
+| closed | — | 0.00 | 0 |
 
 ### W4d. VR overlay for the eyelid job
 
