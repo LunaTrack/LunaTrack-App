@@ -19,6 +19,13 @@ describe('avatarPose', () => {
         expect(Object.fromEntries(shapes)).toEqual({ eyeblinkleft: 0.25, eyeblinkright: 0, eyesquintright: 0.3 })
     })
 
+    // Property: the widen goes to the eye-wide shape of its side, and the lid stays a blink.
+    it('shows the eye widen', () => {
+        const { shapes } = poseOf({ LeftEyeLid: 1, LeftEyeWiden: 0.6, RightEyeWiden: 1.4 })
+
+        expect(Object.fromEntries(shapes)).toEqual({ eyeblinkleft: 0, eyewideleft: 0.6, eyewideright: 1 })
+    })
+
     // Property: the brow shows both of its directions around rest, per side.
     it('shows a raised and a lowered brow', () => {
         const { shapes } = poseOf({ LeftEyeBrow: 0.8, RightEyeBrow: -0.4 })

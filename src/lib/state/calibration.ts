@@ -37,11 +37,16 @@ export const DEFAULT_EYE: EyeSettings = {
     gazeMode: 'independent',
     dominantEye: 'left',
     divergenceClamp: { enabled: true, maxConvergeX: 0.5, maxGapY: 0.15 },
-    gazeFullScaleDeg: 30
+    gazeFullScaleDeg: 30,
+    widen: true,
+    widenDeadZone: 0.25
 }
 
 /** Range of the gaze full scale, in degrees (mirrors `GAZE_FULL_SCALE_RANGE` in crates/calib). */
 export const GAZE_FULL_SCALE_RANGE: [number, number] = [10, 60]
+
+/** Range of the widen dead zone, as a share of the open-to-wide span (mirrors `WIDEN_DEAD_ZONE_RANGE` in crates/calib). */
+export const WIDEN_DEAD_ZONE_RANGE: [number, number] = [0, 0.8]
 
 /** Max divergence of a fresh item: off, at 0.3 (mirrors `MaxDivergence::default` in crates/calib). */
 export const DEFAULT_MAX_DIVERGENCE: MaxDivergence = { enabled: false, value: 0.3 }
@@ -78,7 +83,10 @@ export function normalizeEye(eye: EyeSettings): EyeSettings {
     return {
         ...eye,
         divergenceClamp: clampSettings,
-        gazeFullScaleDeg: inRange(eye.gazeFullScaleDeg, GAZE_FULL_SCALE_RANGE, DEFAULT_EYE.gazeFullScaleDeg)
+        gazeFullScaleDeg: inRange(eye.gazeFullScaleDeg, GAZE_FULL_SCALE_RANGE, DEFAULT_EYE.gazeFullScaleDeg),
+        // Settings saved before the widen existed lack both fields.
+        widen: eye.widen ?? DEFAULT_EYE.widen,
+        widenDeadZone: inRange(eye.widenDeadZone ?? NaN, WIDEN_DEAD_ZONE_RANGE, DEFAULT_EYE.widenDeadZone)
     }
 }
 
@@ -237,7 +245,8 @@ export function defaultCalibration(layout: Layout): Calibration {
 
             for (const side of item.sides) {
                 const axes: Record<string, AxisParams> = {}
-                for (const axis of item.axes) axes[axis.id] = defaultAxisParams(axis.domain)
+                // A derived axis runs on its source's calibration and has none (as in the backend).
+                for (const axis of item.axes) if (!axis.derived) axes[axis.id] = defaultAxisParams(axis.domain)
 
                 sides[side.id] = { mode: 'simple', axes }
             }

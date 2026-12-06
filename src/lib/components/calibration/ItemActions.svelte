@@ -286,7 +286,12 @@
             <!-- Every automatic job reports here; a recenter reports as a toast instead -->
             {#if lastJob && lastJob.kind !== 'recenter'}
                 <p class="result" class:problem={!lastJob.ok} role={lastJob.ok ? undefined : 'alert'}>
-                    {lastJob.ok ? m.calib_job_done() : (lastJob.message ?? m.calib_job_failed())}
+                    <!-- A success can carry a note, such as an eye that didn't open wide -->
+                    {#if lastJob.ok}
+                        {lastJob.message ? m.calib_job_done_note({ note: lastJob.message }) : m.calib_job_done()}
+                    {:else}
+                        {lastJob.message ?? m.calib_job_failed()}
+                    {/if}
                 </p>
             {/if}
         </div>

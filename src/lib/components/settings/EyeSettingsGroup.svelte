@@ -1,6 +1,7 @@
 <script lang="ts">
     import type { DivergenceClamp, EyeSettings, EyeSide, GazeMode } from '$lib/api/types'
     import { m } from '$lib/paraglide/messages'
+    import { WIDEN_DEAD_ZONE_RANGE } from '$lib/state/calibration'
     import { calibration } from '$lib/state/calibration.svelte'
     import { Segmented, Switch, ValueSlider } from '$lib/ui'
     import SettingBlock from './SettingBlock.svelte'
@@ -45,6 +46,13 @@
 
     function setDominantEye(side: string) {
         void change({ dominantEye: side as EyeSide })
+    }
+
+    /** Show one step of a dead zone drag at once, without saving it; the slider works in percent. */
+    function previewDeadZone(percent: number) {
+        if (!eye) return
+
+        calibration.preview({ kind: 'eye', eye: { ...eye, widenDeadZone: percent / 100 } }, message => (error = message))
     }
 </script>
 
@@ -141,6 +149,31 @@
                     />
                 {/snippet}
             </SettingRow>
+        </SettingBlock>
+
+        <SettingBlock>
+            <SettingRow label={m.settings_eye_widen()} hint={m.settings_eye_widen_hint()}>
+                {#snippet children({ labelId })}
+                    <Switch checked={eye.widen} aria-labelledby={labelId} onCheckedChange={widen => change({ widen })} />
+                {/snippet}
+            </SettingRow>
+
+            {#if eye.widen}
+                <SettingRow label={m.settings_eye_widen_dead_zone()} hint={m.settings_eye_widen_dead_zone_hint()}>
+                    {#snippet children()}
+                        <ValueSlider
+                            value={Math.round(eye.widenDeadZone * 100)}
+                            min={WIDEN_DEAD_ZONE_RANGE[0] * 100}
+                            max={WIDEN_DEAD_ZONE_RANGE[1] * 100}
+                            step={5}
+                            suffix="%"
+                            aria-label={m.settings_eye_widen_dead_zone()}
+                            onInput={previewDeadZone}
+                            onCommit={percent => change({ widenDeadZone: percent / 100 })}
+                        />
+                    {/snippet}
+                </SettingRow>
+            {/if}
         </SettingBlock>
 
         <SettingBlock>

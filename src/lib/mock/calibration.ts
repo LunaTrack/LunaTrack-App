@@ -202,6 +202,16 @@ function runAxis(raw: number, domain: Domain, params: AxisParams, centerable: bo
 }
 
 /**
+ * A derived axis' output: the engine's value at every stage, since it has no map of its own.
+ *
+ * @param value The value, 0 to 1.
+ * @param id The axis id.
+ */
+function derivedAxis(value: number, id: string): AxisOutput {
+    return { axis: id, raw: value, corrected: value, centered: value, mapped: value, value, final: value, active: true }
+}
+
+/**
  * Handlers for every calibration command of the fake backend. Each call makes an independent mock state.
  * Live snapshots are only pushed while an item is watched.
  */
@@ -232,7 +242,8 @@ export function createCalibrationHandlers(): Record<string, (args: Args) => unkn
             plan = [
                 { phase: 'countdown', ms: 2000 },
                 { phase: 'keepOpen', ms: 3000 },
-                { phase: 'closeEyes', ms: 3000 }
+                { phase: 'closeEyes', ms: 3000 },
+                { phase: 'openWide', ms: 3000 }
             ]
         }
         if (kind === 'expression') plan = [{ phase: 'recording', ms: 8000 }]
@@ -303,6 +314,9 @@ export function createCalibrationHandlers(): Record<string, (args: Args) => unkn
                     const wave = Math.sin(t * (0.6 + 0.35 * a) + s * 0.8 + a * 1.3)
                     const raw = axis.domain === 'unit' ? 0.5 + 0.5 * wave : wave
                     const params = calibration.items[item.id].sides[side.id].axes[axis.id]
+
+                    // A derived axis (the widen) has no calibration; it rises only near the top of its wave
+                    if (axis.derived || !params) return derivedAxis(Math.max(0, wave * 2 - 1), axis.id)
 
                     return runAxis(raw, axis.domain, params, axis.centerable, axis.id)
                 })

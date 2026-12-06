@@ -346,7 +346,9 @@ When a job succeeds:
 
 A failed job changes nothing. `cancel_calibration_job` drops the running job without changing anything. `undo_calibration_job` restores the item to its calibration before the last job. Any edit of the item (axis, mode, sync, reset) drops its undo snapshot.
 
-The look-around job is the one full-window moment of the UI: `AutoCalibrateOverlay` covers the window while it runs, with a countdown and Cancel (Escape also cancels).
+The look-around job is the one full-window moment of the UI: `AutoCalibrateOverlay` covers the window while it runs, with a countdown and Cancel (Escape also cancels). In the eyelid job a beep marks the start of `closeEyes` and of `openWide`, since closed eyes can't read the screen, and another the end. A success with a note shows "Calibrated, but" and the note under the item's actions.
+
+On the calibration page a derived axis (the widen) shows a read-only meter of the value it sends, with no range, copy or reset; Advanced leaves it out. Its two settings are in Settings, eye group: "Eye widen" and "Widen dead zone" (0 to 80%).
 
 #### Eyelid open level by gaze
 

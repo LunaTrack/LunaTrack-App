@@ -48,6 +48,9 @@
         if (job.kind === 'eyelid' && job.phase === 'closeEyes') {
             return { title: m.calib_auto_eyelid_close_title(), hint: m.calib_auto_eyelid_close_hint() }
         }
+        if (job.kind === 'eyelid' && job.phase === 'openWide') {
+            return { title: m.calib_auto_eyelid_wide_title(), hint: m.calib_auto_eyelid_wide_hint() }
+        }
 
         return {
             title: m.calib_look_around_title(),
@@ -84,14 +87,15 @@
     const seconds = $derived(job ? Math.max(0, Math.ceil(left / 1000)) : 0)
     const progress = $derived(job && total > 0 ? 1 - left / total : 0)
 
-    // Eyes closed cannot read the screen, so a beep marks the start of the closing
-    let closing = false
+    // Eyes closed cannot read the screen, so a beep marks the start of the closing, and another the start of the
+    // opening wide
+    let cuePhase: string | null = null
 
     $effect(() => {
-        const now = job?.kind === 'eyelid' && job.phase === 'closeEyes'
+        const now = job?.kind === 'eyelid' && (job.phase === 'closeEyes' || job.phase === 'openWide') ? job.phase : null
 
-        if (now && !closing) beep()
-        closing = now
+        if (now && now !== cuePhase) beep()
+        cuePhase = now
     })
 
     // A beep marks the end of an eyelid job too; a cancelled job leaves no result, so it stays silent

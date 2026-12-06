@@ -130,7 +130,9 @@ describe('applyEdit', () => {
             gazeMode: 'dominant',
             dominantEye: 'right',
             divergenceClamp: { enabled: false, maxConvergeX: 5, maxGapY: Number.NaN },
-            gazeFullScaleDeg: 90
+            gazeFullScaleDeg: 90,
+            widen: false,
+            widenDeadZone: 0.95
         }
         const next = applyEdit(base, { kind: 'eye', eye })
 
@@ -142,6 +144,8 @@ describe('applyEdit', () => {
             maxGapY: DEFAULT_EYE.divergenceClamp.maxGapY
         })
         expect(next.eye.gazeFullScaleDeg).toBe(60)
+        expect(next.eye.widen).toBe(false)
+        expect(next.eye.widenDeadZone).toBe(0.8)
         expect(base.eye).toEqual(DEFAULT_EYE)
     })
 
@@ -207,6 +211,20 @@ describe('defaults of the eyes and divergence', () => {
         })
 
         expect(clamp.divergenceClamp).toEqual({ enabled: true, maxConvergeX: 0, maxGapY: 0.7 })
+
+        // Settings saved before the widen existed get its defaults; a non-finite dead zone too.
+        const { widen, widenDeadZone, ...old } = DEFAULT_EYE
+        expect(widen && widenDeadZone).toBeTruthy()
+        expect(normalizeEye(old as EyeSettings)).toEqual(DEFAULT_EYE)
+        expect(normalizeEye({ ...DEFAULT_EYE, widenDeadZone: Number.NaN }).widenDeadZone).toBe(0.25)
+    })
+
+    it('gives a derived axis no calibration, like the backend', () => {
+        // The eyelid's widen runs on the openness' calibration.
+        const sides = defaultCalibration(layout).items.eyelid.sides
+
+        expect(sides.left.axes.openness).toBeDefined()
+        expect(sides.left.axes.widen).toBeUndefined()
     })
 })
 

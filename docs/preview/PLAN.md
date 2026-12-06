@@ -52,7 +52,7 @@ VRCFT-Babble module 4.0.0, from a static read of its assembly:
 |---|---|
 | `/LeftEyeLid` | eye openness |
 | `/LeftEyeSquint` | `EyeSquintLeft` |
-| `/LeftEyeWiden` | `EyeWideLeft` (the app does not send it) |
+| `/LeftEyeWiden` | `EyeWideLeft` (the eyelid's derived widen) |
 | `/LeftEyeBrow` | `BrowLowererLeft`, unscaled |
 
 The right and combined addresses follow the same pattern. The module's only brow inputs are the `EyeBrow`
@@ -65,6 +65,7 @@ addresses: **it has no input for a raised brow.** Version 3.1.0 ignores the brow
 | face addresses | the shape key of the same name, ignoring case |
 | `EyeLid` | `eyeBlink = 1 - v` |
 | `EyeSquint` | `eyeSquint = v` |
+| `EyeWiden` | `eyeWide = v` |
 | `EyeBrow` | signed, rest 0. Up: `browOuterUp = v`, `browInnerUp` = mean of both sides. Down: `browDown = -v` |
 | `EyeX`, `EyeY` | eye bones only, per eye, at `v * gazeFullScaleDeg`. The `eyeLook*` shapes stay at 0 |
 
@@ -75,5 +76,5 @@ addresses: **it has no input for a raised brow.** Version 3.1.0 ignores the brow
    can't reach this receiver.
 2. **Brow calibration assumed one direction.** Fixed with 1.
 3. **NEXT widening is lost after eyelid calibration.** Openness 1 is the normal open eye, so anything wider is clipped
-   and nothing is sent on `EyeWiden`. This matches the earlier decision not to emulate widening; listed for
-   completeness. Before calibration a normal open eye reads about 0.75. Not changed.
+   and nothing is sent on `EyeWiden`. Fixed on `feature/eye-widen` for NEXT and LEAP: the eyelid has a derived widen
+   axis sent on `EyeWiden` (`real-tracking/EYE_WIDEN_PLAN.md`, `calibration.md` section 5.3, eye widen).

@@ -1,4 +1,4 @@
-# Eye widen and look-down lid plan (W0-W3 done; W4 next)
+# Eye widen and look-down lid plan (W0-W4 done; W5 next)
 
 ## Context
 
@@ -241,6 +241,22 @@ All acceptance checks pass. Blinks are unchanged (the openness path is untouched
   `en.json` / `ko.json`.
 - Preview (`src/lib/avatar/mapping.ts`): add `Widen` to `EYE_NAME` (`:26`) and map `eyewide{left,right} =
   weight(widen)`; confirm the VRM's eye-wide shape key names. Tests in `mapping.test.ts`.
+
+#### W4 done (2026-12-06)
+
+- Types (`src/lib/api/types.ts`): `Axis.derived`, `SideCalib.wide`, `EyeSettings.widen`/`widenDeadZone`,
+  `JobPhase` `openWide`, the outcome message on success. State: `DEFAULT_EYE`, `WIDEN_DEAD_ZONE_RANGE`,
+  `normalizeEye` (old settings get the defaults), `defaultCalibration` gives a derived axis no params. The mock runs
+  the open-wide phase and sends a widen value.
+- Calibration page (`SideSection.svelte`): the widen row is a read-only meter of the sent value (its grey lane shows the
+  same value, since its raw is the lid's), with no range chip, copy or reset. Advanced skips it (no params).
+- Overlay: `openWide` title and hint; a beep on entering `closeEyes` and `openWide`; hints rewritten for the four
+  steps. `ItemActions` shows "Calibrated, but <note>" for a success with a note. Only `en.json` exists with
+  strings (`ko.json` is empty), so no Korean strings were added.
+- Settings (`EyeSettingsGroup.svelte`): "Eye widen" switch and "Widen dead zone" slider (0–80%, step 5, previewed
+  while dragged); the slider hides while the widen is off.
+- Preview (`src/lib/avatar/mapping.ts`): `EyeWiden` → `eyeWide{left,right}` (the VRM has `eyeWideLeft`/`Right`).
+- Tests: state (defaults, old settings, derived axis without params), mapping (widen shape).
 
 ### W5. Docs and live test
 - Docs: `docs/calibration.md` (eyelid job with the wide phase; widen axis and the derived flag; lid model section
