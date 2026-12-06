@@ -1,4 +1,4 @@
-# Eye widen and look-down lid plan (W0 done; W1 next)
+# Eye widen and look-down lid plan (W0, W1 done; W2 next)
 
 ## Context
 
@@ -83,6 +83,43 @@ Extend `crates/tracking/examples/replay_eval.rs` (keep its current output):
 - `--csv <file>`: per-frame `t, raw gaze x/y, raw lid, mapped gaze x/y, lid factor, final lid, widen`.
 - Run A–E2 with the user's `calibration.json` (read-only copy) and `--lid 0.145,0.5825,0.666` as the **baseline**;
   record the table in the plan doc.
+- `--dead-zone` (default 0.25): until W3 the tool prints a widen **estimate**,
+  `smoothstep(1 + dz·(W − 1), W, value)` on the filtered, unclamped mapped openness, with `W = (wide − closed) /
+  (open − closed)` (fallback `wide = open + 0.2·(open − closed)`). The lid factor is read back from the engine's
+  moved sample (`centered`).
+
+#### W1 baseline (2026-12-06, done)
+
+Saved calibration (left gaze: Graph mode, gaze fit on, curve ends at y = −0.927 for centered −1) with
+`--lid 0.145,0.5825,0.666 --dead-zone 0.25` (widen from 1.048 to 1.191 mapped). Medians (p50):
+
+| Clip | Raw gaze y | Mapped gaze y | Lid factor | Lid value (unclamped) | Lid final | Widen est. |
+|---|---|---|---|---|---|---|
+| A relaxed straight | 0.19 | 0.10 | 1.020 | 0.974 | 0.974 | 0.00 |
+| B wide straight | 0.15 | 0.02 | 1.007 | 1.181 | 1.000 | 0.99 |
+| C relaxed up | 0.39 | 0.55 | 1.075 | 0.981 | 0.981 | 0.00 |
+| D wide fully down | −0.36 | −0.927 (pinned) | 0.712 | 1.805 | 1.000 | 1.00 |
+| E relaxed lowest dot | −0.07 | −0.67 | 0.813 | 1.098 | 1.000 | **0.28** |
+| E2 relaxed fully down | −0.24 | −0.90 (p25 pinned at −0.927) | **1.000** | 0.392 | 0.392 | 0.00 |
+
+Findings that shape W2:
+1. **Held gaze freezes when looking down.** `update_lid_stage` only updates an eye's held gaze while its openness
+   is ≥ `LID_OPEN_ENOUGH` (0.6, `engine.rs:36`), and it judges that on the *uncorrected* openness. Looking fully
+   down drops the uncorrected lid below 0.6 (E2: 0.39), so the held gaze never reaches the down position and the
+   correction can't apply (factor stays 1 in E2; live, it would stay at the last open-enough gaze). The gate must
+   use the openness corrected at the current gaze (or the gaze quality gate) instead.
+2. **The mapped gaze saturates before the lid stops dropping.** The Graph curve pins at −0.927, so D (raw −0.36) and
+   E2 (raw −0.24) both read ≈ −0.93 while their relaxed lids differ a lot. The lid model's input must be the gaze
+   before the curve and clamp (the corrected, centered gaze, scaled like the simple map, unclamped), not the final
+   mapped value.
+3. **The quadratic over-corrects mid-down and can't reach full-down.** At E (mapped −0.67) the factor needed is
+   ≈ 0.87 but the model gives 0.81 (lid 1.10, false widen 0.28); at E2 it needs ≈ 0.39. The drop is steep near
+   full-down, so the down side needs a shape that stays near 1 at moderate down and falls fast at the end (the
+   asymmetric quadratic, or a piecewise-linear curve over the unclamped gaze; choose by fitting the W1 CSVs).
+4. Straight and up are fine already: A 0.974, C 0.981; B widen 0.99.
+
+CSV columns (for fitting in W2): `t_s, side, raw_gaze_x, raw_gaze_y, raw_lid, gaze_x, gaze_y, lid_moved,
+lid_factor, lid_value, lid_final, widen`.
 
 ### W2. Lid-by-gaze model for looking down (`crates/calib/src/lid.rs`, `jobs.rs`, `src-tauri/src/steamvr.rs`)
 - Model: split vertical gaze into up and down parts so each side gets its own slope and curve:

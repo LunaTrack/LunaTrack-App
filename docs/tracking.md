@@ -199,7 +199,14 @@ For tuning, developer mode can record the raw 224 frames before the crop (`recor
 
   ```text
   cargo run --release -p tracking --example replay_eval -- <recording.ltrec> <model.onnx> [--kind leap|next] [--full] [--dml]
+      [--calibration <calibration.json>] [--lid closed,open[,wide]] [--dead-zone 0.25] [--csv <out.csv>]
   ```
+
+  With `--calibration` the values also run through the calibration engine, at the recorded
+  times and with only the recorded eyes active, and it prints the mapped gaze, the lid's gaze
+  factor, the lid before and after the clamp, and an eye widen estimate. `--lid` replaces both
+  eyelid sides' range (Simple mode), so a stale saved range doesn't skew the numbers; `--csv`
+  writes one row per eye frame.
 
 ### Timing and missing cameras
 
