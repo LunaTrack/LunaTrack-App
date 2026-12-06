@@ -132,7 +132,8 @@ is hidden; Cancel takes it down at once.
 
 - **Recenter** (the gaze's Recenter button while SteamVR is connected): over the scene,
   with no backdrop. A dot straight ahead with a 40° ring that closes onto it over 0.75 s,
-  then the 0.25 s the recenter averages.
+  then the 0.25 s the recenter averages. Each eye's gaze is centered on that eye's angle
+  to the dot at 2 m, from the eye positions SteamVR reports, as the dots are.
 - **Auto calibrate**: one `Show::Chain` on the backdrop, after a 10 s lead-in. During
   the lead-in the backdrop shows, without a dot, the title `AUTO CALIBRATION` in
   `--star`, three lines of what to do in `--moon` (keep the head still, follow the dot
@@ -141,7 +142,7 @@ is hidden; Cancel takes it down at once.
   shown or hidden after that (`Vr::load_image`, `Vr::place_image`), so the count
   changes on time; the text goes when the first recenter begins. The quick recenter has
   no intro.
-  - recenter (2 s, the same large ring);
+  - recenter (2 s, the same large ring), on each eye's angle as above;
   - look-around: `Sweep`, one dot that spirals out from the middle over the first 20%
     of the time (at most 4 s), circles at the gaze full scale on both axes (a turn per
     6 s, about 25°/s at 30°), and spirals back. Reaching the full scale makes the
@@ -150,8 +151,7 @@ is hidden; Cancel takes it down at once.
   - the 13 dots from the middle, each captured in its Capture phase. Each eye's target
     is its own angle to the dot at 2 m, from the eye positions SteamVR reports (read
     again on IPD changes and every second);
-  - recenter (2 s), the dot gliding back from the last dot while the ring closes;
-  - the check: five dots from the middle with the same choreography, at random places
+  - the check: five dots from the last of the 13 with the same choreography, at random places
     within ±22° by ±16° and at least 8° apart (a new draw each run), each eye's target
     worked out as for the 13 dots.
 

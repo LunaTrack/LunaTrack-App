@@ -217,6 +217,51 @@ impl AxisParams {
         }
     }
 
+    /// The centered value that the map, before the clamp, turns into `output`: where a
+    /// recenter has to put the input for the output to read `output` there.
+    ///
+    /// A Graph curve needn't pass through 0, so centering on 0 alone isn't enough.
+    /// An output the curve can't reach gives the nearest end; a flat stretch at
+    /// `output` gives its middle.
+    pub fn centered_for(&self, domain: Domain, mode: MapMode, output: f32) -> f32 {
+        let [lo, hi] = self.range;
+
+        match mode {
+            MapMode::Simple => match domain {
+                Domain::Unit => lo + output * (hi - lo),
+                Domain::Signed if output >= 0.0 => output * hi,
+                Domain::Signed => output * -lo,
+            },
+            MapMode::Graph => {
+                let (Some(first), Some(last)) = (self.curve.first(), self.curve.last()) else {
+                    return output;
+                };
+                let curve = MonotoneCubic::new(&self.curve);
+
+                // The curve rises, so halving finds where it crosses `output`: from
+                // the left with `below_too` off, from the right with it on.
+                let crossing = |below_too: bool| {
+                    let (mut left, mut right) = (first.x, last.x);
+
+                    for _ in 0..40 {
+                        let middle = (left + right) / 2.0;
+                        let value = curve.eval(middle);
+
+                        if value < output || (below_too && value == output) {
+                            left = middle;
+                        } else {
+                            right = middle;
+                        }
+                    }
+
+                    (left + right) / 2.0
+                };
+
+                (crossing(false) + crossing(true)) / 2.0
+            }
+        }
+    }
+
     /// Clamps a mapped value to the output bounds.
     pub fn clamp_output(&self, mapped: f32) -> f32 {
         mapped.clamp(self.clamp[0], self.clamp[1])
