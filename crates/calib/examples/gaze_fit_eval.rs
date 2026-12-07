@@ -173,14 +173,15 @@ fn read_run(path: &Path) -> Result<GazeRun, String> {
 
 /// Prints one eye's report; returns each model's leave-one-out RMS.
 fn report_eye(eye: &EyeRun, full_scale_deg: f32, models: &[Model]) -> Vec<Option<f32>> {
-    // A precise recenter's record has no fit dots; it is kept for the drift between
-    // runs, which this report doesn't cover.
+    // A precise recenter's record has no fit dots, only the five it moved the center
+    // by; what each still misses after the move shows how well the fit holds there.
     if eye.dots.is_empty() && !eye.recenter.is_empty() {
         println!(
             "--- {} eye: a precise recenter, {} dots",
             eye.side,
             eye.recenter.len()
         );
+        report_recenter(eye, full_scale_deg);
         return vec![None; models.len()];
     }
 
@@ -398,6 +399,45 @@ fn report_lid(rows: &[([f32; 2], [f32; 2], Option<f32>)]) {
         correlation(&dy, &lid_left),
         with_lid.len()
     );
+}
+
+/// Each precise recenter dot's miss in degrees under the fit, curves and center the
+/// recenter left, as the engine maps the gaze: the curve of the fit's output minus
+/// the center.
+fn report_recenter(eye: &EyeRun, full_scale_deg: f32) {
+    let (Some(fit), Some(curves)) = (eye.fit, eye.curves.as_ref()) else {
+        println!("no fit and curves in the record");
+        return;
+    };
+    let curves = curves.clone().map(|points| MonotoneCubic::new(&points));
+    let deg = |value: f32| value * full_scale_deg;
+
+    println!(
+        "{:>16} {:>8} {:>8} {:>8}",
+        "target (deg)", "dx", "dy", "miss"
+    );
+    for record in &eye.recenter {
+        let Some(raw) = record.raw else {
+            println!(
+                "{:>7.1} {:>7.1}  unusable",
+                deg(record.target[0]),
+                deg(record.target[1])
+            );
+            continue;
+        };
+        let u = fit.apply(raw);
+        let got = [0, 1].map(|axis| curves[axis].eval(u[axis] - eye.center[axis]));
+        let m = [0, 1].map(|axis| deg(got[axis] - record.target[axis]));
+
+        println!(
+            "{:>7.1} {:>7.1}  {:>8.2} {:>8.2} {:>8.2}",
+            deg(record.target[0]),
+            deg(record.target[1]),
+            m[0],
+            m[1],
+            m[0].hypot(m[1])
+        );
+    }
 }
 
 /// The usable dots of `records` as fit samples.
