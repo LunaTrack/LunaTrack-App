@@ -162,6 +162,23 @@ whole groups, never single buttons:
 Each group gets a small label or a divider. The fit and check lines stay under the groups. The user reviews the
 layout visually.
 
+### G5 result: two precise recenters after re-wearing (2026-12-07)
+Two precise recenters on run 4's fit, after the headset was put back on. Miss per dot (deg) after the offset-only
+move, in the order center, top left, top right, bottom right, bottom left; `gaze_fit_eval` fits each model on run 4:
+
+| Model | Recenter 1 | RMS | Recenter 2 | RMS |
+| --- | --- | --- | --- | --- |
+| current (stage A + curves) | 0.67 0.44 2.02 1.69 0.63 | 1.26 | 1.42 0.78 1.36 2.08 1.00 | 1.40 |
+| stage A terms, no curves | 0.62 0.33 1.23 2.28 1.08 | 1.29 | 0.44 1.16 1.16 2.61 1.56 | 1.56 |
+| second order, no curves | 1.50 2.02 3.65 2.57 2.68 | 2.59 | 1.84 1.33 2.94 2.40 2.02 | 2.18 |
+
+- The right corners miss inward in y both times (top right reads low, bottom right high): the right side is squeezed
+  1.5-2° vertically. The left corners are near 1°.
+- The second-order fit from run 4 does not fix it and is worse on every dot set: the squeeze is a change of shape
+  after re-wearing, which no form of the old fit carries. Only a new dot fit can follow it.
+- Within one wearing the second order still cuts leave-one-out RMS from 3.53 to 2.77° (mean of runs 1-4, mostly the
+  edges), but not on run 4 (3.43 vs 3.45), and its check median is better on runs 2-3 and worse on 1 and 4.
+
 ### Later
 - **G6:** the second-order stage A (`x²`, `y²`, `x²·y`; clamped extrapolation, centered features, a 4-term fallback,
   new fields that default to 0). It goes into `gaze_fit_eval` as a model first.

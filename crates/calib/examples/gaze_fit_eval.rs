@@ -29,7 +29,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use calib::gaze_fit::{self, EyeFit};
-use calib::{DotRecord, DotSample, EyeRun, GazeRun, MonotoneCubic};
+use calib::{AxisParams, Domain, DotRecord, DotSample, EyeRun, GazeRun, MapMode, MonotoneCubic};
 
 /// Number of dots before the half-way corners.
 const BASE_DOTS: usize = 13;
@@ -58,10 +58,95 @@ struct Fitted {
 
 /// The models compared. The first is the app's.
 fn models() -> Vec<Model> {
-    vec![Model {
-        name: "current (stage A + curves)",
-        fit: fit_current,
-    }]
+    vec![
+        Model {
+            name: "current (stage A + curves)",
+            fit: fit_current,
+        },
+        Model {
+            name: "stage A terms, no curves",
+            fit: fit_linear,
+        },
+        Model {
+            name: "second order, no curves",
+            fit: fit_second_order,
+        },
+    ]
+}
+
+/// Stage A's terms (`x, y, xy, 1`) by least squares, without the curves: the
+/// baseline the second-order terms are judged against.
+fn fit_linear(dots: &[DotSample], full_scale_deg: f32) -> Option<Fitted> {
+    fit_terms::<4>(dots, full_scale_deg, |x, y| [x, y, x * y, 1.0])
+}
+
+/// Stage A's terms plus `x², y², x²·y`: a gain that changes along x, and a row
+/// that bends.
+fn fit_second_order(dots: &[DotSample], full_scale_deg: f32) -> Option<Fitted> {
+    fit_terms::<7>(dots, full_scale_deg, |x, y| {
+        [x, y, x * y, 1.0, x * x, y * y, x * x * y]
+    })
+}
+
+/// A least-squares map per output axis on `terms` of the raw gaze, centered and
+/// scaled on the dots so the squares stay well conditioned.
+fn fit_terms<const N: usize>(
+    dots: &[DotSample],
+    full_scale_deg: f32,
+    terms: fn(f64, f64) -> [f64; N],
+) -> Option<Fitted> {
+    if dots.len() < N + 1 {
+        return None;
+    }
+
+    let count = dots.len() as f64;
+    let mean =
+        [0, 1].map(|axis| dots.iter().map(|dot| f64::from(dot.raw[axis])).sum::<f64>() / count);
+    let scale = [0, 1].map(|axis| {
+        let variance = dots
+            .iter()
+            .map(|dot| (f64::from(dot.raw[axis]) - mean[axis]).powi(2))
+            .sum::<f64>()
+            / count;
+        variance.sqrt().max(1e-6)
+    });
+    let features = move |raw: [f32; 2]| {
+        let [x, y] = [0, 1].map(|axis| (f64::from(raw[axis]) - mean[axis]) / scale[axis]);
+        terms(x, y)
+    };
+
+    let mut weights = [[0.0; N]; 2];
+    for (axis, weight) in weights.iter_mut().enumerate() {
+        let mut a = [[0.0; N]; N];
+        let mut b = [0.0; N];
+        for dot in dots {
+            let f = features(dot.raw);
+            for row in 0..N {
+                for col in 0..N {
+                    a[row][col] += f[row] * f[col];
+                }
+                b[row] += f[row] * f64::from(dot.target[axis]);
+            }
+        }
+        *weight = calib::lid::solve(a, b)?;
+    }
+
+    let predict = move |raw: [f32; 2]| {
+        let f = features(raw);
+        weights.map(|weight| weight.iter().zip(f).map(|(w, v)| w * v).sum::<f64>() as f32)
+    };
+    let misses: Vec<f32> = dots
+        .iter()
+        .map(|dot| {
+            let got = predict(dot.raw);
+            (got[0] - dot.target[0]).hypot(got[1] - dot.target[1])
+        })
+        .collect();
+
+    Some(Fitted {
+        predict: Box::new(predict),
+        rms_deg: rms(&misses) * full_scale_deg,
+    })
 }
 
 /// The app's fit: stage A, then the per-axis curves.
@@ -104,6 +189,7 @@ fn main() {
 
     let models = models();
     let mut summary: Vec<(String, Vec<Option<f32>>)> = Vec::new();
+    let mut last_dots: Vec<(String, Vec<DotSample>)> = Vec::new();
 
     for file in files {
         let run = match read_run(&file) {
@@ -123,8 +209,18 @@ fn main() {
         );
 
         for eye in &run.eyes {
+            if eye.dots.is_empty() {
+                let base = last_dots.iter().find(|(side, _)| *side == eye.side);
+                if let Some((_, dots)) = base {
+                    report_recenter_models(eye, dots, run.full_scale_deg, &models);
+                }
+                continue;
+            }
+
             let loo = report_eye(eye, run.full_scale_deg, &models);
             summary.push((format!("{name} {}", eye.side), loo));
+            last_dots.retain(|(side, _)| *side != eye.side);
+            last_dots.push((eye.side.clone(), samples(&eye.dots)));
         }
         println!();
     }
@@ -438,6 +534,82 @@ fn report_recenter(eye: &EyeRun, full_scale_deg: f32) {
             m[0].hypot(m[1])
         );
     }
+}
+
+/// A precise recenter's dots through each model fitted on the last dot run before
+/// it, after the offset-only recenter. What is left is the map's shape against the
+/// eye now. The current model moves its center before the curves, as the app does;
+/// the others have no curves, so their map shifts by the mean miss.
+fn report_recenter_models(eye: &EyeRun, base: &[DotSample], full_scale_deg: f32, models: &[Model]) {
+    let dots = samples(&eye.recenter);
+    if dots.is_empty() {
+        return;
+    }
+    let deg = |value: f32| value * full_scale_deg;
+
+    println!("fits on the last dot run, then the offset-only recenter (miss per dot, deg):");
+    if let Some(left) = app_recenter(base, &dots, full_scale_deg) {
+        let cells: Vec<String> = left.iter().map(|value| format!("{value:5.2}")).collect();
+        println!(
+            "{:32} {}  rms {:.2}",
+            models[0].name,
+            cells.join(" "),
+            rms(&left)
+        );
+    }
+    for model in &models[1..] {
+        let Some(fitted) = (model.fit)(base, full_scale_deg) else {
+            continue;
+        };
+        let misses: Vec<[f32; 2]> = dots
+            .iter()
+            .filter_map(|dot| miss(&fitted.predict, dot))
+            .collect();
+        let offset = [0, 1].map(|axis| mean(misses.iter().map(|m| m[axis])));
+        let left: Vec<f32> = misses
+            .iter()
+            .map(|m| deg(m[0] - offset[0]).hypot(deg(m[1] - offset[1])))
+            .collect();
+        let cells: Vec<String> = left.iter().map(|value| format!("{value:5.2}")).collect();
+
+        println!(
+            "{:32} {}  rms {:.2}",
+            model.name,
+            cells.join(" "),
+            rms(&left)
+        );
+    }
+}
+
+/// The current fit on `base`, recentered on `dots` as the precise recenter does:
+/// the center is the mean of stage A's output minus what reads each target through
+/// the curves. Returns each dot's miss in degrees.
+fn app_recenter(base: &[DotSample], dots: &[DotSample], full_scale_deg: f32) -> Option<Vec<f32>> {
+    let fit = gaze_fit::fit(base, full_scale_deg).ok()?;
+    let axes = fit.curves.clone().map(|curve| AxisParams {
+        curve,
+        ..AxisParams::default_for(Domain::Signed)
+    });
+    let center = [0, 1].map(|axis| {
+        mean(dots.iter().map(|dot| {
+            fit.stage_a.apply(dot.raw)[axis]
+                - axes[axis].centered_for(Domain::Signed, MapMode::Graph, dot.target[axis])
+        }))
+    });
+
+    let misses = dots
+        .iter()
+        .map(|dot| {
+            let u = fit.stage_a.apply(dot.raw);
+            let m = [0, 1].map(|axis| {
+                axes[axis].evaluate(Domain::Signed, MapMode::Graph, u[axis] - center[axis])
+                    - dot.target[axis]
+            });
+            m[0].hypot(m[1]) * full_scale_deg
+        })
+        .collect();
+
+    Some(misses)
 }
 
 /// The usable dots of `records` as fit samples.
