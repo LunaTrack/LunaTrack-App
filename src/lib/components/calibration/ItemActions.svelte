@@ -213,8 +213,7 @@
             <!-- Grouped by purpose; a narrow page wraps whole groups, never single buttons -->
             {#if item.actions.length > 0}
                 <div class="groups">
-                    <div class="group" role="group" aria-labelledby="{item.id}-calibrate">
-                        <span class="group-label" id="{item.id}-calibrate">{m.calib_group_calibrate()}</span>
+                    <div class="group" role="group" aria-label={m.calib_group_calibrate()}>
                         <div class="row">
                             {#each autos as action (actionKey(action))}
                                 {#if inVr}
@@ -243,8 +242,7 @@
                     </div>
 
                     {#if recenters.length > 0}
-                        <div class="group" role="group" aria-labelledby="{item.id}-center">
-                            <span class="group-label" id="{item.id}-center">{m.calib_group_center()}</span>
+                        <div class="group" role="group" aria-label={m.calib_group_center()}>
                             <div class="row">
                                 {#each recenters as action (actionKey(action))}
                                     <!-- Next to the precise one, the one-dot recenter is the fast one -->
@@ -272,8 +270,7 @@
                     <!-- The live gaze over the dot grid in the headset, and the last check there; a calibration that starts
                          ends the preview -->
                     {#if inVr}
-                        <div class="group" role="group" aria-labelledby="{item.id}-view">
-                            <span class="group-label" id="{item.id}-view">{m.calib_group_view()}</span>
+                        <div class="group" role="group" aria-label={m.calib_group_view()}>
                             <div class="row">
                                 <Button
                                     variant="secondary"
@@ -285,7 +282,7 @@
                                 </Button>
 
                                 {#if hasCheck}
-                                    <Button variant="quiet" disabled={!vr.connected || busy} onclick={showCheck}>
+                                    <Button variant="secondary" disabled={!vr.connected || busy} onclick={showCheck}>
                                         {m.calib_vr_check_show()}
                                     </Button>
                                 {/if}
@@ -424,17 +421,6 @@
         display: flex;
         flex-wrap: wrap;
         gap: var(--s-3) var(--s-5);
-    }
-
-    .group {
-        display: flex;
-        flex-direction: column;
-        gap: var(--s-1);
-    }
-
-    .group-label {
-        color: var(--ink-dim);
-        font-size: var(--fs-xs);
     }
 
     /* A group's buttons stay on one line; the groups wrap instead */
