@@ -247,14 +247,16 @@ export function createCalibrationHandlers(): Record<string, (args: Args) => unkn
             ]
         }
         if (kind === 'expression') plan = [{ phase: 'recording', ms: 8000 }]
-        // The 13 dots of 2.5 s each after a 1 s lead-in, as src-tauri/src/vr_calibration.rs plays them
-        if (kind === 'gazeDots') plan = [{ phase: 'recording', ms: 1000 + 13 * 2500 }]
-        // A 10 s countdown, then recenter 2 s, look-around, 13 dots of 2.5 s and 5 check dots, as
+        // The 17 dots of 2.5 s each after a 1 s lead-in, as src-tauri/src/vr_calibration.rs plays them
+        if (kind === 'gazeDots') plan = [{ phase: 'recording', ms: 1000 + 17 * 2500 }]
+        // The precise recenter's five dots of 2.5 s
+        if (kind === 'preciseRecenter') plan = [{ phase: 'recording', ms: 5 * 2500 }]
+        // A 10 s countdown, then recenter 2 s, look-around, 17 dots of 2.5 s and 5 check dots, as
         // src-tauri/src/vr_calibration.rs plays them
         if (kind === 'gazeAuto')
             plan = [
                 { phase: 'countdown', ms: 10000 },
-                { phase: 'recording', ms: 2000 + calibration.global.autoCalibrateSec * 1000 + 18 * 2500 }
+                { phase: 'recording', ms: 2000 + calibration.global.autoCalibrateSec * 1000 + 22 * 2500 }
             ]
 
         let end = start
@@ -425,13 +427,18 @@ export function createCalibrationHandlers(): Record<string, (args: Args) => unkn
         start_vr_calibration: args => {
             if (jobView(Date.now()).status) throw 'a calibration job is already running'
 
-            const kinds: Record<string, JobKind> = { recenter: 'recenter', auto: 'gazeAuto', eyelid: 'eyelid' }
+            const kinds: Record<string, JobKind> = {
+                recenter: 'recenter',
+                preciseRecenter: 'preciseRecenter',
+                auto: 'gazeAuto',
+                eyelid: 'eyelid'
+            }
             const kind = kinds[args.kind as string]
             if (!kind) throw `unknown VR calibration ${String(args.kind)}`
 
-            // The headset's recenter is the quick one
+            // The headset's fast recenter takes 2 s
             const phases =
-                kind === 'recenter' ? [{ phase: 'recording' as const, endsAt: Date.now() + 1000 }] : phasesOf(kind, Date.now())
+                kind === 'recenter' ? [{ phase: 'recording' as const, endsAt: Date.now() + 2000 }] : phasesOf(kind, Date.now())
 
             const item = kind === 'eyelid' ? 'eyelid' : 'gaze'
             job = { item, kind, phases, endsAt: phases[phases.length - 1].endsAt, holdUntil: null, vr: true }

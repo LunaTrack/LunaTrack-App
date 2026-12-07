@@ -37,6 +37,9 @@
             return { title: m.calib_vr_look_around_title(), hint: m.calib_vr_look_around_hint() }
         }
         if (gazeVr && kind === 'gazeCheck') return { title: m.calib_vr_check_title(), hint: m.calib_vr_check_hint() }
+        if (gazeVr && kind === 'preciseRecenter') {
+            return { title: m.calib_vr_precise_recenter_title(), hint: m.calib_vr_precise_recenter_hint() }
+        }
         if (gazeVr) return { title: m.calib_vr_dots_title(), hint: m.calib_vr_dots_hint() }
 
         if (job.kind === 'expression' && job.phase === 'recording') {

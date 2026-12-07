@@ -3,8 +3,8 @@
 use calib::gaze_fit::{self, EyeFit};
 use calib::{
     AxisKey, AxisOutput, AxisParams, Calibration, Domain, DotSample, DotWindow, Engine, FilterMode,
-    FilterSettings, FilterTuning, GazeCheck, GazeFit, Job, JobKind, JobPhase, JobStep, Layout,
-    MapMode, MonotoneCubic, Outputs, Point, RawFrame,
+    FilterSettings, FilterTuning, GazeCheck, GazeFit, GazeRun, Job, JobKind, JobPhase, JobStep,
+    Layout, MapMode, MonotoneCubic, Outputs, Point, RawFrame, RunContext,
 };
 
 const FULL_SCALE: f32 = 30.0;
@@ -111,6 +111,22 @@ fn a_dot_looked_away_from_is_dropped() {
 
     assert_eq!(fit.stage_a.dots_used, 12);
     assert_eq!(fit.stage_a.dots_total, 13);
+
+    // The dropped dot doesn't widen how far the squares bend.
+    let reach = [0, 1].map(|a| {
+        dots.iter()
+            .enumerate()
+            .filter(|(i, _)| *i != 3)
+            .map(|(_, dot)| ((dot.raw[a] - fit.stage_a.mean[a]) / fit.stage_a.scale[a]).abs())
+            .fold(0.0, f32::max)
+    });
+    for a in 0..2 {
+        assert!(
+            (fit.stage_a.reach[a] - reach[a]).abs() < 1e-5,
+            "{:?} vs {reach:?}",
+            fit.stage_a.reach
+        );
+    }
     for dot in dots
         .iter()
         .enumerate()
@@ -126,6 +142,84 @@ fn too_few_dots_or_no_movement_fail() {
     // Property: a fit needs enough dots that moved the eye.
     assert!(gaze_fit::fit(&samples(camera)[..5], FULL_SCALE).is_err());
     assert!(gaze_fit::fit(&samples(|_| [0.1, 0.2]), FULL_SCALE).is_err());
+}
+
+#[test]
+fn a_row_that_bends_with_x_is_taken_by_the_second_order() {
+    // Property: a raw y that rises toward the sides (the rows bend) depends on x,
+    // which no per-axis curve can take back; the second-order terms do, and the
+    // four-term fit leaves the corners off.
+    let arc = |target: [f32; 2]| {
+        let [x, y] = target;
+        [x * 0.5, y * 0.4 + 0.1 * x * x]
+    };
+    let dots = samples(arc);
+    let worst = |fit: &EyeFit| {
+        dots.iter()
+            .map(|dot| miss_deg(through(fit, dot.raw), dot.target))
+            .fold(0.0, f32::max)
+    };
+
+    let second = gaze_fit::fit(&dots, FULL_SCALE).expect("fit");
+    let first = gaze_fit::fit_with(&dots, FULL_SCALE, false).expect("fit");
+
+    assert!(worst(&second) < 0.3, "{}", worst(&second));
+    assert!(worst(&first) > 1.0, "{}", worst(&first));
+    assert!(second.stage_a.y2[0].abs() > 0.01, "{:?}", second.stage_a.y2);
+}
+
+#[test]
+fn a_few_dots_keep_the_four_terms() {
+    // Property: below the dots the second-order terms need, stage A fits the four
+    // terms alone.
+    let dots = &samples(camera)[..gaze_fit::MIN_SECOND_ORDER_DOTS - 1];
+    let fit = gaze_fit::fit(dots, FULL_SCALE).expect("fit");
+
+    assert_eq!(fit.stage_a.x2, [0.0; 3]);
+    assert_eq!(fit.stage_a.y2, [0.0; 3]);
+}
+
+#[test]
+fn a_fit_saved_before_the_second_order_reads_as_four_terms() {
+    // Property: a file without the second-order fields loads with them at 0, so
+    // the gaze comes out as it did before.
+    let saved = r#"{"mean":[0.1,0.2],"scale":[0.5,0.5],"x":[1.0,0.2,0.1,0.0],"y":[0.0,1.0,0.0,0.3],
+        "rmsDeg":1.0,"dotsUsed":13,"dotsTotal":13}"#;
+    let fit: GazeFit = serde_json::from_str(saved).expect("parse");
+    let [x, y] = [(0.4 - 0.1) / 0.5, (-0.1 - 0.2) / 0.5];
+    let got = fit.apply([0.4, -0.1]);
+
+    assert_eq!(fit.x2, [0.0; 3]);
+    assert_eq!(fit.reach, [0.0; 2]);
+    assert!(
+        (got[0] - (x + 0.2 * y + 0.1 * x * y)).abs() < 1e-6,
+        "{got:?}"
+    );
+    assert!((got[1] - (y + 0.3)).abs() < 1e-6, "{got:?}");
+}
+
+#[test]
+fn past_the_dots_the_second_order_terms_hold() {
+    // Property: the squares see the gaze held inside the dots' reach, so past it
+    // the correction goes on straight instead of curving away.
+    let fit = GazeFit {
+        x: [1.0, 0.0, 0.0, 0.0],
+        x2: [1.0, 0.0, 0.0],
+        reach: [1.0, 1.0],
+        ..GazeFit::default()
+    };
+
+    assert_eq!(fit.apply([0.5, 0.0])[0], 0.75);
+    assert_eq!(fit.apply([3.0, 0.0])[0], 4.0);
+    assert_eq!(fit.apply([-3.0, 0.0])[0], -2.0);
+    assert!(
+        GazeFit {
+            reach: [-1.0, 1.0],
+            ..GazeFit::default()
+        }
+        .normalized()
+        .is_none()
+    );
 }
 
 #[test]
@@ -434,7 +528,14 @@ fn the_auto_sequence_chains_its_steps_and_applies_once() {
         Job::start_recenter(&item, &base, 2.0, 37.0).expect("recenter"),
         Job::start_check(&item, &base, check_windows, FULL_SCALE, check_from).expect("check"),
     ];
-    let mut job = Job::start_sequence(JobKind::GazeAuto, steps).expect("sequence");
+    let context = RunContext {
+        started_unix_ms: Some(1),
+        model: Some("etvrLeap".to_owned()),
+        eye_positions: None,
+    };
+    let mut job = Job::start_sequence(JobKind::GazeAuto, steps)
+        .expect("sequence")
+        .with_run_context(context.clone());
 
     // Where the eye looks: around during the look-around, the grid's dots, a
     // little right of the middle for the last recenter, then the check dots.
@@ -505,6 +606,28 @@ fn the_auto_sequence_chains_its_steps_and_applies_once() {
                 assert!((check.median_deg - 3.0).abs() < 0.3, "{}", check.median_deg);
                 for dot in &check.dots {
                     assert!((dot.target[0] - dot.got[0] - 0.1).abs() < 0.01, "{dot:?}");
+                }
+
+                // The run record holds the dots, the check and the last fit, under
+                // the sequence's context.
+                let run = result.gaze_run.expect("run");
+                assert_eq!(run.context, context);
+                let eye = run
+                    .eyes
+                    .iter()
+                    .find(|eye| eye.side == "left")
+                    .expect("left");
+                assert_eq!(eye.dots.len(), 13);
+                assert_eq!(eye.check.len(), 5);
+                assert_eq!(eye.fit, Some(fit));
+                assert!((eye.center[0] - center).abs() < 1e-6);
+                for (record, target) in eye.dots.iter().zip(&targets) {
+                    assert_eq!(record.target, *target);
+                    let raw = record.raw.expect("raw");
+                    let expected = camera(*target);
+                    assert!(
+                        (raw[0] - expected[0]).abs() < 1e-4 && (raw[1] - expected[1]).abs() < 1e-4
+                    );
                 }
                 return;
             }
@@ -622,6 +745,14 @@ fn centered_for_undoes_the_map() {
 /// Runs a gaze recenter on a dot-fitted side with [`offset_curve`] on both axes,
 /// both eyes looking at `raw`, and returns what each eye's gaze then reads there.
 fn recenter_through_offset_curve(raw: [f32; 2], straight: Option<[[f32; 2]; 2]>) -> [[f32; 2]; 2] {
+    recenter_on_offset_curve(raw, straight).0
+}
+
+/// [`recenter_through_offset_curve`], with the run record the recenter left.
+fn recenter_on_offset_curve(
+    raw: [f32; 2],
+    straight: Option<[[f32; 2]; 2]>,
+) -> ([[f32; 2]; 2], Option<GazeRun>) {
     let layout = Layout::embedded();
     let mut calibration = unfiltered(&layout);
     let item = layout.item("gaze").expect("gaze").clone();
@@ -647,7 +778,7 @@ fn recenter_through_offset_curve(raw: [f32; 2], straight: Option<[[f32; 2]; 2]>)
 
     let job = Job::start_recenter(&item, &calibration.items["gaze"], 1.0, 0.0).expect("start");
     let mut job = match straight {
-        Some(targets) => job.with_straight_ahead(targets),
+        Some(targets) => job.with_straight_ahead(targets, FULL_SCALE),
         None => job,
     };
 
@@ -657,7 +788,7 @@ fn recenter_through_offset_curve(raw: [f32; 2], straight: Option<[[f32; 2]; 2]>)
         match job.advance(t, &tick_outputs([raw; 2], [0.3; 2])) {
             JobStep::Running(_) => {}
             JobStep::Done(result) => {
-                return ["left", "right"].map(|side| {
+                let reads = ["left", "right"].map(|side| {
                     let side = &result.calib.sides[side];
 
                     [0, 1].map(|a| {
@@ -666,6 +797,8 @@ fn recenter_through_offset_curve(raw: [f32; 2], straight: Option<[[f32; 2]; 2]>)
                         params.evaluate(Domain::Signed, side.mode, raw[a] - params.center)
                     })
                 });
+
+                return (reads, result.gaze_run);
             }
             JobStep::Failed { message } => panic!("{message}"),
         }
@@ -695,4 +828,167 @@ fn a_recenter_after_a_dot_fit_reads_where_each_eye_looks() {
         read.iter().flatten().all(|value| value.abs() < 1e-3),
         "{read:?}"
     );
+}
+
+#[test]
+fn a_fast_recenter_in_vr_records_its_dot() {
+    // Property: a recenter that knows where each eye looks keeps, per eye, one dot
+    // with that target and the median raw gaze of the window it centered on, and
+    // the center it left. Without eye positions there is no record.
+    let raw = [0.19, 0.065];
+    let straight = [[0.032, 0.0], [-0.032, 0.0]];
+
+    let (_, run) = recenter_on_offset_curve(raw, Some(straight));
+    let run = run.expect("a run record");
+    assert_eq!(run.full_scale_deg, FULL_SCALE);
+    assert_eq!(run.eyes.len(), 2);
+    for (eye, target) in run.eyes.iter().zip(straight) {
+        assert!(eye.dots.is_empty() && eye.recenter.is_empty());
+
+        let [dot] = eye.fast_recenter.as_slice() else {
+            panic!("one dot: {:?}", eye.fast_recenter)
+        };
+        assert_eq!(dot.target, target);
+        assert_eq!(dot.raw, Some(raw));
+        // About the 1 s window at 60 ticks a second.
+        assert!((55..=62).contains(&dot.samples), "{}", dot.samples);
+        assert!(
+            eye.center.iter().all(|c| c.abs() > 1e-3),
+            "{:?}",
+            eye.center
+        );
+    }
+
+    let (_, run) = recenter_on_offset_curve(raw, None);
+    assert!(run.is_none());
+}
+
+#[test]
+fn a_dots_job_records_each_dot() {
+    // Property: the run record keeps, per eye and dot, the target, the median raw
+    // gaze the fit used, the spread, the counts and the lid; blinks are counted but
+    // not kept, and an eye that sent nothing has no entry.
+    let JobStep::Done(result) = run_dots(
+        |eye, target, _| (eye == 0).then(|| camera(target)),
+        // A blink in the first dot's capture window.
+        |t| if (1.6..1.7).contains(&t) { 0.05 } else { 0.3 },
+    ) else {
+        panic!("dots");
+    };
+
+    let run = result.gaze_run.expect("run");
+    assert_eq!(run.full_scale_deg, FULL_SCALE);
+    assert_eq!(run.eyes.len(), 1);
+
+    let eye = &run.eyes[0];
+    assert_eq!(eye.side, "left");
+    assert!(eye.check.is_empty());
+    assert!(eye.fit.is_some() && eye.curves.is_some());
+
+    let first = eye.dots[0];
+    assert!(first.kept < first.samples, "{first:?}");
+    assert_eq!(first.lid, Some(0.3));
+    assert!(first.iqr.iter().all(|&spread| spread < 1e-6));
+    for (record, target) in eye.dots.iter().zip(grid()) {
+        assert_eq!(record.raw, Some(camera(target)));
+    }
+}
+
+#[test]
+fn a_precise_recenter_moves_the_center_by_the_mean_miss() {
+    // Property: under a dot fit's curves, the center moves by the mean of the dots'
+    // offsets, so a gaze shifted since the fit reads on target again; the fit and
+    // the curves stay. An eye with too few usable dots keeps its center, with a
+    // note, and the record keeps the dots.
+    let layout = Layout::embedded();
+    let mut calibration = unfiltered(&layout);
+    let item = layout.item("gaze").expect("gaze").clone();
+
+    for side in ["left", "right"] {
+        let side = calibration
+            .items
+            .get_mut("gaze")
+            .and_then(|item| item.sides.get_mut(side))
+            .expect("side");
+
+        side.gaze_fit = Some(GazeFit::default());
+        side.mode = MapMode::Graph;
+        for axis in ["x", "y"] {
+            let params = side.axes.get_mut(axis).expect("axis");
+            params.center = 0.0;
+            params.curve = offset_curve();
+            params.symmetric = false;
+        }
+    }
+    let base = calibration.items["gaze"].clone();
+    let params = base.sides["left"].axes["x"].clone();
+
+    // The centre and the four half-way corners, 2.5 s apart.
+    let targets = [
+        [0.03, 0.0],
+        [0.45, 0.3],
+        [0.45, -0.3],
+        [-0.39, -0.3],
+        [-0.39, 0.3],
+    ];
+    let windows: Vec<DotWindow> = targets
+        .iter()
+        .enumerate()
+        .map(|(i, &target)| DotWindow {
+            from: i as f64 * 2.5 + 1.7,
+            to: i as f64 * 2.5 + 2.5,
+            targets: [target, target],
+        })
+        .collect();
+    let mut job =
+        Job::start_precise_recenter(&item, &base, windows, FULL_SCALE, 0.0).expect("start");
+
+    // The left eye reads where the curves need it, moved by a shift; the right eye
+    // only sends the first two dots.
+    let shift = [0.07, -0.04];
+    let raw_at = |target: [f32; 2]| {
+        [0, 1].map(|a| params.centered_for(Domain::Signed, MapMode::Graph, target[a]) + shift[a])
+    };
+
+    for k in 0.. {
+        let t = f64::from(k) / 60.0;
+        let index = ((t / 2.5) as usize).min(targets.len() - 1);
+        let left = raw_at(targets[index]);
+        let right = if index < 2 {
+            raw_at(targets[index])
+        } else {
+            [f32::NAN; 2]
+        };
+
+        match job.advance(t, &tick_outputs([left, right], [0.3; 2])) {
+            JobStep::Running(_) => {}
+            JobStep::Done(result) => {
+                let left = &result.calib.sides["left"];
+                for (a, axis) in ["x", "y"].iter().enumerate() {
+                    let center = left.axes[*axis].center;
+                    assert!((center - shift[a]).abs() < 1e-3, "{axis}: {center}");
+                    assert_eq!(left.axes[*axis].curve, offset_curve());
+                }
+                assert_eq!(left.gaze_fit, Some(GazeFit::default()));
+
+                assert_eq!(result.calib.sides["right"].axes["x"].center, 0.0);
+                assert!(
+                    result.notes.iter().any(|note| note.contains("right")),
+                    "{:?}",
+                    result.notes
+                );
+
+                let run = result.gaze_run.expect("run");
+                let eye = run
+                    .eyes
+                    .iter()
+                    .find(|eye| eye.side == "left")
+                    .expect("left");
+                assert_eq!(eye.recenter.len(), 5);
+                assert!(eye.dots.is_empty() && eye.check.is_empty());
+                return;
+            }
+            JobStep::Failed { message } => panic!("{message}"),
+        }
+    }
 }

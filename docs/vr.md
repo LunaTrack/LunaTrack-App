@@ -130,30 +130,35 @@ thread draws `frame(now − start)`, so the capture windows the job collects in 
 ring that closes in the headset line up. A finished show stays 0.3 s, then everything
 is hidden; Cancel takes it down at once.
 
-- **Recenter** (the gaze's Recenter button while SteamVR is connected): over the scene,
-  with no backdrop. A dot straight ahead with a 40° ring that closes onto it over 0.75 s,
-  then the 0.25 s the recenter averages. Each eye's gaze is centered on that eye's angle
-  to the dot at 2 m, from the eye positions SteamVR reports, as the dots are.
+- **Fast recenter** (the gaze's Fast recenter button while SteamVR is connected): over
+  the scene, with no backdrop. A dot straight ahead with a 40° ring that closes onto it
+  over 1 s, then the 1 s the recenter takes the median of. Each eye's gaze is centered on
+  that eye's angle to the dot at 2 m, from the eye positions SteamVR reports, as the dots
+  are.
+- **Precise recenter** (its own button, VR only): `Show::Dots` on the backdrop, five dots
+  with the calibration's timing: straight ahead, then the four half-way corners (±12.5°,
+  ±9°), about 12 s. Each dot is read as a calibration dot is, and only the center moves
+  (`preciseRecenter` in `docs/calibration.md`).
 - **Auto calibrate**: one `Show::Chain` on the backdrop, after a 10 s lead-in. During
   the lead-in the backdrop shows, without a dot, the title `AUTO CALIBRATION` in
   `--star`, three lines of what to do in `--moon` (keep the head still, follow the dot
   with the eyes only, blink while it moves) and the seconds left, large, counting down
   10 to 1. Every text overlay and number is uploaded when the show is set up and only
   shown or hidden after that (`Vr::load_image`, `Vr::place_image`), so the count
-  changes on time; the text goes when the first recenter begins. The quick recenter has
-  no intro.
+  changes on time; the text goes when the first recenter begins. The fast and precise
+  recenters have no intro.
   - recenter (2 s, the same large ring), on each eye's angle as above;
   - look-around: `Sweep`, one dot that spirals out from the middle over the first 20%
     of the time (at most 4 s), circles at the gaze full scale on both axes (a turn per
     6 s, about 25°/s at 30°), and spirals back. Reaching the full scale makes the
     look-around's ±1 the same angle the dots use. Its trail ends where the dot was
     0.15 s before;
-  - the 13 dots from the middle, each captured in its Capture phase. Each eye's target
+  - the 17 dots from the middle, each captured in its Capture phase. Each eye's target
     is its own angle to the dot at 2 m, from the eye positions SteamVR reports (read
     again on IPD changes and every second);
-  - the check: five dots from the last of the 13 with the same choreography, at random places
+  - the check: five dots from the last of the 17 with the same choreography, at random places
     within ±22° by ±16° and at least 8° apart (a new draw each run), each eye's target
-    worked out as for the 13 dots.
+    worked out as for the 17 dots.
 
 A chain readies the ring overlays for the largest ring of its parts. Between two parts
 the earlier one holds its last dot.
@@ -179,7 +184,7 @@ can show it again with **Show the check in VR**.
 
 ## Preview
 
-**Preview in VR** on the gaze item shows the 13-dot grid as `--ink-dim` rings on the
+**Preview in VR** on the gaze item shows the 17-dot grid as `--ink-dim` rings on the
 backdrop and each eye's gaze as a dot in its color, moved every frame (about 90 Hz).
 The gaze is what the avatar gets: the calibration engine's final value per eye, read
 from the last tick, times the gaze full scale in degrees. Each eye's dot is placed
@@ -191,7 +196,7 @@ ends it; it is off after a reconnect.
 ## Developer test
 
 Settings → Developer → SteamVR connects, shows the eye distance SteamVR reports, and
-switches a test overlay: a dot straight ahead over the scene, or the 13-dot
+switches a test overlay: a dot straight ahead over the scene, or the 17-dot
 calibration grid (±25° by ±18°, and half of that on the axes) on the backdrop with the
 full choreography, looping. Dot `--star`, ring `--moon`.
 `cargo run -p vr --example dots` shows the same grid without the app.

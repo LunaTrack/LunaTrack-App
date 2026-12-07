@@ -666,7 +666,9 @@ pub async fn start_vr_calibration(
     vr: State<'_, VrService>,
     kind: VrCalibration,
 ) -> CommandResult<()> {
-    Ok(vr_calibration::start(state.calibration(), &vr, kind).await?)
+    let model = state.tracking().eye_model();
+
+    Ok(vr_calibration::start(state.calibration(), &vr, kind, model).await?)
 }
 
 /// Shows the last VR check's result in the headset for a few seconds.

@@ -23,6 +23,8 @@ export interface UiSettings {
     reduceMotion: boolean
     /** Show the tools and parameters meant for development. */
     developerMode: boolean
+    /** Keep what each VR gaze calibration and recenter measured as files; only counts in developer mode. */
+    saveGazeRuns: boolean
     /** The part of each camera's frame that the Tracking page shows and the models read. */
     cameraCrops: CameraCrop[]
     /** Draw the points the eye model placed over the camera pictures. */
@@ -529,6 +531,11 @@ export interface GazeFit {
     scale: [number, number]
     x: [number, number, number, number]
     y: [number, number, number, number]
+    /** The second-order terms (x², y², x²·y) of x and y; absent or 0 in a four-term fit. */
+    x2?: [number, number, number]
+    y2?: [number, number, number]
+    /** How far the fit's dots reached from `mean`, in `scale` units; the second-order terms hold past it. */
+    reach?: [number, number]
     /** How far the dots kept are from their targets after the whole map, RMS, in degrees. */
     rmsDeg: number
     dotsUsed: number
@@ -640,13 +647,14 @@ export interface LayoutInfo {
 }
 
 /** What a job does. */
-export type JobKind = 'recenter' | 'lookAround' | 'eyelid' | 'expression' | 'gazeDots' | 'gazeCheck' | 'gazeAuto'
+export type JobKind =
+    'recenter' | 'preciseRecenter' | 'lookAround' | 'eyelid' | 'expression' | 'gazeDots' | 'gazeCheck' | 'gazeAuto'
 
 /**
- * A calibration guided in the headset (argument of `start_vr_calibration`): the gaze's quick recenter or whole sequence,
- * or the eyelid job with a dot straight ahead.
+ * A calibration guided in the headset (argument of `start_vr_calibration`): the gaze's fast recenter (one dot), its
+ * precise recenter (five dots, the center only) or whole sequence, or the eyelid job with a dot straight ahead.
  */
-export type VrCalibration = 'recenter' | 'auto' | 'eyelid'
+export type VrCalibration = 'recenter' | 'preciseRecenter' | 'auto' | 'eyelid'
 
 /** Where a sequence job is: its current step, counted from 0, of `count`. */
 export interface JobStage {

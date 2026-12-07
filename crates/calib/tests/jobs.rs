@@ -129,11 +129,16 @@ fn recenter_zeroes_the_centered_value() {
 }
 
 #[test]
-fn recenter_averages_the_final_window_and_reports_progress() {
-    // Property: only the last 0.25 s count, the countdown phase precedes the
-    // recording phase, and the remaining time shrinks to the delay.
+fn recenter_takes_the_median_of_the_final_window_and_reports_progress() {
+    // Property: only the last second counts, as a median, so a blink in it doesn't
+    // pull the center; the countdown phase precedes the recording phase, and the
+    // remaining time shrinks to the delay.
     let mut rig = Rig::new();
-    let (step, running) = rig.run(JobKind::Recenter, |t| if t < 1.5 { 0.9 } else { 0.1 });
+    let (step, running) = rig.run(JobKind::Recenter, |t| match t {
+        t if t < 1.0 => 0.9,
+        t if (1.4..1.55).contains(&t) => -0.8,
+        _ => 0.1,
+    });
     let calib = done(step);
 
     assert!((calib.sides["left"].axes["x"].center - 0.1).abs() < 1e-6);
@@ -149,15 +154,15 @@ fn recenter_averages_the_final_window_and_reports_progress() {
     assert_eq!(first.item, "gaze");
     assert!(first.remaining_ms > 1900 && first.remaining_ms <= 2000);
     assert_eq!(last.phase, JobPhase::Recording);
-    assert!(last.remaining_ms <= 250);
+    assert!(last.remaining_ms <= 1000);
     assert!(
         running
             .windows(2)
             .all(|w| status(&w[1]).remaining_ms <= status(&w[0]).remaining_ms)
     );
 
-    // The countdown ends when recording starts, 0.25 s before the job ends.
-    assert!(first.phase_remaining_ms > 1650 && first.phase_remaining_ms <= 1750);
+    // The countdown ends when recording starts, 1 s before the job ends.
+    assert!(first.phase_remaining_ms > 900 && first.phase_remaining_ms <= 1000);
     assert_eq!(last.phase_remaining_ms, last.remaining_ms);
 }
 

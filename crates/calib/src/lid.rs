@@ -258,7 +258,7 @@ pub fn fit(samples: &[(f32, [f32; 2])]) -> Option<LidByGaze> {
 }
 
 /// Solves `a · x = b` by Gaussian elimination with partial pivoting.
-pub(crate) fn solve<const N: usize>(mut a: [[f64; N]; N], mut b: [f64; N]) -> Option<[f64; N]> {
+pub fn solve<const N: usize>(mut a: [[f64; N]; N], mut b: [f64; N]) -> Option<[f64; N]> {
     for col in 0..N {
         let pivot = (col..N).max_by(|&i, &j| a[i][col].abs().total_cmp(&a[j][col].abs()))?;
 

@@ -12,6 +12,12 @@
 //!   A broken override is ignored and reported as a warning.
 //! - `calibration.json` holds the user's calibration. A corrupt file is moved
 //!   to `calibration.json.corrupt` and the defaults take over.
+//! - `gaze-runs/run-<ms>.json` keeps what each VR dot calibration, check and
+//!   precise or fast recenter measured (`calib::GazeRun`), one file per run, named
+//!   after the Unix time in milliseconds, while the Developer section's switch for
+//!   them is on ([`CalibrationService::set_save_gaze_runs`]). Nothing in the app
+//!   reads them; they are for comparing gaze fits offline
+//!   (`crates/calib/examples/gaze_fit_eval.rs`). They are never deleted.
 //!
 //! With an empty state directory (the client failed to start) everything
 //! stays in memory and no file is ever written.
@@ -32,9 +38,10 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use calib::{
     Action, AutoMethod, AxisKey, Calibration, Engine, Global, ItemCalib, Job, JobKind, JobStatus,
@@ -50,6 +57,9 @@ const LAYOUT_FILE: &str = "calibration_layout.json";
 
 /// Calibration file inside the state directory.
 const CALIBRATION_FILE: &str = "calibration.json";
+
+/// Folder of the gaze run records inside the state directory.
+pub const GAZE_RUNS_DIR: &str = "gaze-runs";
 
 /// Suffix of the temporary file used for atomic saves.
 const TEMP_SUFFIX: &str = ".tmp";
@@ -381,6 +391,9 @@ struct Shared {
 
     /// Set once, before the engine starts. Only the first call counts.
     output_sink: OnceLock<OutputSink>,
+
+    /// Whether gaze runs are kept as files; off unless a developer turns it on.
+    save_gaze_runs: AtomicBool,
 }
 
 /// Receives each tick's outputs. The OSC sender is one.
@@ -430,6 +443,7 @@ impl CalibrationService {
                 warning,
                 unavailable,
                 dir: dir.to_owned(),
+                save_gaze_runs: AtomicBool::new(false),
                 epoch: Instant::now(),
                 inner: Mutex::new(Inner {
                     calibration,
@@ -461,6 +475,11 @@ impl CalibrationService {
     /// Sets where each tick's outputs go. Only the first call counts.
     pub fn set_output_sink(&self, sink: OutputSink) {
         let _ = self.shared.output_sink.set(sink);
+    }
+
+    /// Turns keeping the gaze runs as files on or off; off from the start.
+    pub fn set_save_gaze_runs(&self, save: bool) {
+        self.shared.save_gaze_runs.store(save, Ordering::Relaxed);
     }
 
     /// The layout, its warning and the actions that cannot run.
@@ -965,6 +984,17 @@ impl Shared {
         save_calibration(&self.dir, calibration)
             .map_err(|error| format!("cannot save the calibration: {error}"))
     }
+
+    /// Keeps `run` as a new file in [`GAZE_RUNS_DIR`]; nothing without a state
+    /// directory or while saving is off. An existing file is never overwritten.
+    fn save_gaze_run(&self, run: &calib::GazeRun) -> Result<(), String> {
+        if self.dir.as_os_str().is_empty() || !self.save_gaze_runs.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+
+        save_gaze_run(&self.dir.join(GAZE_RUNS_DIR), run)
+            .map_err(|error| format!("cannot save the gaze run: {error}"))
+    }
 }
 
 /// Owns the engine and the source; steps them with explicit time.
@@ -1201,6 +1231,12 @@ fn advance_job(shared: &Shared, inner: &mut Inner, t: f64, outputs: &Outputs) {
                 inner.undo.insert(item.clone(), old);
             }
 
+            if let Some(run) = &result.gaze_run
+                && let Err(error) = shared.save_gaze_run(run)
+            {
+                tracing::warn!("{error}");
+            }
+
             let notes = result.notes.join("; ");
             inner.calibration.items.insert(item.clone(), result.calib);
             inner.calibration = std::mem::take(&mut inner.calibration).resolve(&shared.layout);
@@ -1366,6 +1402,38 @@ fn load_calibration(dir: &Path) -> Calibration {
 
 /// Writes the calibration atomically: temporary file, then rename, so a crash
 /// never leaves a half-written file.
+/// Writes `run` to `dir` as `run-<ms>.json`, with the run's start time, or now when
+/// it has none. A name already taken gets a number.
+fn save_gaze_run(dir: &Path, run: &calib::GazeRun) -> io::Result<()> {
+    let ms = run.context.started_unix_ms.unwrap_or_else(|| {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |since| since.as_millis() as u64)
+    });
+    let text = serde_json::to_string_pretty(run).map_err(io::Error::other)?;
+
+    fs::create_dir_all(dir)?;
+
+    for number in 0.. {
+        let name = match number {
+            0 => format!("run-{ms}.json"),
+            _ => format!("run-{ms}-{number}.json"),
+        };
+
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(dir.join(name))
+        {
+            Ok(mut file) => return io::Write::write_all(&mut file, text.as_bytes()),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    }
+
+    unreachable!("some number is free")
+}
+
 fn save_calibration(dir: &Path, calibration: &Calibration) -> io::Result<()> {
     let path = dir.join(CALIBRATION_FILE);
     let text = serde_json::to_string_pretty(calibration).map_err(io::Error::other)?;

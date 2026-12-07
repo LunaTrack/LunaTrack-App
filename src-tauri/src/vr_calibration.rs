@@ -4,12 +4,15 @@
 //! moment of the calibration service's clock, so the job's capture windows and
 //! the ring that closes in the headset line up.
 //!
-//! - **Recenter** (the Recenter button while SteamVR is connected): a dot straight
-//!   ahead over the scene, whose large ring closes onto it in about a second; the
-//!   center is taken as it closes.
+//! - **Recenter** (the gaze's Fast recenter button while SteamVR is connected): a dot
+//!   straight ahead over the scene, whose large ring closes onto it in a second; the
+//!   center is the median of the next second.
+//! - **Precise recenter**: on the backdrop, the centre dot and the four half-way
+//!   corners of the grid, each held like a calibration dot. The center moves by the
+//!   mean miss over them; the fit and the curves stay. About 12 s.
 //! - **Auto** (the gaze's Auto calibrate): after a 10 s countdown under what to do,
 //!   one sequence on the backdrop, applied at its end: a recenter, a look-around following a dot that spirals out to the
-//!   gaze full scale and back, the 13 dots, and a check: five dots at random places,
+//!   gaze full scale and back, the 17 dots, and a check: five dots at random places,
 //!   where the finished calibration's miss is measured. [`show_check`] then shows the
 //!   result in the headset. No recenter follows the dots: they have just measured
 //!   straight ahead, and a short recenter there only adds noise.
@@ -29,8 +32,9 @@ use calib::jobs::{
     EYELID_CLOSED_SEC, EYELID_OPEN_SEC, EYELID_PREPARE_SEC, EYELID_WIDE_SEC,
     RECENTER_SAMPLE_WINDOW_SEC,
 };
-use calib::{DotWindow, Job, JobKind};
+use calib::{DotWindow, Job, JobKind, RunContext};
 use serde::Deserialize;
+use tracking::adapter::ModelKind;
 use vr::sequence::{Look, Sequence, Sweep, Timing};
 use vr::{Angles, DISTANCE_M, geometry};
 
@@ -53,8 +57,20 @@ const EYELID_INTRO: [&str; 4] = [
 ];
 const EYELID_CAPTIONS: [&str; 3] = ["KEEP YOUR EYES OPEN", "CLOSE YOUR EYES", "OPEN THEM WIDE"];
 
-/// A recenter from the Recenter button: quick, since the user is already looking.
-const BUTTON_RECENTER_SEC: f64 = 1.0;
+/// A recenter from the Fast recenter button: the ring closes for a second, then the
+/// second the recenter takes its median over.
+const BUTTON_RECENTER_SEC: f64 = 2.0;
+
+/// The precise recenter's dots, from the middle: the centre and the grid's four
+/// half-way corners. Five dots steady the offset more than one, and staying inside
+/// the grid keeps them where every fit is sure.
+const PRECISE_RECENTER_DOTS: [(f32, f32); 5] = [
+    (0.0, 0.0),
+    (-12.5, 9.0),
+    (12.5, 9.0),
+    (12.5, -9.0),
+    (-12.5, -9.0),
+];
 
 /// A recenter inside the automatic sequence.
 const SEQUENCE_RECENTER_SEC: f64 = 2.0;
@@ -86,15 +102,18 @@ const CHECK_SPACING_DEG: f32 = 8.0;
 #[serde(rename_all = "camelCase")]
 pub enum VrCalibration {
     Recenter,
+    PreciseRecenter,
     Auto,
     Eyelid,
 }
 
-/// Starts `kind`: its job on the gaze item and its show in the headset.
+/// Starts `kind`: its job on the gaze item and its show in the headset. `model` is
+/// the eye model in use, which the gaze run record names.
 pub async fn start(
     calibration: &CalibrationService,
     vr: &VrService,
     kind: VrCalibration,
+    model: Option<ModelKind>,
 ) -> Result<(), String> {
     let status = vr.status();
     if !status.connected {
@@ -136,22 +155,60 @@ pub async fn start(
             (show, now + EYELID_PREPARE_SEC, true, Some(intro), captions)
         }
         VrCalibration::Recenter => {
-            // Without eye positions the eyes look at 0, as on the desktop.
+            // Without eye positions the eyes look at 0, as on the desktop, and there
+            // is no run record.
             let straight = status.eyes.map(|eyes| straight_ahead(eyes, full_scale));
+            let context = RunContext {
+                started_unix_ms: Some(unix_ms()),
+                model: model.and_then(model_name),
+                eye_positions: status.eyes,
+            };
 
             calibration.start_job_with(GAZE, JobKind::Recenter, |item, base, _| {
                 let job = Job::start_recenter(item, base, BUTTON_RECENTER_SEC, now)?;
                 let job = match straight {
-                    Some(targets) => job.with_straight_ahead(targets),
+                    Some(targets) => job.with_straight_ahead(targets, full_scale),
                     None => job,
                 };
 
-                Ok(job.in_vr())
+                Ok(job.with_run_context(context).in_vr())
             })?;
 
             let show = recenter_show(Angles::default(), BUTTON_RECENTER_SEC);
 
             (show, now, false, None, Vec::new())
+        }
+        VrCalibration::PreciseRecenter => {
+            let eyes = status
+                .eyes
+                .ok_or("SteamVR hasn't reported the eye positions")?;
+            let points = PRECISE_RECENTER_DOTS
+                .iter()
+                .map(|&(yaw, pitch)| Angles::new(yaw, pitch))
+                .collect();
+
+            // The same choreography and backdrop as the calibration's dots, so the eye
+            // is read as it was when the fit was made. The first dot's move and ring
+            // are the lead-in.
+            let dots = Sequence::new(
+                points,
+                Angles::default(),
+                Timing::default(),
+                Look::default(),
+            );
+            let windows = dot_windows(&dots, eyes, full_scale, now);
+            let context = RunContext {
+                started_unix_ms: Some(unix_ms()),
+                model: model.and_then(model_name),
+                eye_positions: Some(eyes),
+            };
+
+            calibration.start_job_with(GAZE, JobKind::PreciseRecenter, |item, base, _| {
+                Job::start_precise_recenter(item, base, windows, full_scale, now)
+                    .map(|job| job.with_run_context(context).in_vr())
+            })?;
+
+            (Show::Dots(dots), now, true, None, Vec::new())
         }
         VrCalibration::Auto => {
             let eyes = status
@@ -181,13 +238,20 @@ pub async fn start(
             calibration.start_job_with(GAZE, JobKind::GazeAuto, |item, base, calibration| {
                 let steps = vec![
                     Job::start_recenter(item, base, SEQUENCE_RECENTER_SEC, t0)?
-                        .with_straight_ahead(straight),
+                        .with_straight_ahead(straight, full_scale),
                     Job::start(JobKind::LookAround, item, base, &calibration.global, t1)?,
                     Job::start_dots(item, base, windows, full_scale, t2)?,
                     Job::start_check(item, base, check_windows, full_scale, t3)?,
                 ];
 
-                Job::start_sequence(JobKind::GazeAuto, steps).map(Job::in_vr)
+                let context = RunContext {
+                    started_unix_ms: Some(unix_ms()),
+                    model: model.and_then(model_name),
+                    eye_positions: Some(eyes),
+                };
+
+                Job::start_sequence(JobKind::GazeAuto, steps)
+                    .map(|job| job.with_run_context(context).in_vr())
             })?;
 
             // Reaching the full scale on both axes makes the look-around's ±1 the
@@ -240,6 +304,20 @@ pub async fn show_check(calibration: &CalibrationService, vr: &VrService) -> Res
 }
 
 /// A seed for the check's dots, different each run.
+/// Now, in milliseconds since the Unix epoch.
+fn unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_millis() as u64)
+}
+
+/// `model` as the tracking settings spell it.
+fn model_name(model: ModelKind) -> Option<String> {
+    serde_json::to_value(model)
+        .ok()
+        .and_then(|value| value.as_str().map(str::to_owned))
+}
+
 fn seed() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -307,7 +385,7 @@ fn hold_show(seconds: f64) -> Show {
 }
 
 /// A recenter's show: the dot glides from `from` to straight ahead while a large
-/// ring closes onto it, and holds there for the averaged window at the end.
+/// ring closes onto it, and holds there for the window the median reads at the end.
 fn recenter_show(from: Angles, seconds: f64) -> Show {
     let window = RECENTER_SAMPLE_WINDOW_SEC as f32;
     let timing = Timing {
