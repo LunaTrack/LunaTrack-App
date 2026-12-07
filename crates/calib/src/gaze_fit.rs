@@ -216,7 +216,11 @@ pub fn fit(dots: &[DotSample], full_scale_deg: f32) -> Result<EyeFit, String> {
         }
     }
 
-    let curves = [0, 1].map(|axis| stage_b(&stage_a, &kept, axis));
+    let pairs: Vec<([f32; 2], [f32; 2])> = kept
+        .iter()
+        .map(|dot| (stage_a.apply(dot.raw), dot.target))
+        .collect();
+    let curves = curves_for(&pairs);
 
     // The report measures both stages together, the way the gaze will come out.
     let built = curves
@@ -298,16 +302,22 @@ fn miss(stage_a: &GazeFit, dot: &DotSample) -> f32 {
     (u[0] - dot.target[0]).hypot(u[1] - dot.target[1])
 }
 
+/// Stage B of both axes from each dot's (corrected gaze, target). Public so other
+/// stage A forms can be tried offline with the same curves.
+pub fn curves_for(pairs: &[([f32; 2], [f32; 2])]) -> [Vec<Point>; 2] {
+    [0, 1].map(|axis| stage_b(pairs, axis))
+}
+
 /// Stage B of one axis: the curve from stage A's output to the target, through
 /// one point per row or column of dots, made monotone, with end points at ±1.
 /// Too few rows or columns give the straight line.
-fn stage_b(stage_a: &GazeFit, dots: &[DotSample], axis: usize) -> Vec<Point> {
+fn stage_b(dots: &[([f32; 2], [f32; 2])], axis: usize) -> Vec<Point> {
     let straight = vec![Point::new(-1.0, -1.0), Point::new(1.0, 1.0)];
 
     // (corrected, target) of every dot, grouped by target.
     let mut pairs: Vec<(f32, f32)> = dots
         .iter()
-        .map(|dot| (stage_a.apply(dot.raw)[axis], dot.target[axis]))
+        .map(|(corrected, target)| (corrected[axis], target[axis]))
         .collect();
     pairs.sort_by(|a, b| a.1.total_cmp(&b.1));
 

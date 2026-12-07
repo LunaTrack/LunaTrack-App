@@ -179,6 +179,24 @@ move, in the order center, top left, top right, bottom right, bottom left; `gaze
 - Within one wearing the second order still cuts leave-one-out RMS from 3.53 to 2.77° (mean of runs 1-4, mostly the
   edges), but not on run 4 (3.43 vs 3.45), and its check median is better on runs 2-3 and worse on 1 and 4.
 
+### G6 check: second order with the curves (2026-12-07)
+`gaze_fit_eval` gains "second order + curves": the 7-term stage A, then the app's own curves (`gaze_fit::curves_for`)
+on its output. It has no outlier pass yet.
+
+| Run | LOO RMS current / 2nd+curves | Check median current / 2nd+curves | Half-way corners from 13 dots |
+| --- | --- | --- | --- |
+| 1 | 3.66 / 2.88 | 1.34 / 1.32 | 2.56 / 2.47 |
+| 2 | 3.51 / 2.23 | 1.99 / 1.81 | 1.65 / 1.27 |
+| 3 | 3.51 / 2.33 | 1.99 / 1.31 | 1.72 / 1.44 |
+| 4 | 3.43 / 3.42 | 1.34 / 1.14 | 2.28 / 2.02 |
+| Mean | 3.53 / 2.71 | | |
+
+- Within one wearing it is better or equal on every measure of every run, and unlike the second order without curves
+  its check is never worse.
+- After re-wearing (the two precise recenters, run 4's fit) it is worse: RMS 1.99 and 1.73° against the current
+  1.26 and 1.40°, and the right corners stay off. It doesn't fix the squeeze, and may follow the old wearing's shape
+  more closely. Two recenters on one wearing are a small sample.
+
 ### Later
 - **G6:** the second-order stage A (`x²`, `y²`, `x²·y`; clamped extrapolation, centered features, a 4-term fallback,
   new fields that default to 0). It goes into `gaze_fit_eval` as a model first.
