@@ -522,9 +522,24 @@ impl Job {
     }
 
     /// Gives a gaze recenter where each eye looks straight ahead (left, right; x, y
-    /// in output units), so the gaze reads that there rather than 0.
-    pub fn with_straight_ahead(mut self, targets: [[f32; 2]; 2]) -> Self {
+    /// in output units over `full_scale_deg`), so the gaze reads that there rather
+    /// than 0.
+    ///
+    /// On the gaze it also records each eye's raw gaze over the window the median
+    /// reads, as one dot, for the run record.
+    pub fn with_straight_ahead(mut self, targets: [[f32; 2]; 2], full_scale_deg: f32) -> Self {
         self.straight_ahead = Some(targets);
+        self.full_scale_deg = full_scale_deg;
+
+        if self.kind == JobKind::Recenter && self.item == GAZE_ITEM {
+            self.dots = vec![DotWindow {
+                from: self.end() - RECENTER_SAMPLE_WINDOW_SEC,
+                // The window runs to the last tick, which lands on the end itself.
+                to: f64::INFINITY,
+                targets,
+            }];
+        }
+
         self
     }
 
@@ -583,9 +598,10 @@ impl Job {
             self.collect_lid_samples(outputs);
         }
 
+        // A recenter has a dot only on the gaze in VR (`with_straight_ahead`).
         if matches!(
             self.kind,
-            JobKind::GazeDots | JobKind::GazeCheck | JobKind::PreciseRecenter
+            JobKind::GazeDots | JobKind::GazeCheck | JobKind::PreciseRecenter | JobKind::Recenter
         ) {
             self.collect_dot_ticks(t, outputs);
         }
@@ -936,7 +952,29 @@ impl Job {
             self.fit_lid_by_gaze(&mut calib);
         }
 
-        Ok((calib, notes, None))
+        let run = (self.kind == JobKind::Recenter && !self.dots.is_empty())
+            .then(|| self.fast_recenter_run(&calib));
+
+        Ok((calib, notes, run))
+    }
+
+    /// A one-dot recenter's run record: each eye that sent samples, with the dot
+    /// and the center it left.
+    fn fast_recenter_run(&self, calib: &ItemCalib) -> GazeRun {
+        let mut run = self.empty_run();
+
+        for (index, side) in EYE_SIDES.iter().enumerate() {
+            if self.dot_ticks[index].is_empty() {
+                continue;
+            }
+
+            run.eyes.push(EyeRun {
+                fast_recenter: self.dot_records(index),
+                ..eye_run(calib, side)
+            });
+        }
+
+        run
     }
 
     /// Keeps each eye's raw gaze, and raw lid, while a dot is being captured.

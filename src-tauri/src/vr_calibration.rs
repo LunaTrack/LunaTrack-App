@@ -155,17 +155,23 @@ pub async fn start(
             (show, now + EYELID_PREPARE_SEC, true, Some(intro), captions)
         }
         VrCalibration::Recenter => {
-            // Without eye positions the eyes look at 0, as on the desktop.
+            // Without eye positions the eyes look at 0, as on the desktop, and there
+            // is no run record.
             let straight = status.eyes.map(|eyes| straight_ahead(eyes, full_scale));
+            let context = RunContext {
+                started_unix_ms: Some(unix_ms()),
+                model: model.and_then(model_name),
+                eye_positions: status.eyes,
+            };
 
             calibration.start_job_with(GAZE, JobKind::Recenter, |item, base, _| {
                 let job = Job::start_recenter(item, base, BUTTON_RECENTER_SEC, now)?;
                 let job = match straight {
-                    Some(targets) => job.with_straight_ahead(targets),
+                    Some(targets) => job.with_straight_ahead(targets, full_scale),
                     None => job,
                 };
 
-                Ok(job.in_vr())
+                Ok(job.with_run_context(context).in_vr())
             })?;
 
             let show = recenter_show(Angles::default(), BUTTON_RECENTER_SEC);
@@ -232,7 +238,7 @@ pub async fn start(
             calibration.start_job_with(GAZE, JobKind::GazeAuto, |item, base, calibration| {
                 let steps = vec![
                     Job::start_recenter(item, base, SEQUENCE_RECENTER_SEC, t0)?
-                        .with_straight_ahead(straight),
+                        .with_straight_ahead(straight, full_scale),
                     Job::start(JobKind::LookAround, item, base, &calibration.global, t1)?,
                     Job::start_dots(item, base, windows, full_scale, t2)?,
                     Job::start_check(item, base, check_windows, full_scale, t3)?,

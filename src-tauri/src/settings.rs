@@ -131,6 +131,10 @@ pub struct UiSettings {
     /// Shows the tools and parameters meant for development.
     pub developer_mode: bool,
 
+    /// Keeps what each VR gaze calibration and recenter measured as files, for
+    /// comparing fits offline. Only counts in developer mode.
+    pub save_gaze_runs: bool,
+
     /// The part of each camera's frame that the Tracking page shows and the models read.
     pub camera_crops: [CameraCrop; 3],
 
@@ -158,6 +162,7 @@ impl Default for UiSettings {
             locale: SUPPORTED_LOCALES[0].to_owned(),
             reduce_motion: false,
             developer_mode: false,
+            save_gaze_runs: false,
             camera_crops: Default::default(),
             show_landmarks: true,
             pane_sizes: BTreeMap::new(),
@@ -169,6 +174,11 @@ impl Default for UiSettings {
 }
 
 impl UiSettings {
+    /// Whether the gaze runs are kept: the switch, and developer mode, which shows it.
+    pub fn saves_gaze_runs(&self) -> bool {
+        self.developer_mode && self.save_gaze_runs
+    }
+
     /// The settings with every field forced into its valid range.
     pub fn normalized(mut self) -> Self {
         // A NaN scale (hand-edited file) would survive `clamp`, so it resets.

@@ -25,6 +25,7 @@ export const DEFAULT_SETTINGS: UiSettings = {
     locale: 'en',
     reduceMotion: false,
     developerMode: false,
+    saveGazeRuns: false,
     cameraCrops: [FULL_CROP, FULL_CROP, FULL_CROP],
     showLandmarks: true,
     paneSizes: {},

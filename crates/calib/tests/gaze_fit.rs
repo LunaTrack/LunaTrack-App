@@ -3,8 +3,8 @@
 use calib::gaze_fit::{self, EyeFit};
 use calib::{
     AxisKey, AxisOutput, AxisParams, Calibration, Domain, DotSample, DotWindow, Engine, FilterMode,
-    FilterSettings, FilterTuning, GazeCheck, GazeFit, Job, JobKind, JobPhase, JobStep, Layout,
-    MapMode, MonotoneCubic, Outputs, Point, RawFrame, RunContext,
+    FilterSettings, FilterTuning, GazeCheck, GazeFit, GazeRun, Job, JobKind, JobPhase, JobStep,
+    Layout, MapMode, MonotoneCubic, Outputs, Point, RawFrame, RunContext,
 };
 
 const FULL_SCALE: f32 = 30.0;
@@ -745,6 +745,14 @@ fn centered_for_undoes_the_map() {
 /// Runs a gaze recenter on a dot-fitted side with [`offset_curve`] on both axes,
 /// both eyes looking at `raw`, and returns what each eye's gaze then reads there.
 fn recenter_through_offset_curve(raw: [f32; 2], straight: Option<[[f32; 2]; 2]>) -> [[f32; 2]; 2] {
+    recenter_on_offset_curve(raw, straight).0
+}
+
+/// [`recenter_through_offset_curve`], with the run record the recenter left.
+fn recenter_on_offset_curve(
+    raw: [f32; 2],
+    straight: Option<[[f32; 2]; 2]>,
+) -> ([[f32; 2]; 2], Option<GazeRun>) {
     let layout = Layout::embedded();
     let mut calibration = unfiltered(&layout);
     let item = layout.item("gaze").expect("gaze").clone();
@@ -770,7 +778,7 @@ fn recenter_through_offset_curve(raw: [f32; 2], straight: Option<[[f32; 2]; 2]>)
 
     let job = Job::start_recenter(&item, &calibration.items["gaze"], 1.0, 0.0).expect("start");
     let mut job = match straight {
-        Some(targets) => job.with_straight_ahead(targets),
+        Some(targets) => job.with_straight_ahead(targets, FULL_SCALE),
         None => job,
     };
 
@@ -780,7 +788,7 @@ fn recenter_through_offset_curve(raw: [f32; 2], straight: Option<[[f32; 2]; 2]>)
         match job.advance(t, &tick_outputs([raw; 2], [0.3; 2])) {
             JobStep::Running(_) => {}
             JobStep::Done(result) => {
-                return ["left", "right"].map(|side| {
+                let reads = ["left", "right"].map(|side| {
                     let side = &result.calib.sides[side];
 
                     [0, 1].map(|a| {
@@ -789,6 +797,8 @@ fn recenter_through_offset_curve(raw: [f32; 2], straight: Option<[[f32; 2]; 2]>)
                         params.evaluate(Domain::Signed, side.mode, raw[a] - params.center)
                     })
                 });
+
+                return (reads, result.gaze_run);
             }
             JobStep::Failed { message } => panic!("{message}"),
         }
@@ -818,6 +828,39 @@ fn a_recenter_after_a_dot_fit_reads_where_each_eye_looks() {
         read.iter().flatten().all(|value| value.abs() < 1e-3),
         "{read:?}"
     );
+}
+
+#[test]
+fn a_fast_recenter_in_vr_records_its_dot() {
+    // Property: a recenter that knows where each eye looks keeps, per eye, one dot
+    // with that target and the median raw gaze of the window it centered on, and
+    // the center it left. Without eye positions there is no record.
+    let raw = [0.19, 0.065];
+    let straight = [[0.032, 0.0], [-0.032, 0.0]];
+
+    let (_, run) = recenter_on_offset_curve(raw, Some(straight));
+    let run = run.expect("a run record");
+    assert_eq!(run.full_scale_deg, FULL_SCALE);
+    assert_eq!(run.eyes.len(), 2);
+    for (eye, target) in run.eyes.iter().zip(straight) {
+        assert!(eye.dots.is_empty() && eye.recenter.is_empty());
+
+        let [dot] = eye.fast_recenter.as_slice() else {
+            panic!("one dot: {:?}", eye.fast_recenter)
+        };
+        assert_eq!(dot.target, target);
+        assert_eq!(dot.raw, Some(raw));
+        // About the 1 s window at 60 ticks a second.
+        assert!((55..=62).contains(&dot.samples), "{}", dot.samples);
+        assert!(
+            eye.center.iter().all(|c| c.abs() > 1e-3),
+            "{:?}",
+            eye.center
+        );
+    }
+
+    let (_, run) = recenter_on_offset_curve(raw, None);
+    assert!(run.is_none());
 }
 
 #[test]

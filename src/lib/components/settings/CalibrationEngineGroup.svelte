@@ -3,6 +3,7 @@
     import { getCalibrationStats, setInputSource, setSimTrackerRate, toError } from '$lib/api/commands'
     import type { CalibrationStats, InputSource } from '$lib/api/types'
     import { m } from '$lib/paraglide/messages'
+    import { settings } from '$lib/state/settings.svelte'
     import { NumberStepper, Switch } from '$lib/ui'
     import SettingBlock from './SettingBlock.svelte'
     import SettingGroup from './SettingGroup.svelte'
@@ -87,6 +88,18 @@
                     decreaseLabel={m.calib_step_decrease()}
                     increaseLabel={m.calib_step_increase()}
                     onCommit={commitRate}
+                />
+            {/snippet}
+        </SettingRow>
+    </SettingBlock>
+
+    <SettingBlock>
+        <SettingRow label={m.dev_save_gaze_runs()} hint={m.dev_save_gaze_runs_hint()}>
+            {#snippet children({ labelId })}
+                <Switch
+                    checked={settings.value.saveGazeRuns}
+                    aria-labelledby={labelId}
+                    onCheckedChange={saveGazeRuns => void settings.update({ saveGazeRuns })}
                 />
             {/snippet}
         </SettingRow>

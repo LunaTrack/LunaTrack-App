@@ -12,10 +12,12 @@
 //!   A broken override is ignored and reported as a warning.
 //! - `calibration.json` holds the user's calibration. A corrupt file is moved
 //!   to `calibration.json.corrupt` and the defaults take over.
-//! - `gaze-runs/run-<ms>.json` keeps what each VR dot calibration and check
-//!   measured (`calib::GazeRun`), one file per run, named after the Unix time in
-//!   milliseconds. Nothing in the app reads them; they are for comparing gaze fits
-//!   offline (`crates/calib/examples/gaze_fit_eval.rs`). They are never deleted.
+//! - `gaze-runs/run-<ms>.json` keeps what each VR dot calibration, check and
+//!   precise or fast recenter measured (`calib::GazeRun`), one file per run, named
+//!   after the Unix time in milliseconds, while the Developer section's switch for
+//!   them is on ([`CalibrationService::set_save_gaze_runs`]). Nothing in the app
+//!   reads them; they are for comparing gaze fits offline
+//!   (`crates/calib/examples/gaze_fit_eval.rs`). They are never deleted.
 //!
 //! With an empty state directory (the client failed to start) everything
 //! stays in memory and no file is ever written.
@@ -36,6 +38,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -388,6 +391,9 @@ struct Shared {
 
     /// Set once, before the engine starts. Only the first call counts.
     output_sink: OnceLock<OutputSink>,
+
+    /// Whether gaze runs are kept as files; off unless a developer turns it on.
+    save_gaze_runs: AtomicBool,
 }
 
 /// Receives each tick's outputs. The OSC sender is one.
@@ -437,6 +443,7 @@ impl CalibrationService {
                 warning,
                 unavailable,
                 dir: dir.to_owned(),
+                save_gaze_runs: AtomicBool::new(false),
                 epoch: Instant::now(),
                 inner: Mutex::new(Inner {
                     calibration,
@@ -468,6 +475,11 @@ impl CalibrationService {
     /// Sets where each tick's outputs go. Only the first call counts.
     pub fn set_output_sink(&self, sink: OutputSink) {
         let _ = self.shared.output_sink.set(sink);
+    }
+
+    /// Turns keeping the gaze runs as files on or off; off from the start.
+    pub fn set_save_gaze_runs(&self, save: bool) {
+        self.shared.save_gaze_runs.store(save, Ordering::Relaxed);
     }
 
     /// The layout, its warning and the actions that cannot run.
@@ -974,9 +986,9 @@ impl Shared {
     }
 
     /// Keeps `run` as a new file in [`GAZE_RUNS_DIR`]; nothing without a state
-    /// directory. An existing file is never overwritten.
+    /// directory or while saving is off. An existing file is never overwritten.
     fn save_gaze_run(&self, run: &calib::GazeRun) -> Result<(), String> {
-        if self.dir.as_os_str().is_empty() {
+        if self.dir.as_os_str().is_empty() || !self.save_gaze_runs.load(Ordering::Relaxed) {
             return Ok(());
         }
 

@@ -72,6 +72,7 @@ impl AppState {
 
         // An empty `state_dir` makes the service keep everything in memory.
         let calibration = CalibrationService::new(&state_dir);
+        calibration.set_save_gaze_runs(settings.saves_gaze_runs());
 
         let tracking = TrackingService::new(&settings.camera_crops, &state_dir);
         if let Some(client) = &client {
@@ -131,6 +132,8 @@ impl AppState {
 
         // Models read each camera the way the Tracking page shows it.
         self.tracking.set_crops(&settings.camera_crops);
+        self.calibration
+            .set_save_gaze_runs(settings.saves_gaze_runs());
 
         if !self.state_dir.as_os_str().is_empty() {
             settings

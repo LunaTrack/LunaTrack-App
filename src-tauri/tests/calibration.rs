@@ -970,12 +970,39 @@ fn the_gaze_tap_shows_each_tracked_eye() {
 }
 
 #[test]
+fn no_gaze_run_file_is_kept_while_saving_is_off() {
+    // Property: saving starts off, so a finished check writes no gaze runs folder.
+    let dir = TempDir::new("gaze_runs_off");
+    let service = CalibrationService::new(&dir.0);
+    let mut runtime = service.runtime(7);
+    let windows: Vec<DotWindow> = (0..3)
+        .map(|i| DotWindow {
+            from: f64::from(i) + 0.2,
+            to: f64::from(i) + 1.0,
+            targets: [[0.0, 0.0]; 2],
+        })
+        .collect();
+
+    service
+        .start_job_with("gaze", JobKind::GazeCheck, |item, base, _| {
+            Job::start_check(item, base, windows, 30.0, 0.0)
+        })
+        .expect("start");
+    drive(&mut runtime, 0.0, 4.0);
+
+    // Only a finished job leaves an undo snapshot.
+    assert!(service.undo_job("gaze").is_ok(), "the check has finished");
+    assert!(!dir.0.join(GAZE_RUNS_DIR).exists());
+}
+
+#[test]
 fn a_check_leaves_a_gaze_run_file() {
-    // Property: a finished check keeps its record as a new file in the gaze runs
-    // folder, named after the run's start time, and a second run with the same time
-    // gets its own file instead of overwriting the first.
+    // Property: with saving on, a finished check keeps its record as a new file in
+    // the gaze runs folder, named after the run's start time, and a second run with
+    // the same time gets its own file instead of overwriting the first.
     let dir = TempDir::new("gaze_runs");
     let service = CalibrationService::new(&dir.0);
+    service.set_save_gaze_runs(true);
     let mut runtime = service.runtime(7);
     let windows: Vec<DotWindow> = (0..3)
         .map(|i| DotWindow {

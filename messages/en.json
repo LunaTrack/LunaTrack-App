@@ -355,6 +355,8 @@
     "curve_preset_ease_out": "Ease out",
     "curve_preset_linear": "Linear",
     "dev_calibration_heading": "Calibration engine",
+    "dev_save_gaze_runs": "Keep gaze runs",
+    "dev_save_gaze_runs_hint": "Saves what each VR gaze calibration and recenter measured as a small file in the gaze-runs folder of the app's data, for comparing fits offline.",
     "dev_engine_rate": "Engine rate",
     "dev_engine_rate_value": "{hz} Hz",
     "dev_sim_rate": "Simulated tracker rate",

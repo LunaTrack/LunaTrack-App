@@ -143,15 +143,18 @@ fn main() {
         );
 
         for eye in &run.eyes {
+            let base = last_dots
+                .iter()
+                .find(|(side, _)| *side == eye.side)
+                .map(|(_, dots)| dots.as_slice());
+
             if eye.dots.is_empty() {
-                let base = last_dots.iter().find(|(side, _)| *side == eye.side);
-                if let Some((_, dots)) = base {
-                    report_recenter_models(eye, dots, run.full_scale_deg, &models);
-                }
+                report_recenters(eye, base, run.full_scale_deg, &models);
                 continue;
             }
 
             let loo = report_eye(eye, run.full_scale_deg, &models);
+            report_fast_recenter(eye, &samples(&eye.dots), run.full_scale_deg);
             summary.push((format!("{name} {}", eye.side), loo));
             last_dots.retain(|(side, _)| *side != eye.side);
             last_dots.push((eye.side.clone(), samples(&eye.dots)));
@@ -203,18 +206,6 @@ fn read_run(path: &Path) -> Result<GazeRun, String> {
 
 /// Prints one eye's report; returns each model's leave-one-out RMS.
 fn report_eye(eye: &EyeRun, full_scale_deg: f32, models: &[Model]) -> Vec<Option<f32>> {
-    // A precise recenter's record has no fit dots, only the five it moved the center
-    // by; what each still misses after the move shows how well the fit holds there.
-    if eye.dots.is_empty() && !eye.recenter.is_empty() {
-        println!(
-            "--- {} eye: a precise recenter, {} dots",
-            eye.side,
-            eye.recenter.len()
-        );
-        report_recenter(eye, full_scale_deg);
-        return vec![None; models.len()];
-    }
-
     let dots = samples(&eye.dots);
     let checks = samples(&eye.check);
     let deg = |value: f32| value * full_scale_deg;
@@ -428,6 +419,53 @@ fn report_lid(rows: &[([f32; 2], [f32; 2], Option<f32>)]) {
         "lid: correlation of dy with the lid past its rise with the gaze {:+.2} over {} dots",
         correlation(&dy, &lid_left),
         with_lid.len()
+    );
+}
+
+/// A run without fit dots: a precise recenter, a fast one, or both, against the
+/// last dot run of the same eye (`base`) when there was one.
+fn report_recenters(
+    eye: &EyeRun,
+    base: Option<&[DotSample]>,
+    full_scale_deg: f32,
+    models: &[Model],
+) {
+    if !eye.recenter.is_empty() {
+        println!(
+            "--- {} eye: a precise recenter, {} dots",
+            eye.side,
+            eye.recenter.len()
+        );
+        report_recenter(eye, full_scale_deg);
+        if let Some(base) = base {
+            report_recenter_models(eye, base, full_scale_deg, models);
+        }
+    }
+    if !eye.fast_recenter.is_empty() {
+        println!("--- {} eye: a fast recenter", eye.side);
+        match base {
+            Some(base) => report_fast_recenter(eye, base, full_scale_deg),
+            None => println!("no dot run before it"),
+        }
+    }
+}
+
+/// A fast recenter's dot through the app's fit on `base` with the center at 0, as
+/// right after the dots: how far the raw gaze straight ahead has moved since.
+fn report_fast_recenter(eye: &EyeRun, base: &[DotSample], full_scale_deg: f32) {
+    let Some(dot) = samples(&eye.fast_recenter).into_iter().next() else {
+        return;
+    };
+    let Some(fitted) = fit_current(base, full_scale_deg) else {
+        return;
+    };
+    let Some(m) = miss(&fitted.predict, &dot) else {
+        return;
+    };
+    let [dx, dy] = m.map(|value| value * full_scale_deg);
+
+    println!(
+        "fast recenter straight ahead, through the dot fit with the center at 0: dx {dx:.2} dy {dy:.2} deg"
     );
 }
 

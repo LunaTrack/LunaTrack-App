@@ -23,6 +23,8 @@ export interface UiSettings {
     reduceMotion: boolean
     /** Show the tools and parameters meant for development. */
     developerMode: boolean
+    /** Keep what each VR gaze calibration and recenter measured as files; only counts in developer mode. */
+    saveGazeRuns: boolean
     /** The part of each camera's frame that the Tracking page shows and the models read. */
     cameraCrops: CameraCrop[]
     /** Draw the points the eye model placed over the camera pictures. */
