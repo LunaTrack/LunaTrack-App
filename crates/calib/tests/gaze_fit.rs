@@ -756,3 +756,102 @@ fn a_dots_job_records_each_dot() {
         assert_eq!(record.raw, Some(camera(target)));
     }
 }
+
+#[test]
+fn a_precise_recenter_moves_the_center_by_the_mean_miss() {
+    // Property: under a dot fit's curves, the center moves by the mean of the dots'
+    // offsets, so a gaze shifted since the fit reads on target again; the fit and
+    // the curves stay. An eye with too few usable dots keeps its center, with a
+    // note, and the record keeps the dots.
+    let layout = Layout::embedded();
+    let mut calibration = unfiltered(&layout);
+    let item = layout.item("gaze").expect("gaze").clone();
+
+    for side in ["left", "right"] {
+        let side = calibration
+            .items
+            .get_mut("gaze")
+            .and_then(|item| item.sides.get_mut(side))
+            .expect("side");
+
+        side.gaze_fit = Some(GazeFit::default());
+        side.mode = MapMode::Graph;
+        for axis in ["x", "y"] {
+            let params = side.axes.get_mut(axis).expect("axis");
+            params.center = 0.0;
+            params.curve = offset_curve();
+            params.symmetric = false;
+        }
+    }
+    let base = calibration.items["gaze"].clone();
+    let params = base.sides["left"].axes["x"].clone();
+
+    // The centre and the four half-way corners, 2.5 s apart.
+    let targets = [
+        [0.03, 0.0],
+        [0.45, 0.3],
+        [0.45, -0.3],
+        [-0.39, -0.3],
+        [-0.39, 0.3],
+    ];
+    let windows: Vec<DotWindow> = targets
+        .iter()
+        .enumerate()
+        .map(|(i, &target)| DotWindow {
+            from: i as f64 * 2.5 + 1.7,
+            to: i as f64 * 2.5 + 2.5,
+            targets: [target, target],
+        })
+        .collect();
+    let mut job =
+        Job::start_precise_recenter(&item, &base, windows, FULL_SCALE, 0.0).expect("start");
+
+    // The left eye reads where the curves need it, moved by a shift; the right eye
+    // only sends the first two dots.
+    let shift = [0.07, -0.04];
+    let raw_at = |target: [f32; 2]| {
+        [0, 1].map(|a| params.centered_for(Domain::Signed, MapMode::Graph, target[a]) + shift[a])
+    };
+
+    for k in 0.. {
+        let t = f64::from(k) / 60.0;
+        let index = ((t / 2.5) as usize).min(targets.len() - 1);
+        let left = raw_at(targets[index]);
+        let right = if index < 2 {
+            raw_at(targets[index])
+        } else {
+            [f32::NAN; 2]
+        };
+
+        match job.advance(t, &tick_outputs([left, right], [0.3; 2])) {
+            JobStep::Running(_) => {}
+            JobStep::Done(result) => {
+                let left = &result.calib.sides["left"];
+                for (a, axis) in ["x", "y"].iter().enumerate() {
+                    let center = left.axes[*axis].center;
+                    assert!((center - shift[a]).abs() < 1e-3, "{axis}: {center}");
+                    assert_eq!(left.axes[*axis].curve, offset_curve());
+                }
+                assert_eq!(left.gaze_fit, Some(GazeFit::default()));
+
+                assert_eq!(result.calib.sides["right"].axes["x"].center, 0.0);
+                assert!(
+                    result.notes.iter().any(|note| note.contains("right")),
+                    "{:?}",
+                    result.notes
+                );
+
+                let run = result.gaze_run.expect("run");
+                let eye = run
+                    .eyes
+                    .iter()
+                    .find(|eye| eye.side == "left")
+                    .expect("left");
+                assert_eq!(eye.recenter.len(), 5);
+                assert!(eye.dots.is_empty() && eye.check.is_empty());
+                return;
+            }
+            JobStep::Failed { message } => panic!("{message}"),
+        }
+    }
+}

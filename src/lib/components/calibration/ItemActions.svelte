@@ -133,6 +133,17 @@
         if (error) toasts.error(error)
     }
 
+    // The gaze's center from five dots in the headset; its overlay and result line work as for the other VR jobs
+    async function preciseRecenter() {
+        clearResult()
+
+        try {
+            await startVrCalibration('preciseRecenter')
+        } catch (error) {
+            toasts.error(toError(error).message)
+        }
+    }
+
     async function resetCenter() {
         clearResult()
 
@@ -199,58 +210,95 @@
 {#if item.actions.length > 0 || item.gazeView}
     <div class="top">
         <div class="controls">
+            <!-- Grouped by purpose; a narrow page wraps whole groups, never single buttons -->
             {#if item.actions.length > 0}
-                <div class="buttons">
-                    {#each autos as action (actionKey(action))}
-                        {#if inVr}
-                            <Button
-                                variant="primary"
-                                disabled={!vr.connected || !available(action) || busy || noData}
-                                onclick={startInVr}
-                            >
-                                {m.calib_action_auto()}
-                            </Button>
-                        {:else}
-                            <Button
-                                variant="primary"
-                                disabled={!simple || !available(action) || busy || noData}
-                                title={simple ? undefined : m.calib_auto_simple_only()}
-                                onclick={() => start(jobKindOf(action.method))}
-                            >
-                                {m.calib_action_auto()}
-                            </Button>
-                        {/if}
-                    {/each}
+                <div class="groups">
+                    <div class="group" role="group" aria-labelledby="{item.id}-calibrate">
+                        <span class="group-label" id="{item.id}-calibrate">{m.calib_group_calibrate()}</span>
+                        <div class="row">
+                            {#each autos as action (actionKey(action))}
+                                {#if inVr}
+                                    <Button
+                                        variant="primary"
+                                        disabled={!vr.connected || !available(action) || busy || noData}
+                                        onclick={startInVr}
+                                    >
+                                        {m.calib_action_auto()}
+                                    </Button>
+                                {:else}
+                                    <Button
+                                        variant="primary"
+                                        disabled={!simple || !available(action) || busy || noData}
+                                        title={simple ? undefined : m.calib_auto_simple_only()}
+                                        onclick={() => start(jobKindOf(action.method))}
+                                    >
+                                        {m.calib_action_auto()}
+                                    </Button>
+                                {/if}
+                            {/each}
 
-                    {#each recenters as action (actionKey(action))}
-                        <RecenterButton item={item.id} disabled={!available(action) || noData} />
+                            <!-- Offered only while the last job can be taken back -->
+                            <Button variant="quiet" disabled={!lastJob?.ok} onclick={undo}>{m.calib_undo()}</Button>
+                        </div>
+                    </div>
 
-                        <Button variant="secondary" disabled={!available(action) || busy} onclick={resetCenter}>
-                            {m.calib_reset_center()}
-                        </Button>
-                    {/each}
+                    {#if recenters.length > 0}
+                        <div class="group" role="group" aria-labelledby="{item.id}-center">
+                            <span class="group-label" id="{item.id}-center">{m.calib_group_center()}</span>
+                            <div class="row">
+                                {#each recenters as action (actionKey(action))}
+                                    <!-- Next to the precise one, the one-dot recenter is the fast one -->
+                                    <RecenterButton item={item.id} fast={inVr} disabled={!available(action) || noData} />
 
-                    <!-- The live gaze over the dot grid in the headset; a calibration that starts ends it -->
-                    {#if inVr}
-                        <Button
-                            variant="secondary"
-                            disabled={!vr.connected || busy}
-                            aria-pressed={vr.status?.preview ?? false}
-                            onclick={togglePreview}
-                        >
-                            {vr.status?.preview ? m.calib_vr_preview_stop() : m.calib_vr_preview()}
-                        </Button>
+                                    {#if inVr}
+                                        <Button
+                                            variant="secondary"
+                                            disabled={!vr.connected || !available(action) || busy || noData}
+                                            title={m.calib_recenter_precise_hint()}
+                                            onclick={preciseRecenter}
+                                        >
+                                            {m.calib_recenter_precise()}
+                                        </Button>
+                                    {/if}
+
+                                    <Button variant="secondary" disabled={!available(action) || busy} onclick={resetCenter}>
+                                        {m.calib_reset_center()}
+                                    </Button>
+                                {/each}
+                            </div>
+                        </div>
                     {/if}
 
-                    <!-- Offered only while the last job can be taken back -->
-                    <Button variant="quiet" disabled={!lastJob?.ok} onclick={undo}>{m.calib_undo()}</Button>
+                    <!-- The live gaze over the dot grid in the headset, and the last check there; a calibration that starts
+                         ends the preview -->
+                    {#if inVr}
+                        <div class="group" role="group" aria-labelledby="{item.id}-view">
+                            <span class="group-label" id="{item.id}-view">{m.calib_group_view()}</span>
+                            <div class="row">
+                                <Button
+                                    variant="secondary"
+                                    disabled={!vr.connected || busy}
+                                    aria-pressed={vr.status?.preview ?? false}
+                                    onclick={togglePreview}
+                                >
+                                    {vr.status?.preview ? m.calib_vr_preview_stop() : m.calib_vr_preview()}
+                                </Button>
 
-                    {#each item.actions as action (actionKey(action))}
-                        {#if !available(action)}
-                            <span class="later">{m.calib_action_coming_later()}</span>
-                        {/if}
-                    {/each}
+                                {#if hasCheck}
+                                    <Button variant="quiet" disabled={!vr.connected || busy} onclick={showCheck}>
+                                        {m.calib_vr_check_show()}
+                                    </Button>
+                                {/if}
+                            </div>
+                        </div>
+                    {/if}
                 </div>
+
+                {#each item.actions as action (actionKey(action))}
+                    {#if !available(action)}
+                        <span class="later">{m.calib_action_coming_later()}</span>
+                    {/if}
+                {/each}
             {/if}
 
             <!-- Without SteamVR the gaze's Auto calibrate stays off; this says why. The connection itself is automatic. -->
@@ -284,14 +332,6 @@
                     {/if}
                 </p>
             {/each}
-
-            {#if hasCheck}
-                <div>
-                    <Button variant="quiet" size="sm" disabled={!vr.connected || busy} onclick={showCheck}>
-                        {m.calib_vr_check_show()}
-                    </Button>
-                </div>
-            {/if}
 
             <!-- A failed job leaves its reason here, since it is still true after the toast is gone -->
             <!-- Every automatic job reports here; a recenter reports as a toast instead -->
@@ -380,9 +420,26 @@
         min-width: 0;
     }
 
-    .buttons {
+    .groups {
         display: flex;
         flex-wrap: wrap;
+        gap: var(--s-3) var(--s-5);
+    }
+
+    .group {
+        display: flex;
+        flex-direction: column;
+        gap: var(--s-1);
+    }
+
+    .group-label {
+        color: var(--ink-dim);
+        font-size: var(--fs-xs);
+    }
+
+    /* A group's buttons stay on one line; the groups wrap instead */
+    .row {
+        display: flex;
         align-items: center;
         gap: var(--s-2);
     }

@@ -10,8 +10,12 @@ use crate::layout::{Axis, Domain, Item};
 use crate::lid;
 use crate::params::{AxisParams, Global, ItemCalib, MapMode, SideCalib};
 
-/// Window the recenter job averages over at the end of its countdown.
-pub const RECENTER_SAMPLE_WINDOW_SEC: f64 = 0.25;
+/// Window at the end of a recenter's countdown whose median becomes the center. A
+/// second rides out the model's noise, which a quarter second didn't.
+pub const RECENTER_SAMPLE_WINDOW_SEC: f64 = 1.0;
+
+/// Fewest of the precise recenter's dots an eye needs to be recentered.
+pub const MIN_PRECISE_RECENTER_DOTS: usize = 3;
 
 /// Smallest spread (p98 - p2) a look-around must show to be trusted.
 pub const MIN_LOOK_AROUND_SPAN: f32 = 0.05;
@@ -94,6 +98,10 @@ const RANGE_HIGH_PERCENTILE: f32 = 0.98;
 pub enum JobKind {
     /// Moves the center to where the user looks.
     Recenter,
+
+    /// Moves the gaze's center by its mean miss over a few dots shown in a VR
+    /// headset, through the calibration as it is. Changes nothing but the center.
+    PreciseRecenter,
 
     /// Measures center and range while the user looks around.
     LookAround,
@@ -339,7 +347,9 @@ impl Job {
                 unit_targets(item)?,
             ),
             JobKind::Expression => (EXPRESSION_SEC, targets_where(item, |_| true)),
-            JobKind::GazeDots | JobKind::GazeCheck => return Err(JobError::NoDots),
+            JobKind::GazeDots | JobKind::GazeCheck | JobKind::PreciseRecenter => {
+                return Err(JobError::NoDots);
+            }
             JobKind::GazeAuto => return Err(JobError::BadSequence),
         };
 
@@ -454,6 +464,25 @@ impl Job {
         Self::start_dot_job(JobKind::GazeCheck, item, base, dots, full_scale_deg, t)
     }
 
+    /// Starts a [`JobKind::PreciseRecenter`] job: like [`Self::start_dots`], but it
+    /// only moves the gaze's center, by the mean miss over the dots.
+    pub fn start_precise_recenter(
+        item: &Item,
+        base: &ItemCalib,
+        dots: Vec<DotWindow>,
+        full_scale_deg: f32,
+        t: f64,
+    ) -> Result<Self, JobError> {
+        Self::start_dot_job(
+            JobKind::PreciseRecenter,
+            item,
+            base,
+            dots,
+            full_scale_deg,
+            t,
+        )
+    }
+
     fn start_dot_job(
         kind: JobKind,
         item: &Item,
@@ -554,7 +583,10 @@ impl Job {
             self.collect_lid_samples(outputs);
         }
 
-        if matches!(self.kind, JobKind::GazeDots | JobKind::GazeCheck) {
+        if matches!(
+            self.kind,
+            JobKind::GazeDots | JobKind::GazeCheck | JobKind::PreciseRecenter
+        ) {
             self.collect_dot_ticks(t, outputs);
         }
 
@@ -748,7 +780,7 @@ impl Job {
             JobKind::LookAround | JobKind::Expression | JobKind::GazeAuto => {
                 (JobPhase::Recording, self.end())
             }
-            JobKind::GazeDots | JobKind::GazeCheck => {
+            JobKind::GazeDots | JobKind::GazeCheck | JobKind::PreciseRecenter => {
                 // Recording inside a capture window, waiting for the next one otherwise.
                 match self.dots.iter().find(|dot| t < dot.to) {
                     Some(dot) if t >= dot.from => (JobPhase::Recording, dot.to),
@@ -783,6 +815,10 @@ impl Job {
         if self.kind == JobKind::GazeCheck {
             let (calib, run) = self.finish_check();
             return Ok((calib, Vec::new(), Some(run)));
+        }
+        if self.kind == JobKind::PreciseRecenter {
+            let (calib, notes, run) = self.finish_precise_recenter()?;
+            return Ok((calib, notes, Some(run)));
         }
 
         let mut calib = self.base.clone();
@@ -820,10 +856,12 @@ impl Job {
                         return Err("no samples received".to_owned());
                     }
 
-                    // Centering on the mean of the raw value makes the centered
-                    // value zero, whatever the old center was.
-                    let sum: f32 = timed.iter().map(|&(_, v)| v).sum();
-                    let mean = sum / timed.len() as f32;
+                    // Centering on the median of the raw value makes the centered
+                    // value zero, whatever the old center was. A median, because a
+                    // blink or a glance in the window shouldn't pull it.
+                    let mut values = values_of(&timed);
+                    values.sort_by(f32::total_cmp);
+                    let mean = percentile(&values, 0.5);
 
                     // The gaze must also read where the eye looks, through its map. A
                     // dot fit's curves don't pass through 0, so a center on the mean
@@ -840,8 +878,11 @@ impl Job {
                     params.center = center;
                     params.range = range;
                 }
-                JobKind::GazeDots | JobKind::GazeCheck | JobKind::GazeAuto => {
-                    unreachable!("finished by finish_dots or the sequence")
+                JobKind::GazeDots
+                | JobKind::GazeCheck
+                | JobKind::GazeAuto
+                | JobKind::PreciseRecenter => {
+                    unreachable!("finished by its own finish or the sequence")
                 }
                 JobKind::Expression => {
                     let mut values = values_of(&timed);
@@ -975,6 +1016,76 @@ impl Job {
         }
 
         (calib, run)
+    }
+
+    /// Moves each eye's gaze center by the mean miss over the dots, through the
+    /// base's fit and map, so that on average each dot reads where that eye looks.
+    /// Only an offset: a gain or a tilt from a few dots would follow their noise, and
+    /// what moves between runs is a shift. An eye with fewer than
+    /// [`MIN_PRECISE_RECENTER_DOTS`] usable dots keeps its center, with a note; the
+    /// job fails only when no eye could be recentered.
+    fn finish_precise_recenter(&self) -> Result<(ItemCalib, Vec<String>, GazeRun), String> {
+        let mut calib = self.base.clone();
+        let mut run = self.empty_run();
+        let mut notes = Vec::new();
+        let mut moved = 0;
+
+        for (index, side) in EYE_SIDES.iter().enumerate() {
+            if self.dot_ticks[index].is_empty() {
+                continue;
+            }
+
+            let records = self.dot_records(index);
+            let Some(side_calib) = calib.sides.get_mut(*side) else {
+                continue;
+            };
+            let mode = side_calib.mode;
+            let fit = side_calib.gaze_fit;
+
+            // Each dot's corrected gaze, and where it would have to be.
+            let usable: Vec<([f32; 2], [f32; 2])> = records
+                .iter()
+                .filter_map(|record| {
+                    record
+                        .raw
+                        .map(|raw| (fit.map_or(raw, |fit| fit.apply(raw)), record.target))
+                })
+                .collect();
+
+            if usable.len() < MIN_PRECISE_RECENTER_DOTS {
+                notes.push(format!(
+                    "the {side} eye had only {} usable dots, so it kept its center",
+                    usable.len()
+                ));
+            } else {
+                for (a, axis) in ["x", "y"].iter().enumerate() {
+                    let params = side_calib
+                        .axes
+                        .entry((*axis).to_owned())
+                        .or_insert_with(|| AxisParams::default_for(Domain::Signed));
+                    let offsets = usable.iter().map(|(corrected, target)| {
+                        corrected[a] - params.centered_for(Domain::Signed, mode, target[a])
+                    });
+
+                    params.center = offsets.sum::<f32>() / usable.len() as f32;
+                    *params = std::mem::take(params).normalized_for(Domain::Signed);
+                }
+                moved += 1;
+            }
+
+            run.eyes.push(EyeRun {
+                recenter: records,
+                ..eye_run(&calib, side)
+            });
+        }
+
+        if moved > 0 {
+            Ok((calib, notes, run))
+        } else if notes.is_empty() {
+            Err("no samples received".to_owned())
+        } else {
+            Err(notes.join("; "))
+        }
     }
 
     /// Fits each eye's gaze to the dots. An eye without samples keeps what it has;

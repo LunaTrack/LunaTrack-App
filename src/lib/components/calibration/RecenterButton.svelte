@@ -11,9 +11,11 @@
         /** Item to recenter. */
         item: string
         disabled?: boolean
+        /** Named the fast one, next to the gaze's precise recenter. */
+        fast?: boolean
     }
 
-    let { item, disabled = false }: Props = $props()
+    let { item, disabled = false, fast = false }: Props = $props()
 
     // With SteamVR connected the gaze recenters on a dot in the headset, which is quick; otherwise after a countdown
     const inVr = $derived(item === 'gaze' && vr.connected)
@@ -77,7 +79,7 @@
     {#if running}
         <span class="count num">{seconds}</span>
     {:else}
-        {m.calib_recenter()}
+        {fast ? m.calib_recenter_fast() : m.calib_recenter()}
     {/if}
 </Button>
 

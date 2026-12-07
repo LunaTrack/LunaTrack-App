@@ -138,14 +138,18 @@ the app's 0.25 s recenter.
 ## Next steps decided (2026-12-07)
 
 ### G5. Two recenters
+**Status:** implemented on 2026-12-07 as Fast recenter and Precise recenter, with the grouped actions below; waits on
+the user's visual review and a live run.
+
 - **Quick recenter (stays):** the current Recenter button, one dot straight ahead. Its window grows from a 0.25 s mean
   to a 1 s median.
 - **Five-dot recenter (new, its own button):** the centre dot and the four half-way corners (±12.5°, ±9°), each held
   like a calibration dot and read as a median. The center moves by the mean of the five offsets, through the map and
   with each eye's own targets, as the quick recenter does since the recenter fix. **Offset only:** the simulation shows
   a gain or an affine map from five dots fits their noise. It takes about 12 s.
-- **Name: open.** It must not read as a calibration: it shifts the gaze and keeps the fit and the curves. Candidates:
-  "Precise recenter", "Recenter (5 dots)", "Fine recenter". "Fast recalibrate" is out, since it refits nothing.
+- **Names:** the one-dot button is "Fast recenter" in VR (plain "Recenter" on the desktop countdown), the five-dot
+  one "Precise recenter". Neither reads as a calibration: both shift the gaze and keep the fit and the curves. An eye
+  with fewer than 3 usable dots keeps its center.
 
 ### UI note: group the gaze actions
 The gaze calibration page already has Auto calibrate, Recenter, Reset center, Preview in VR, Undo and Show the check

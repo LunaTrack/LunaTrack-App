@@ -173,6 +173,17 @@ fn read_run(path: &Path) -> Result<GazeRun, String> {
 
 /// Prints one eye's report; returns each model's leave-one-out RMS.
 fn report_eye(eye: &EyeRun, full_scale_deg: f32, models: &[Model]) -> Vec<Option<f32>> {
+    // A precise recenter's record has no fit dots; it is kept for the drift between
+    // runs, which this report doesn't cover.
+    if eye.dots.is_empty() && !eye.recenter.is_empty() {
+        println!(
+            "--- {} eye: a precise recenter, {} dots",
+            eye.side,
+            eye.recenter.len()
+        );
+        return vec![None; models.len()];
+    }
+
     let dots = samples(&eye.dots);
     let checks = samples(&eye.check);
     let deg = |value: f32| value * full_scale_deg;

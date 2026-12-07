@@ -14,7 +14,8 @@ use crate::gaze_fit::GazeFit;
 /// Format version of [`GazeRun`]. Raise it when a field changes meaning.
 pub const GAZE_RUN_VERSION: u32 = 1;
 
-/// One run: a dot fit, a check, or both from one auto calibration.
+/// One run: a dot fit, a check, both from one auto calibration, or a precise
+/// recenter.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct GazeRun {
@@ -57,6 +58,9 @@ impl GazeRun {
                     if !eye.check.is_empty() {
                         known.check = eye.check;
                     }
+                    if !eye.recenter.is_empty() {
+                        known.recenter = eye.recenter;
+                    }
                     known.fit = eye.fit.or(known.fit);
                     known.curves = eye.curves.or(known.curves.take());
                     known.center = eye.center;
@@ -95,6 +99,10 @@ pub struct EyeRun {
 
     /// The check's dots, in the order they were shown.
     pub check: Vec<DotRecord>,
+
+    /// A precise recenter's dots, in the order they were shown.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub recenter: Vec<DotRecord>,
 
     /// Stage A and the curves (x, y) the run left, and the centers under them.
     #[serde(skip_serializing_if = "Option::is_none")]
