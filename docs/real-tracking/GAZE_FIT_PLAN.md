@@ -220,6 +220,24 @@ so G6 no longer does worse there than the four terms. Against the version fitted
 little on the check (runs 1 and 2 are 0.07-0.09° worse than the four terms, run 3 0.4° better) for passing the
 y-only bend and holding up after re-wearing.
 
+### G6 run 5: the first calibration with G6 live (2026-12-07)
+Run 5 (`run-1796655025491`) with a precise recenter a minute later (`run-1796655136368`), same wearing:
+
+| Measure | 4-term | G6 |
+| --- | --- | --- |
+| LOO RMS | 4.38 | 3.17 |
+| Check median (the app showed 0.9°) | 0.74 | 0.92 |
+| Half-way corners, fit on 13 | 2.37 | 2.86 |
+| Precise recenter RMS | 1.64 | 2.16 |
+
+- The check's 0.9° against the 1.3° of the last runs is the run, not G6: the four terms on the same dots give 0.74°.
+- This run has no arc (top +0.17°, bottom +0.12°), which is what the second order took in runs 1-4.
+- The right side is the weak part again: at (25.8°, 0) the fit misses by 3.6° in y and at (13.4°, -9°) by 2.9° in x,
+  and the right dots keep fewer samples (38-44 of 48 against 48 on the left). The precise recenter's right corners
+  miss by 2.6 and 3.6°. That points at the tracking looking right, not at the fit.
+- Over all five runs, leave-one-out favours G6 every time (mean 2.57 vs 3.70°), but the held-out sets are even: check
+  median sum 7.35 vs 7.40°, corners from 13 dots 10.58 vs 10.38°, the three precise recenters 4.52 vs 4.30°.
+
 ### Later
 - **G6 follow-up:** collect precise recenters after re-wearing, to see whether the second order holds up there
   over more wearings than one.
