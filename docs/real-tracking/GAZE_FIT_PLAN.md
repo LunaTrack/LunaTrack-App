@@ -69,3 +69,51 @@ and check median 1.34°, against 3.25 to 4.48° and 3.95 to 4.9° with the old m
 - **Reading:** the gain is mostly at the edges, the left-out corners: 8.4° worst becomes 5.4°. Inside the check's area
   the current fit is already about 1.3°.
 - **Next:** three more runs to confirm the top-row arc and the gain from `x²·y` before step 3.
+
+### Runs 1-4 (2026-12-07, same model, camera settings and crop)
+
+Fittings: run 1 on its own; runs 2 and 3 back to back without taking the headset off; run 4 after putting it on again.
+
+| Run | Train | LOO RMS / max (current) | LOO RMS / max (+ `x²`, `y²`, `x²·y`, sketch) | Check median (current / sketch) | Arc top / bottom |
+|---|---|---|---|---|---|
+| 1 | 1.51° | 3.66 / 8.36° | 2.48 / 5.40° | 1.34 / 1.48° | −4.03 / −0.38° |
+| 2 | 1.40° | 3.51 / 6.93° | 2.31 / 4.54° | 1.99 / 0.67° | −3.26 / −0.10° |
+| 3 | 1.55° | 3.51 / 6.54° | 2.03 / 5.14° | 1.99 / 1.41° | −2.73 / −1.31° |
+| 4 | 1.55° | 3.43 / 8.17° | 3.08 / 5.41° | 1.34 / 1.97° | −2.05 / +1.80° |
+| Mean | 1.50° | 3.53° | 2.48° | 1.67 / 1.38° | −3.0 / ±1° |
+
+- **Arc:** it shows up on every run on the top row, −2 to −4°. On the bottom row it changes sign from run to run, so
+  it is noise there.
+- **Second-order terms:** they cut the left-out misses by about 30% on every run, and the worst one from 6.5-8.4° to
+  4.5-5.4°. On the check they help on average but not on every run (only 5 dots per run).
+- **Lid:** the correlation is +0.19, −0.09, −0.18 and +0.18. It isn't the cause.
+- **Check offset:** x is +1.05, +1.08, +0.65 and +0.17°; y is about 0. It is small, and it is unexplained.
+- **13 vs 17:** the results are mixed and settle nothing.
+
+**Cross-run.** Each run's saved fit was applied to the other runs' dots and check dots (RMS, °):
+
+| Fit \ on | 1 | 2 | 3 | 4 |
+|---|---|---|---|---|
+| 1 | 1.94 / 2.49 | 7.53 / 2.56 | 6.47 / 2.18 | 2.89 / 2.30 |
+| 2 | 7.32 / 2.04 | 1.60 / 1.62 | 4.37 / 2.29 | 7.92 / 1.99 |
+| 3 | 6.45 / 2.57 | 4.06 / 2.24 | 1.61 / 1.61 | 5.51 / 1.93 |
+| 4 | 3.11 / 2.17 | 7.70 / 2.01 | 5.70 / 1.94 | 1.59 / 2.06 |
+
+The first number in each cell is without a recenter; the second is with a map-aware recenter on the run's first dot,
+the straight one.
+
+- **The raw gaze moves between runs, even without taking the headset off.** Runs 2 and 3 were 2.5 minutes apart in one
+  fitting, and the straight dot's raw y still moved from 0.183 to 0.252 (about 4°). An old fit then misses by 4-8°.
+- **A recenter takes most of that back.** Another run's fit plus a recenter lands at 1.9-2.6°, against 1.6-2.1° for a
+  run's own fit. So the move is mostly a shift, and recalibrating after putting the headset on is not needed.
+- **One dot is a noisy recenter.** On run 1, its own fit got worse with the recenter (1.94 → 2.49°). The app's
+  recenter takes 0.25 s; a longer window, a median, or more than one dot would steady it.
+
+**Reading.**
+
+- The second-order stage A is worth doing: a steady 30% cut at the edges. The top-row arc is its shape (`x²·y`).
+- The larger error in use, though, is the raw gaze moving within minutes, which an aging calibration carries until
+  the next recenter. How the recenter measures, and how to keep the gaze from moving (option 2, the corner-relative
+  gaze, if the move is the headset slipping), could matter more.
+- To tell slip from the model drifting, record frames during a calibration: the corners' positions show whether the
+  eye moved in the picture.
