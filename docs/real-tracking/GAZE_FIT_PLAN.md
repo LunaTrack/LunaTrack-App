@@ -134,3 +134,31 @@ the app's 0.25 s recenter.
 
 - An offset from five dots beats one dot, by about 0.2° on average and 0.3° at worst.
 - A gain or an affine map from five dots fits their noise and does worse. The move between runs is a shift.
+
+## Next steps decided (2026-12-07)
+
+### G5. Two recenters
+- **Quick recenter (stays):** the current Recenter button, one dot straight ahead. Its window grows from a 0.25 s mean
+  to a 1 s median.
+- **Five-dot recenter (new, its own button):** the centre dot and the four half-way corners (±12.5°, ±9°), each held
+  like a calibration dot and read as a median. The center moves by the mean of the five offsets, through the map and
+  with each eye's own targets, as the quick recenter does since the recenter fix. **Offset only:** the simulation shows
+  a gain or an affine map from five dots fits their noise. It takes about 12 s.
+- **Name: open.** It must not read as a calibration: it shifts the gaze and keeps the fit and the curves. Candidates:
+  "Precise recenter", "Recenter (5 dots)", "Fine recenter". "Fast recalibrate" is out, since it refits nothing.
+
+### UI note: group the gaze actions
+The gaze calibration page already has Auto calibrate, Recenter, Reset center, Preview in VR, Undo and Show the check
+in VR. One more button in the same row would wrap button by button and look untidy. Group them by purpose, and wrap
+whole groups, never single buttons:
+- **Calibrate:** Auto calibrate (primary), Undo.
+- **Center:** Recenter, the five-dot recenter, Reset center.
+- **Check and view:** Preview in VR, Show the check in VR.
+
+Each group gets a small label or a divider. The fit and check lines stay under the groups. The user reviews the
+layout visually.
+
+### Later
+- **G6:** the second-order stage A (`x²`, `y²`, `x²·y`; clamped extrapolation, centered features, a 4-term fallback,
+  new fields that default to 0). It goes into `gaze_fit_eval` as a model first.
+- **Drift cause:** record frames during a calibration, to tell headset slip (option 2) from the model drifting.
