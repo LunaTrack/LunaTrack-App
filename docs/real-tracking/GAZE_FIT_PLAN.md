@@ -92,7 +92,7 @@ Fittings: run 1 on its own; runs 2 and 3 back to back without taking the headset
 
 **Cross-run.** Each run's saved fit was applied to the other runs' dots and check dots (RMS, °):
 
-| Fit \ on | 1 | 2 | 3 | 4 |
+| Fit of run ↓, on run → | 1 | 2 | 3 | 4 |
 |---|---|---|---|---|
 | 1 | 1.94 / 2.49 | 7.53 / 2.56 | 6.47 / 2.18 | 2.89 / 2.30 |
 | 2 | 7.32 / 2.04 | 1.60 / 1.62 | 4.37 / 2.29 | 7.92 / 1.99 |
