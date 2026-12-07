@@ -37,6 +37,10 @@ const BASE_DOTS: usize = 13;
 /// Targets this close (output units) count as one row or column.
 const SAME_LEVEL: f32 = 0.03;
 
+/// How far from 0 (output units) a row's middle dot may be: an eye off the head's
+/// middle sees the dot straight ahead about 1° to the side.
+const MIDDLE_REACH: f32 = 0.1;
+
 /// A gaze map from raw gaze to output units, fitted on some dots.
 type Predict = Box<dyn Fn([f32; 2]) -> [f32; 2]>;
 
@@ -326,7 +330,7 @@ fn report_arc(rows: &[([f32; 2], [f32; 2], Option<f32>)], full_scale_deg: f32) {
             .iter()
             .filter(|row| (row.0[1] - level).abs() < SAME_LEVEL)
             .collect();
-        let middle = row.iter().find(|row| row.0[0].abs() < SAME_LEVEL);
+        let middle = row.iter().find(|row| row.0[0].abs() < MIDDLE_REACH);
         let corners: Vec<f32> = row
             .iter()
             .filter(|row| row.0[0].abs() > 0.5)

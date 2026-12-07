@@ -42,3 +42,30 @@ to measure, and changes no fit.
 - `cargo fmt`, `cargo check --workspace`, `cargo clippy --workspace --all-targets`, `cargo test --workspace`.
 - `pnpm check` (the frontend mock's timings follow the 17 dots).
 - Live: an auto calibration leaves a new file in `gaze-runs/`, with 17 dots and 5 check dots per eye.
+
+## G4 results
+
+### Run 1 (2026-12-07, LEAP fine-tuned candidate, left eye)
+
+The run used a fine-tuned LEAP model, which cut the misses far more than any fit change could: training RMS 1.51°
+and check median 1.34°, against 3.25 to 4.48° and 3.95 to 4.9° with the old model.
+
+| | Current fit | Polynomial only (sketch) | + `x²`, `y²` | + `x²·y` |
+|---|---|---|---|---|
+| Training RMS | 1.51° | 3.16° | 1.68° | 1.31° |
+| Leave-one-out RMS / max | 3.66 / 8.36° | 4.90 / 9.23° | 3.16 / 6.48° | 2.48 / 5.40° |
+| Check median (5 dots) | 1.34° | 2.24° | 1.91° | 1.48° |
+
+- **Arc:** the top row's corners read 4.0° lower than its middle; the bottom row's read 0.4° lower. The bend grows
+  looking up, which is the `x²·y` shape.
+- **Lid:** the correlation of the y miss with the lid, past the lid's rise with the gaze, is +0.19. That is weak, so the
+  lid covering the pupil isn't the main cause.
+- **Noise:** the dots' IQR is mostly 0.15° or less, so the 1.5° left is the map's shape, not noise.
+- **13 vs 17:** a fit on 13 predicts the half-way corners at 2.10°, against 2.56° when each is left out of 17. One run
+  can't decide this.
+- **Offset:** the check's mean miss is +1.05° in x and +0.09° in y. Watch it in the next runs.
+- **The sketch columns** are stage A alone, with no curves: a scratch least-squares fit (ridge 0.05 on the new terms),
+  not app code. They show what the terms add, not the final numbers.
+- **Reading:** the gain is mostly at the edges, the left-out corners: 8.4° worst becomes 5.4°. Inside the check's area
+  the current fit is already about 1.3°.
+- **Next:** three more runs to confirm the top-row arc and the gain from `x²·y` before step 3.
