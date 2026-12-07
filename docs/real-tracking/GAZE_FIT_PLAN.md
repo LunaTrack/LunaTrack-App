@@ -117,3 +117,20 @@ the straight one.
   gaze, if the move is the headset slipping), could matter more.
 - To tell slip from the model drifting, record frames during a calibration: the corners' positions show whether the
   eye moved in the picture.
+
+### Recenter on five dots (simulated on runs 1-4)
+
+The run's own centre dot and the four half-way corners (±12.5°, ±9°) recenter it under a fit. The result is scored on
+the other 12 dots and the 5 check dots (RMS, °). Each dot here is a 0.8 s median, so "1 dot" is already steadier than
+the app's 0.25 s recenter.
+
+| Recenter | Own fit, mean (max) | Other run's fit, mean (max) |
+|---|---|---|
+| None | 1.78 (1.99) | 5.67 (7.90) |
+| 1 dot (as now) | 2.09 (2.63) | 2.27 (2.71) |
+| 5 dots, offset | **1.92 (2.18)** | **2.10 (2.41)** |
+| 5 dots, offset and gain per axis | 2.00 (2.25) | 2.39 (3.07) |
+| 5 dots, 2D affine | 2.16 (2.48) | 2.55 (3.38) |
+
+- An offset from five dots beats one dot, by about 0.2° on average and 0.3° at worst.
+- A gain or an affine map from five dots fits their noise and does worse. The move between runs is a shift.
