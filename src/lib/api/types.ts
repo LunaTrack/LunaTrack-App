@@ -529,6 +529,11 @@ export interface GazeFit {
     scale: [number, number]
     x: [number, number, number, number]
     y: [number, number, number, number]
+    /** The second-order terms (x², y², x²·y) of x and y; absent or 0 in a four-term fit. */
+    x2?: [number, number, number]
+    y2?: [number, number, number]
+    /** How far the fit's dots reached from `mean`, in `scale` units; the second-order terms hold past it. */
+    reach?: [number, number]
     /** How far the dots kept are from their targets after the whole map, RMS, in degrees. */
     rmsDeg: number
     dotsUsed: number

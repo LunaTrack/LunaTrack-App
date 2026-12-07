@@ -5,9 +5,12 @@
 //! shows targets at known angles and fits, per eye, two stages:
 //!
 //! - **Stage A**, a 2D correction of the raw gaze `(x, y)` toward the target
-//!   angles: `u = a·x + b·y + c·x·y + d` per output axis, by least squares with a
-//!   small ridge. It takes the mixing, the signs and the offset. Dots that don't
-//!   fit (a look away, a blink the gate missed) are dropped one at a time.
+//!   angles: `u = a·x + b·y + c·x·y + d` per output axis, plus `x²`, `y²` and
+//!   `x²·y` when there are enough dots, by least squares with a small ridge. It
+//!   takes the mixing, the signs and the offset, and the second-order terms a
+//!   gain that changes across the field and rows that bend, which the per-axis
+//!   curves can't. Dots that don't fit (a look away, a blink the gate missed) are
+//!   dropped one at a time.
 //! - **Stage B**, a monotone curve per axis from the corrected value to the
 //!   target, through one point per row or column of dots. It takes what bends.
 //!   It is stored as the axis' graph curve, so the user can edit it.
@@ -31,8 +34,20 @@ const OUTLIER_FLOOR: f32 = 2.0 / 30.0;
 const OUTLIER_RMS: f32 = 2.5;
 
 /// How strongly the fit pulls each coefficient toward 0, per dot: almost nothing
-/// for the linear terms, more for the cross term, which only a full grid pins down.
-const RIDGE: [f64; 4] = [1e-4, 1e-4, 0.05, 0.0];
+/// for the linear terms, more for the cross term, which only a full grid pins down,
+/// and a little for the second-order terms `x², y², x²·y`.
+const RIDGE: [f64; 7] = [1e-4, 1e-4, 0.05, 0.0, 1e-3, 1e-3, 1e-3];
+
+/// Fewest kept dots for the second-order terms; with fewer, stage A keeps its
+/// four terms. Seven terms need a margin of dots over them, and the 13-dot grid's
+/// three rows and columns to pin the squares down.
+pub const MIN_SECOND_ORDER_DOTS: usize = 12;
+
+/// Rounds of: the curves on the stage A so far, then the second-order stage A
+/// fitted to where they need each dot. One round leaves part of a bend the first
+/// curves had already taken; two settle it on a test grid and on real runs, and
+/// more begin to fit the noise (leave-one-out grows).
+const SECOND_ORDER_ROUNDS: usize = 2;
 
 /// Targets this close (output units) belong to one row or column of dots.
 const LEVEL_TOLERANCE: f32 = 0.03;
@@ -52,8 +67,9 @@ pub struct DotSample {
 }
 
 /// Stage A of one eye: corrected `u = c[0]·x + c[1]·y + c[2]·x·y + c[3]` per axis,
-/// on the raw gaze moved by `mean` and divided by `scale` first, which keeps the
-/// numbers in a range the fit handles well.
+/// plus `q[0]·x² + q[1]·y² + q[2]·x²·y`, on the raw gaze moved by `mean` and
+/// divided by `scale` first, which keeps the numbers in a range the fit handles
+/// well.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct GazeFit {
@@ -61,6 +77,16 @@ pub struct GazeFit {
     pub scale: [f32; 2],
     pub x: [f32; 4],
     pub y: [f32; 4],
+
+    /// The second-order terms (`x², y², x²·y`) of x and y; 0 in a four-term fit
+    /// and in a fit saved before they existed.
+    pub x2: [f32; 3],
+    pub y2: [f32; 3],
+
+    /// How far from `mean` the fit's dots reached, per axis, in `scale` units. The
+    /// second-order terms see the gaze held inside it, so past the dots the
+    /// correction goes on straight instead of curving away.
+    pub reach: [f32; 2],
 
     /// The RMS miss of the dots kept, in degrees, after both stages.
     pub rms_deg: f32,
@@ -78,6 +104,9 @@ impl Default for GazeFit {
             scale: [1.0; 2],
             x: [1.0, 0.0, 0.0, 0.0],
             y: [0.0, 1.0, 0.0, 0.0],
+            x2: [0.0; 3],
+            y2: [0.0; 3],
+            reach: [0.0; 2],
             rms_deg: 0.0,
             dots_used: 0,
             dots_total: 0,
@@ -88,11 +117,22 @@ impl Default for GazeFit {
 impl GazeFit {
     /// The corrected gaze of raw gaze `raw`.
     pub fn apply(&self, raw: [f32; 2]) -> [f32; 2] {
-        let [x, y] = self.normalize(raw);
-        let row = [x, y, x * y, 1.0];
-        let dot = |c: &[f32; 4]| c.iter().zip(row).map(|(c, v)| c * v).sum::<f32>();
+        let row = self.row(raw);
+        let dot = |c: &[f32; 4], q: &[f32; 3]| {
+            c.iter().chain(q).zip(row).map(|(c, v)| c * v).sum::<f32>()
+        };
 
-        [dot(&self.x), dot(&self.y)]
+        [dot(&self.x, &self.x2), dot(&self.y, &self.y2)]
+    }
+
+    /// The terms of raw gaze `raw`: `x, y, x·y, 1`, then `x², y², x²·y` on the gaze
+    /// held inside `reach`.
+    fn row(&self, raw: [f32; 2]) -> [f32; 7] {
+        let [x, y] = self.normalize(raw);
+        // min and max rather than clamp, which panics on a reach that isn't one
+        let [hx, hy] = [0, 1].map(|a| [x, y][a].max(-self.reach[a]).min(self.reach[a]));
+
+        [x, y, x * y, 1.0, hx * hx, hy * hy, hx * hx * hy]
     }
 
     /// A file edited by hand can hold anything; a broken fit becomes no fit.
@@ -103,10 +143,14 @@ impl GazeFit {
             .chain(&self.scale)
             .chain(&self.x)
             .chain(&self.y)
+            .chain(&self.x2)
+            .chain(&self.y2)
+            .chain(&self.reach)
             .all(|value| value.is_finite());
         let scaled = self.scale.iter().all(|&s| s.abs() > 1e-6);
+        let reach = self.reach.iter().all(|&r| r >= 0.0);
 
-        (finite && scaled).then_some(self)
+        (finite && scaled && reach).then_some(self)
     }
 
     fn normalize(&self, raw: [f32; 2]) -> [f32; 2] {
@@ -171,6 +215,16 @@ pub struct EyeFit {
 /// Fits both stages to the dots of one eye. `full_scale_deg` only converts the
 /// misses to degrees for the report.
 pub fn fit(dots: &[DotSample], full_scale_deg: f32) -> Result<EyeFit, String> {
+    fit_with(dots, full_scale_deg, true)
+}
+
+/// [`fit`], with the second-order terms only when `second_order` is set: the
+/// four-term stage A stays available to compare against offline.
+pub fn fit_with(
+    dots: &[DotSample],
+    full_scale_deg: f32,
+    second_order: bool,
+) -> Result<EyeFit, String> {
     let dots: Vec<DotSample> = dots
         .iter()
         .copied()
@@ -185,15 +239,21 @@ pub fn fit(dots: &[DotSample], full_scale_deg: f32) -> Result<EyeFit, String> {
     }
 
     let (mean, scale) = spread(&dots).ok_or("the eye didn't move between the dots")?;
-    let base = GazeFit {
+    let mut base = GazeFit {
         mean,
         scale,
         ..GazeFit::default()
     };
+    base.reach = [0, 1].map(|a| {
+        dots.iter()
+            .map(|dot| base.normalize(dot.raw)[a].abs())
+            .fold(0.0, f32::max)
+    });
 
-    // Drop the worst dot while it is an outlier, then fit again.
+    // Drop the worst dot while it is an outlier, then fit again. The outliers are
+    // judged on the four terms, which a stray dot can't bend around.
     let mut kept = dots.clone();
-    let mut stage_a = fit_stage_a(base, &kept).ok_or("the dots don't fit a gaze")?;
+    let mut stage_a = fit_stage_a(base, &kept, false).ok_or("the dots don't fit a gaze")?;
 
     loop {
         let misses: Vec<f32> = kept.iter().map(|dot| miss(&stage_a, dot)).collect();
@@ -209,18 +269,38 @@ pub fn fit(dots: &[DotSample], full_scale_deg: f32) -> Result<EyeFit, String> {
         match worst {
             Some(index) if kept.len() > MIN_FIT_DOTS => {
                 kept.remove(index);
-                stage_a = fit_stage_a(base, &kept).ok_or("the dots don't fit a gaze")?;
+                stage_a = fit_stage_a(base, &kept, false).ok_or("the dots don't fit a gaze")?;
             }
             Some(_) => return Err("too many dots missed; look at each dot until it closes".into()),
             None => break,
         }
     }
 
-    let pairs: Vec<([f32; 2], [f32; 2])> = kept
-        .iter()
-        .map(|dot| (stage_a.apply(dot.raw), dot.target))
-        .collect();
-    let curves = curves_for(&pairs);
+    // The second-order terms take only what the curves can't: they are fitted to
+    // where the four-term curves needed each dot's corrected gaze to be. A bend that
+    // only one axis has stays with its curve; fitted to the targets, the squares
+    // would take it too, differently in each column the grid happens to have.
+    if second_order && kept.len() >= MIN_SECOND_ORDER_DOTS {
+        for _ in 0..SECOND_ORDER_ROUNDS {
+            let curves = curves_for(&pairs_of(&stage_a, &kept));
+            let built = curves
+                .clone()
+                .map(|points| crate::curve::MonotoneCubic::new(&points));
+            let needed: Vec<DotSample> = kept
+                .iter()
+                .map(|dot| DotSample {
+                    raw: dot.raw,
+                    target: [0, 1].map(|a| invert(&curves[a], &built[a], dot.target[a])),
+                })
+                .collect();
+
+            if let Some(second) = fit_stage_a(base, &needed, true) {
+                stage_a = second;
+            }
+        }
+    }
+
+    let curves = curves_for(&pairs_of(&stage_a, &kept));
 
     // The report measures both stages together, the way the gaze will come out.
     let built = curves
@@ -243,6 +323,34 @@ pub fn fit(dots: &[DotSample], full_scale_deg: f32) -> Result<EyeFit, String> {
     Ok(EyeFit { stage_a, curves })
 }
 
+/// Each dot's (corrected gaze, target).
+fn pairs_of(stage_a: &GazeFit, dots: &[DotSample]) -> Vec<([f32; 2], [f32; 2])> {
+    dots.iter()
+        .map(|dot| (stage_a.apply(dot.raw), dot.target))
+        .collect()
+}
+
+/// Where the rising curve through `points` reaches `output`, by halving; held to
+/// the curve's ends.
+fn invert(points: &[Point], curve: &crate::curve::MonotoneCubic, output: f32) -> f32 {
+    let (Some(first), Some(last)) = (points.first(), points.last()) else {
+        return output;
+    };
+    let (mut left, mut right) = (first.x, last.x);
+
+    for _ in 0..40 {
+        let middle = (left + right) / 2.0;
+
+        if curve.eval(middle) < output {
+            left = middle;
+        } else {
+            right = middle;
+        }
+    }
+
+    (left + right) / 2.0
+}
+
 /// The mean and the spread (standard deviation) of the raw gaze, or `None` when
 /// an axis barely moved.
 fn spread(dots: &[DotSample]) -> Option<([f32; 2], [f32; 2])> {
@@ -260,17 +368,43 @@ fn spread(dots: &[DotSample]) -> Option<([f32; 2], [f32; 2])> {
     scale.iter().all(|&s| s > 1e-4).then_some((mean, scale))
 }
 
-/// Stage A by least squares on `dots`, keeping `base`'s normalization.
-fn fit_stage_a(base: GazeFit, dots: &[DotSample]) -> Option<GazeFit> {
-    let mut normal = [[0.0f64; 4]; 4];
-    let mut targets = [[0.0f64; 4]; 2];
+/// Stage A by least squares on `dots`, keeping `base`'s normalization and reach:
+/// with the second-order terms from [`MIN_SECOND_ORDER_DOTS`] dots, with four
+/// terms below that or without `second_order`.
+fn fit_stage_a(base: GazeFit, dots: &[DotSample], second_order: bool) -> Option<GazeFit> {
+    if second_order && dots.len() >= MIN_SECOND_ORDER_DOTS {
+        let [x, y] = solve_terms::<7>(&base, dots)?;
+
+        Some(GazeFit {
+            x: [x[0], x[1], x[2], x[3]],
+            y: [y[0], y[1], y[2], y[3]],
+            x2: [x[4], x[5], x[6]],
+            y2: [y[4], y[5], y[6]],
+            ..base
+        })
+    } else {
+        let [x, y] = solve_terms::<4>(&base, dots)?;
+
+        Some(GazeFit {
+            x,
+            y,
+            x2: [0.0; 3],
+            y2: [0.0; 3],
+            ..base
+        })
+    }
+}
+
+/// The first `N` terms' coefficients of x and y, by least squares with the ridge.
+fn solve_terms<const N: usize>(base: &GazeFit, dots: &[DotSample]) -> Option<[[f32; N]; 2]> {
+    let mut normal = [[0.0f64; N]; N];
+    let mut targets = [[0.0f64; N]; 2];
 
     for dot in dots {
-        let [x, y] = base.normalize(dot.raw).map(f64::from);
-        let row = [x, y, x * y, 1.0];
+        let row = base.row(dot.raw).map(f64::from);
 
-        for i in 0..4 {
-            for j in 0..4 {
+        for i in 0..N {
+            for j in 0..N {
                 normal[i][j] += row[i] * row[j];
             }
             for (axis, target) in targets.iter_mut().enumerate() {
@@ -279,20 +413,15 @@ fn fit_stage_a(base: GazeFit, dots: &[DotSample]) -> Option<GazeFit> {
         }
     }
 
-    for (i, ridge) in RIDGE.iter().enumerate() {
+    for (i, ridge) in RIDGE.iter().take(N).enumerate() {
         normal[i][i] += ridge * dots.len() as f64;
     }
 
-    let solved = targets.map(|target| lid::solve(normal, target));
-    let [Some(x), Some(y)] = solved else {
+    let [Some(x), Some(y)] = targets.map(|target| lid::solve(normal, target)) else {
         return None;
     };
 
-    Some(GazeFit {
-        x: x.map(|c| c as f32),
-        y: y.map(|c| c as f32),
-        ..base
-    })
+    Some([x.map(|c| c as f32), y.map(|c| c as f32)])
 }
 
 /// How far stage A puts a dot from its target, in output units.
@@ -302,9 +431,8 @@ fn miss(stage_a: &GazeFit, dot: &DotSample) -> f32 {
     (u[0] - dot.target[0]).hypot(u[1] - dot.target[1])
 }
 
-/// Stage B of both axes from each dot's (corrected gaze, target). Public so other
-/// stage A forms can be tried offline with the same curves.
-pub fn curves_for(pairs: &[([f32; 2], [f32; 2])]) -> [Vec<Point>; 2] {
+/// Stage B of both axes from each dot's (corrected gaze, target).
+fn curves_for(pairs: &[([f32; 2], [f32; 2])]) -> [Vec<Point>; 2] {
     [0, 1].map(|axis| stage_b(pairs, axis))
 }
 

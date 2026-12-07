@@ -197,7 +197,28 @@ on its output. It has no outlier pass yet.
   1.26 and 1.40°, and the right corners stay off. It doesn't fix the squeeze, and may follow the old wearing's shape
   more closely. Two recenters on one wearing are a small sample.
 
+### G6. Second-order stage A (2026-12-07)
+**Status:** implemented on `feature/gaze-fit`.
+- Stage A gains `x², y², x²·y` (fields `x2`, `y2`, default 0) from 12 kept dots; fewer keep the four terms. Outliers
+  are still judged on the four terms.
+- They are fitted to where the four-term curves need each dot's corrected gaze, two rounds, not to the targets. Fitted
+  to the targets (the "second order + curves" above), the squares also took a bend one axis has alone, differently
+  per grid column: a synthetic y-only bend missed by 1.4° that the curve alone takes to below 0.5°.
+- Past the dots' reach (`reach`, per axis) the squares hold, so the map goes on straight.
+- `gaze_fit_eval` now compares the app's fit with the four-term one (`gaze_fit::fit_with(.., false)`).
+
+| Run | LOO RMS 4-term / G6 | Check median 4-term / G6 |
+| --- | --- | --- |
+| 1 | 3.66 / 2.51 | 1.34 / 1.43 |
+| 2 | 3.51 / 2.11 | 1.99 / 2.06 |
+| 3 | 3.51 / 2.27 | 1.99 / 1.59 |
+| 4 | 3.43 / 2.78 | 1.34 / 1.35 |
+| Mean | 3.53 / 2.42 | |
+
+After re-wearing (run 4's fit, the two precise recenters): RMS 0.92 and 1.44° against the four-term 1.26 and 1.40°,
+so G6 no longer does worse there than the four terms. The check (5 dots) moves within ±0.1° except run 3.
+
 ### Later
-- **G6:** the second-order stage A (`x²`, `y²`, `x²·y`; clamped extrapolation, centered features, a 4-term fallback,
-  new fields that default to 0). It goes into `gaze_fit_eval` as a model first.
+- **G6 follow-up:** collect precise recenters after re-wearing, to see whether the second order holds up there
+  over more wearings than one.
 - **Drift cause:** record frames during a calibration, to tell headset slip (option 2) from the model drifting.

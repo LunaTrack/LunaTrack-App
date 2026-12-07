@@ -129,6 +129,84 @@ fn too_few_dots_or_no_movement_fail() {
 }
 
 #[test]
+fn a_row_that_bends_with_x_is_taken_by_the_second_order() {
+    // Property: a raw y that rises toward the sides (the rows bend) depends on x,
+    // which no per-axis curve can take back; the second-order terms do, and the
+    // four-term fit leaves the corners off.
+    let arc = |target: [f32; 2]| {
+        let [x, y] = target;
+        [x * 0.5, y * 0.4 + 0.1 * x * x]
+    };
+    let dots = samples(arc);
+    let worst = |fit: &EyeFit| {
+        dots.iter()
+            .map(|dot| miss_deg(through(fit, dot.raw), dot.target))
+            .fold(0.0, f32::max)
+    };
+
+    let second = gaze_fit::fit(&dots, FULL_SCALE).expect("fit");
+    let first = gaze_fit::fit_with(&dots, FULL_SCALE, false).expect("fit");
+
+    assert!(worst(&second) < 0.3, "{}", worst(&second));
+    assert!(worst(&first) > 1.0, "{}", worst(&first));
+    assert!(second.stage_a.y2[0].abs() > 0.01, "{:?}", second.stage_a.y2);
+}
+
+#[test]
+fn a_few_dots_keep_the_four_terms() {
+    // Property: below the dots the second-order terms need, stage A fits the four
+    // terms alone.
+    let dots = &samples(camera)[..gaze_fit::MIN_SECOND_ORDER_DOTS - 1];
+    let fit = gaze_fit::fit(dots, FULL_SCALE).expect("fit");
+
+    assert_eq!(fit.stage_a.x2, [0.0; 3]);
+    assert_eq!(fit.stage_a.y2, [0.0; 3]);
+}
+
+#[test]
+fn a_fit_saved_before_the_second_order_reads_as_four_terms() {
+    // Property: a file without the second-order fields loads with them at 0, so
+    // the gaze comes out as it did before.
+    let saved = r#"{"mean":[0.1,0.2],"scale":[0.5,0.5],"x":[1.0,0.2,0.1,0.0],"y":[0.0,1.0,0.0,0.3],
+        "rmsDeg":1.0,"dotsUsed":13,"dotsTotal":13}"#;
+    let fit: GazeFit = serde_json::from_str(saved).expect("parse");
+    let [x, y] = [(0.4 - 0.1) / 0.5, (-0.1 - 0.2) / 0.5];
+    let got = fit.apply([0.4, -0.1]);
+
+    assert_eq!(fit.x2, [0.0; 3]);
+    assert_eq!(fit.reach, [0.0; 2]);
+    assert!(
+        (got[0] - (x + 0.2 * y + 0.1 * x * y)).abs() < 1e-6,
+        "{got:?}"
+    );
+    assert!((got[1] - (y + 0.3)).abs() < 1e-6, "{got:?}");
+}
+
+#[test]
+fn past_the_dots_the_second_order_terms_hold() {
+    // Property: the squares see the gaze held inside the dots' reach, so past it
+    // the correction goes on straight instead of curving away.
+    let fit = GazeFit {
+        x: [1.0, 0.0, 0.0, 0.0],
+        x2: [1.0, 0.0, 0.0],
+        reach: [1.0, 1.0],
+        ..GazeFit::default()
+    };
+
+    assert_eq!(fit.apply([0.5, 0.0])[0], 0.75);
+    assert_eq!(fit.apply([3.0, 0.0])[0], 4.0);
+    assert_eq!(fit.apply([-3.0, 0.0])[0], -2.0);
+    assert!(
+        GazeFit {
+            reach: [-1.0, 1.0],
+            ..GazeFit::default()
+        }
+        .normalized()
+        .is_none()
+    );
+}
+
+#[test]
 fn the_default_fit_changes_nothing_and_a_broken_one_is_dropped() {
     // Property: the default correction is the identity; NaNs or a zero scale make
     // a fit from a file count as none.
