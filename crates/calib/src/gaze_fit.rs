@@ -244,11 +244,6 @@ pub fn fit_with(
         scale,
         ..GazeFit::default()
     };
-    base.reach = [0, 1].map(|a| {
-        dots.iter()
-            .map(|dot| base.normalize(dot.raw)[a].abs())
-            .fold(0.0, f32::max)
-    });
 
     // Drop the worst dot while it is an outlier, then fit again. The outliers are
     // judged on the four terms, which a stray dot can't bend around.
@@ -280,6 +275,15 @@ pub fn fit_with(
     // where the four-term curves needed each dot's corrected gaze to be. A bend that
     // only one axis has stays with its curve; fitted to the targets, the squares
     // would take it too, differently in each column the grid happens to have.
+    // How far the kept dots reached: a dot looked away from, dropped above, must
+    // not widen where the squares still bend.
+    base.reach = [0, 1].map(|a| {
+        kept.iter()
+            .map(|dot| base.normalize(dot.raw)[a].abs())
+            .fold(0.0, f32::max)
+    });
+    stage_a.reach = base.reach;
+
     if second_order && kept.len() >= MIN_SECOND_ORDER_DOTS {
         for _ in 0..SECOND_ORDER_ROUNDS {
             let curves = curves_for(&pairs_of(&stage_a, &kept));

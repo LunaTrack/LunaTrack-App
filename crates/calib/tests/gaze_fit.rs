@@ -111,6 +111,22 @@ fn a_dot_looked_away_from_is_dropped() {
 
     assert_eq!(fit.stage_a.dots_used, 12);
     assert_eq!(fit.stage_a.dots_total, 13);
+
+    // The dropped dot doesn't widen how far the squares bend.
+    let reach = [0, 1].map(|a| {
+        dots.iter()
+            .enumerate()
+            .filter(|(i, _)| *i != 3)
+            .map(|(_, dot)| ((dot.raw[a] - fit.stage_a.mean[a]) / fit.stage_a.scale[a]).abs())
+            .fold(0.0, f32::max)
+    });
+    for a in 0..2 {
+        assert!(
+            (fit.stage_a.reach[a] - reach[a]).abs() < 1e-5,
+            "{:?} vs {reach:?}",
+            fit.stage_a.reach
+        );
+    }
     for dot in dots
         .iter()
         .enumerate()
