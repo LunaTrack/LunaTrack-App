@@ -7,20 +7,23 @@
     import UnsavedDialog from '$lib/components/settings/UnsavedDialog.svelte'
     import { m } from '$lib/paraglide/messages'
     import { client } from '$lib/state/client.svelte'
-    import { captureOf, PARAM_WILDCARD, TARGET_GLOBAL } from '$lib/state/config'
+    import { captureOf, TARGET_GLOBAL } from '$lib/state/config'
     import { config, ConfigDraft, paramSpecs } from '$lib/state/config.svelte'
     import { settings } from '$lib/state/settings.svelte'
     import { ConfirmButton, Collapsible, Segmented, Separator } from '$lib/ui'
     import {
         CAMERA_DEV_APPLIED,
+        CAMERA_DEV_LIVE,
         CAMERA_DEV_READ_ONLY,
         CAMERA_IMMEDIATE_PARAMS,
+        captureLiveParams,
         captureParams,
         EXPOSURE_PARAMS,
         IMAGE_PARAMS,
         resetItems
     } from './panelParams'
     import FrameRateGroup from './FrameRateGroup.svelte'
+    import ProfileBar from './ProfileBar.svelte'
     import { selectionOf, targetKeyOf } from './targets'
     import TurboRow from './TurboRow.svelte'
 
@@ -113,7 +116,9 @@
     /** What Reset writes for the shown target: what the panel shows and the device takes right now. */
     const resets = $derived(
         resetItems(
-            selected === null ? captureParams(developer) : [...CAMERA_IMMEDIATE_PARAMS, ...(developer ? CAMERA_DEV_APPLIED : [])],
+            selected === null
+                ? [...captureLiveParams(developer), ...captureParams(developer)]
+                : [...CAMERA_IMMEDIATE_PARAMS, ...(developer ? [...CAMERA_DEV_LIVE, ...CAMERA_DEV_APPLIED] : [])],
             selected ?? TARGET_GLOBAL,
             param => paramSpecs.of('capture', param),
             spec =>
@@ -124,7 +129,7 @@
         )
     )
 
-    // The default becomes what is in effect, and Save on device is what makes it last.
+    // The default becomes what is in effect and this PC's setting; Save to device makes it the device's own.
     async function resetTarget() {
         draft.discard()
 
@@ -169,6 +174,17 @@
             <div class="rows">
                 <TurboRow {capture} disabled={draft.pending} />
 
+                <ParamRows
+                    domain="capture"
+                    {store}
+                    params={captureLiveParams(developer)}
+                    target={() => TARGET_GLOBAL}
+                    read={(param, target) => store.value(param, target)}
+                    write={(param, target, value) => store.setLive(target, [{ param, target, value }])}
+                    {capture}
+                />
+
+                <!-- The camera clock sets the sensors' timing, so it waits for Apply -->
                 <ParamRows
                     domain="capture"
                     {store}
@@ -238,6 +254,17 @@
                         <ParamRows
                             domain="capture"
                             {store}
+                            params={CAMERA_DEV_LIVE}
+                            target={() => camera}
+                            read={(param, target) => store.value(param, target)}
+                            write={(param, target, value) => store.setLive(target, [{ param, target, value }])}
+                            {capture}
+                        />
+
+                        <!-- The blanking sets the sensor's timing, so it waits for Apply -->
+                        <ParamRows
+                            domain="capture"
+                            {store}
                             params={CAMERA_DEV_APPLIED}
                             target={() => camera}
                             read={(param, target) => draft.value(param, target)}
@@ -272,15 +299,9 @@
         <Separator />
 
         <div class="foot">
-            <!-- Keyed: a "Saved" note belongs to the target it was saved for -->
+            <!-- Every change is this PC's setting at once; only the sensor timing of developer mode waits for Apply -->
             {#key selected}
-                <ConfigActions
-                    {store}
-                    {draft}
-                    fill
-                    showApply={selected === null || developer}
-                    saveKeys={[{ param: PARAM_WILDCARD, target: selected ?? TARGET_GLOBAL }]}
-                >
+                <ConfigActions {store} {draft} fill showApply={developer} showSave={false}>
                     {#snippet extra()}
                         <ConfirmButton
                             size="md"
@@ -292,11 +313,15 @@
                     {/snippet}
                 </ConfigActions>
             {/key}
+
+            <Separator />
+
+            <ProfileBar />
         </div>
     {/if}
 </aside>
 
-<UnsavedDialog bind:this={guard} {store} {draft} saveKeys={[{ param: PARAM_WILDCARD, target: selected ?? TARGET_GLOBAL }]} />
+<UnsavedDialog bind:this={guard} {store} {draft} canSave={false} />
 
 <style>
     .panel {
@@ -353,6 +378,8 @@
 
     .foot {
         flex: none;
+        display: grid;
+        gap: var(--s-3);
         padding: var(--s-3) var(--s-4) var(--s-4);
     }
 

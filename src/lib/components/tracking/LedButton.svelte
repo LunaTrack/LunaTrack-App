@@ -24,9 +24,6 @@
 
     let open = $state(false)
 
-    // The duty when the popover opened. Closing writes the duty only when the slider moved since then.
-    let dutyOnOpen = 0
-
     // Nothing to read while no device is connected, the same as the panel.
     $effect(() => {
         if (disabled) return
@@ -35,21 +32,12 @@
     })
 
     /**
-     * Open or close the popover. Closing saves the duty if it changed, so the device keeps it as its boot default.
+     * Open or close the popover. The duty acts while it is dragged, and this PC keeps it for the device.
      *
      * @param next Whether the popover is open now.
      */
     function openChange(next: boolean) {
-        if (next) {
-            dutyOnOpen = duty
-            open = true
-
-            return
-        }
-
-        open = false
-
-        if (duty !== dutyOnOpen) void store.save([{ param: CP.LED_DUTY, target: camera }])
+        open = next
     }
 </script>
 

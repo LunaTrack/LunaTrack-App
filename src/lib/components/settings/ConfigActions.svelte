@@ -9,7 +9,7 @@
         store: ConfigStore
         draft: ConfigDraft
         /** What Save persists; empty for the whole domain. */
-        saveKeys: ConfigKey[]
+        saveKeys?: ConfigKey[]
         /** Ask before applying, with this question on the button after the first click. */
         applyConfirm?: string | null
         /** Replaces the plain draft Apply, for a form with something to add. */
@@ -21,18 +21,24 @@
         fill?: boolean
         /** More buttons after Save. */
         extra?: Snippet
+        /** Whether the form saves on the device apart from Apply; without it the notes about saving go too. */
+        showSave?: boolean
+        /** The Apply button's label, for a form whose Apply also saves. */
+        applyLabel?: string
     }
 
     let {
         store,
         draft,
-        saveKeys,
+        saveKeys = [],
         applyConfirm = null,
         apply = () => draft.apply(),
         showApply = true,
         disabled = false,
         fill = false,
-        extra
+        extra,
+        showSave = true,
+        applyLabel
     }: Props = $props()
 
     /** How long the button waits for the second click before it relaxes. */
@@ -83,25 +89,27 @@
     <div class="buttons" class:fill>
         {#if showApply}
             <Button variant="primary" disabled={disabled || !draft.dirty || draft.pending} onclick={clickApply}>
-                {asking ? applyConfirm : m.config_apply()}
+                {asking ? applyConfirm : (applyLabel ?? m.config_apply())}
             </Button>
         {/if}
 
-        <!-- Save persists what is in effect, so unapplied edits would silently stay out of it -->
-        <Button variant="secondary" disabled={disabled || draft.dirty || saving} onclick={save}>{m.config_save()}</Button>
+        {#if showSave}
+            <!-- Save persists what is in effect, so unapplied edits would silently stay out of it -->
+            <Button variant="secondary" disabled={disabled || draft.dirty || saving} onclick={save}>{m.config_save()}</Button>
+        {/if}
 
         {@render extra?.()}
 
-        {#if saved && !unsavedHere}
+        {#if showSave && saved && !unsavedHere}
             <span class="saved">{m.config_saved()}</span>
         {/if}
     </div>
 
-    {#if draft.dirty}
+    {#if showSave && draft.dirty}
         <p class="hint">{m.config_apply_before_save()}</p>
     {/if}
 
-    {#if !disabled && (unsavedHere || unsavedElsewhere)}
+    {#if showSave && !disabled && (unsavedHere || unsavedElsewhere)}
         <p class="unsaved" role="status">{unsavedHere ? m.config_unsaved() : m.config_unsaved_elsewhere()}</p>
     {/if}
 

@@ -268,6 +268,22 @@ export interface RestartResult {
     restartError: ConfigError | null
 }
 
+/** Where the push of this PC's capture settings to the connected device stands. */
+export type ProfileSync = 'idle' | 'syncing' | 'synced' | 'failed'
+
+/** How the device's saved copy compares with this PC's settings; `unknown` until this PC saved there. */
+export type DeviceCopy = 'unknown' | 'same' | 'older'
+
+/** The capture profile of the connected device, as `get_capture_profile` and the `capture-profile` event give it. */
+export interface ProfileView {
+    deviceId: string | null
+    sync: ProfileSync
+    error: string | null
+    deviceCopy: DeviceCopy
+    autoSave: boolean
+    saving: boolean
+}
+
 /** Result of `get_device_info`. */
 export interface DeviceInfoView {
     c5Identity: string

@@ -14,8 +14,11 @@ export const TILE_PARAMS: readonly number[] = [CP.FLIP_X, CP.FLIP_Y, CP.LED_DUTY
 /** Parameters of a camera that act at once and sit in the panel, in the order the sections show them. */
 export const CAMERA_IMMEDIATE_PARAMS: readonly number[] = [...EXPOSURE_PARAMS, ...IMAGE_PARAMS]
 
-/** Developer parameters of a camera that wait for Apply (blanking, test image). */
+/** Developer parameters of a camera that wait for Apply: the blanking, which sets the sensor's timing. */
 export const CAMERA_DEV_APPLIED = paramsOf('capture', 'camera', 'apply', true)
+
+/** Developer parameters of a camera that act at once (the test image). */
+export const CAMERA_DEV_LIVE = paramsOf('capture', 'camera', 'immediate', true)
 
 /** Developer parameters of a camera that only report (chip ID). */
 export const CAMERA_DEV_READ_ONLY = paramsOf('capture', 'camera', 'readOnly', true)
@@ -55,7 +58,21 @@ export function roiItems(camera: number, scale: number, x: number, y: number): C
 }
 
 /**
- * The settings every camera shares, for the Global target: the ordinary ones, and in developer mode the low-level ones.
+ * The settings every camera shares that act at once, for the Global target: the LED policy, and in developer mode the
+ * LED frequency.
+ *
+ * @param developer Whether developer mode is on.
+ */
+export function captureLiveParams(developer: boolean): number[] {
+    return [
+        ...paramsOf('capture', 'capture', 'immediate', false),
+        ...(developer ? paramsOf('capture', 'capture', 'immediate', true) : [])
+    ]
+}
+
+/**
+ * The settings every camera shares that wait for Apply, since they set the sensor's timing: in developer mode the
+ * camera clock. Turbo mode and the frame rate have their own controls.
  *
  * @param developer Whether developer mode is on.
  */

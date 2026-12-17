@@ -29,6 +29,7 @@ import type {
     PreviewFrame,
     Processor,
     RecordingState,
+    ProfileView,
     RestartResult,
     SessionEntryView,
     SessionView,
@@ -194,6 +195,18 @@ export const saveConfig = (domain: ConfigDomain, keys: ConfigKey[]) => configCal
  * starts capture again if it ran. Rejects with a {@link ConfigError} only when the request never got that far.
  */
 export const setCaptureRestarting = (items: ConfigItem[]) => configCall<RestartResult>('set_capture_restarting', { items })
+
+/** The capture profile of the connected device. */
+export const getCaptureProfile = () => call<ProfileView>('get_capture_profile')
+
+/** Saves the settings in effect on the device as its boot defaults. Writes the device's flash. */
+export const saveCaptureProfile = () => call<ProfileView>('save_capture_profile')
+
+/** Turns saving on the device by itself on or off. */
+export const setCaptureAutoSave = (enabled: boolean) => call<ProfileView>('set_capture_auto_save', { enabled })
+
+/** Sends this PC's capture settings to the device again, after a failed push. */
+export const syncCaptureProfile = () => call<ProfileView>('sync_capture_profile')
 
 /** Restarts the device into setup mode, which ends the connection. */
 export const enterSetup = () => call<void>('enter_setup')

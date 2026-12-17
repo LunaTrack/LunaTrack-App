@@ -11,16 +11,18 @@
         store: ConfigStore
         draft: ConfigDraft
         /** What saving persists; empty for the whole domain. */
-        saveKeys: ConfigKey[]
+        saveKeys?: ConfigKey[]
         /** Replaces the plain draft Apply, for a form with something to add. */
         apply?: () => Promise<ConfigError | null>
         /** What applying these edits would cause, shown before the choice. */
         warning?: string | null
         /** Whether saving right after applying can work; a dropped connection cannot save. */
         canSave?: boolean
+        /** The Apply button's label, for a form whose Apply also saves. */
+        applyLabel?: string
     }
 
-    let { store, draft, saveKeys, apply = () => draft.apply(), warning = null, canSave = true }: Props = $props()
+    let { store, draft, saveKeys = [], apply = () => draft.apply(), warning = null, canSave = true, applyLabel }: Props = $props()
 
     // What the user tried to do, which goes ahead once the edits are dealt with. Null keeps the dialog closed.
     let next = $state<(() => void) | null>(null)
@@ -95,7 +97,7 @@
         <Button variant="secondary" disabled={busy} onclick={discard}>{m.unsaved_discard()}</Button>
 
         {#if connected}
-            <Button variant="secondary" disabled={busy} onclick={() => resolve(false)}>{m.config_apply()}</Button>
+            <Button variant="secondary" disabled={busy} onclick={() => resolve(false)}>{applyLabel ?? m.config_apply()}</Button>
 
             {#if canSave}
                 <Button variant="primary" disabled={busy} onclick={() => resolve(true)}>{m.unsaved_apply_save()}</Button>
