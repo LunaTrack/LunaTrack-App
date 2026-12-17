@@ -10,6 +10,7 @@ pub mod calibration;
 pub mod commands;
 pub mod config;
 pub mod frames;
+pub mod profile;
 #[cfg(feature = "runtime-selftest")]
 mod runtime_selftest;
 pub mod settings;
@@ -35,6 +36,9 @@ use state::AppState;
 
 /// Name of the event that carries every `ClientEvent` to the frontend.
 pub const CLIENT_EVENT: &str = "client-event";
+
+/// Name of the event that carries the capture profile's state to the frontend.
+pub const PROFILE_EVENT: &str = "capture-profile";
 
 /// Filter used when `RUST_LOG` is not set: `info` everywhere, plus `debug` for
 /// the `client` crate (every control packet) in debug builds.
@@ -137,6 +141,48 @@ fn build_state(app: &AppHandle) -> AppState {
     }
 }
 
+/// Tells the UI about the capture profile, and pushes it on every connection.
+/// Once a device runs its profile, the crops kept for it come into effect; a
+/// device that has none takes the current ones.
+fn watch_profiles(app: &AppHandle, state: &AppState) {
+    let emitter = app.clone();
+    state
+        .profiles
+        .set_notify(Arc::new(move |view: &profile::ProfileView| {
+            if let Err(error) = emitter.emit(PROFILE_EVENT, view) {
+                tracing::debug!("cannot emit {PROFILE_EVENT}: {error}");
+            }
+        }));
+
+    let Ok(client) = state.client() else {
+        return;
+    };
+
+    let handle = app.clone();
+    profile::watch(client, Arc::clone(&state.profiles), move |device| {
+        // A connection could beat the end of setup in theory; the next one applies them.
+        let Some(state) = handle.try_state::<AppState>() else {
+            return;
+        };
+        let settings = state.ui_settings();
+
+        match state.profiles.crops(device) {
+            Some(crops) if crops != settings.camera_crops => {
+                let changed = settings::UiSettings {
+                    camera_crops: crops,
+                    ..settings
+                };
+
+                if let Err(error) = state.set_ui_settings(changed) {
+                    tracing::warn!(%error, "cannot apply the device's crops");
+                }
+            }
+            Some(_) => {}
+            None => state.profiles.set_crops(settings.camera_crops),
+        }
+    });
+}
+
 /// How long the frontend gets to show the window before the backend does.
 const SHOW_WINDOW_FALLBACK: Duration = Duration::from_secs(3);
 
@@ -211,6 +257,7 @@ pub fn run() {
             // The engine runs for the whole process, also when the client failed.
             let source = state.tracking().source(state.calibration().epoch());
             state.calibration().spawn(Box::new(source));
+            watch_profiles(app.handle(), &state);
             app.manage(state);
             app.manage(steamvr::VrService::new());
 
@@ -243,6 +290,10 @@ pub fn run() {
         commands::set_config,
         commands::save_config,
         commands::set_capture_restarting,
+        commands::get_capture_profile,
+        commands::save_capture_profile,
+        commands::set_capture_auto_save,
+        commands::sync_capture_profile,
         commands::enter_setup,
         commands::connect_without_encryption,
         commands::set_encryption_policy,
@@ -319,6 +370,10 @@ pub fn run() {
         commands::set_config,
         commands::save_config,
         commands::set_capture_restarting,
+        commands::get_capture_profile,
+        commands::save_capture_profile,
+        commands::set_capture_auto_save,
+        commands::sync_capture_profile,
         commands::enter_setup,
         commands::connect_without_encryption,
         commands::set_encryption_policy,

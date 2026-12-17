@@ -7,6 +7,7 @@ use client::Client;
 
 use crate::calibration::CalibrationService;
 use crate::frames::FrameHub;
+use crate::profile::CaptureProfiles;
 use crate::settings::UiSettings;
 use crate::tracking::TrackingService;
 use crate::update::UpdateHub;
@@ -39,6 +40,9 @@ pub struct AppState {
 
     /// The chosen firmware image and the running update.
     pub update: Arc<UpdateHub>,
+
+    /// The capture settings this PC keeps for each device.
+    pub profiles: Arc<CaptureProfiles>,
 
     /// The simulator started by `start_embedded_sim`.
     #[cfg(feature = "embedded-sim")]
@@ -74,6 +78,8 @@ impl AppState {
         let calibration = CalibrationService::new(&state_dir);
         calibration.set_save_gaze_runs(settings.saves_gaze_runs());
 
+        let profiles = Arc::new(CaptureProfiles::new(&state_dir));
+
         let tracking = TrackingService::new(&settings.camera_crops, &state_dir);
         if let Some(client) = &client {
             client.set_frame_tap(tracking.tap());
@@ -89,6 +95,7 @@ impl AppState {
             calibration,
             tracking,
             update: Arc::default(),
+            profiles,
             #[cfg(feature = "embedded-sim")]
             sim: Mutex::new(None),
         }
@@ -130,8 +137,10 @@ impl AppState {
         let settings = settings.normalized();
         *lock(&self.settings) = settings.clone();
 
-        // Models read each camera the way the Tracking page shows it.
+        // Models read each camera the way the Tracking page shows it, and the
+        // crops belong to the connected device's profile.
         self.tracking.set_crops(&settings.camera_crops);
+        self.profiles.set_crops(settings.camera_crops);
         self.calibration
             .set_save_gaze_runs(settings.saves_gaze_runs());
 

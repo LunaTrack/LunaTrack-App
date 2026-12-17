@@ -53,4 +53,4 @@ tauri-plugin-dialog = "2"
 
 [dev-dependencies]
 tauri = { version = "2", features = ["test"] }
-tokio = { version = "1.53", features = ["time"] }
+tokio = { version = "1.53", features = ["time", "rt-multi-thread", "macros"] }

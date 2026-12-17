@@ -34,6 +34,7 @@ use crate::calibration::{
 use crate::config::{
     ConfigDomain, ConfigError, ConfigItem, ConfigKey, ConfigParamSpecs, RestartResult,
 };
+use crate::profile::ProfileView;
 use crate::settings::UiSettings;
 use crate::state::AppState;
 use crate::steamvr::{GazeSource, VrService, VrStatus, VrTest};
@@ -280,9 +281,12 @@ pub async fn set_auto_connect(
     Ok(state.client()?.set_auto_connect(id, enabled).await?)
 }
 
-/// Starts capture and returns the new epoch.
+/// Starts capture and returns the new epoch, once the connection's capture
+/// profile push is over.
 #[tauri::command]
 pub async fn start_capture(state: State<'_, AppState>) -> CommandResult<u16> {
+    let _gate = state.profiles.gate.read().await;
+
     Ok(state.client()?.start_capture().await?)
 }
 
@@ -295,6 +299,8 @@ pub async fn stop_capture(state: State<'_, AppState>) -> CommandResult<()> {
 /// Restarts capture and returns the new epoch.
 #[tauri::command]
 pub async fn restart_capture(state: State<'_, AppState>) -> CommandResult<u16> {
+    let _gate = state.profiles.gate.read().await;
+
     Ok(state.client()?.restart_capture().await?)
 }
 
@@ -390,7 +396,26 @@ pub async fn set_config(
     let client = config_client(&state)?;
     let entries = items.into_iter().map(ConfigEntry::from).collect();
 
-    Ok(configure(&client, domain, ConfigOp::Set, entries).await?)
+    if domain == ConfigDomain::Device {
+        return Ok(configure(&client, domain, ConfigOp::Set, entries).await?);
+    }
+
+    // A capture change waits for the connection's profile push, and what the
+    // device took becomes this PC's profile.
+    let _gate = state.profiles.gate.read().await;
+    let reply = client
+        .configure_capture(Configure {
+            op: ConfigOp::Set,
+            entries,
+        })
+        .await
+        .map_err(ConfigError::from)?;
+
+    if state.profiles.adopt_reply(&reply.entries) {
+        state.profiles.schedule_auto_save(Arc::clone(&client));
+    }
+
+    Ok(reply.entries.iter().map(ConfigItem::from).collect())
 }
 
 /// Persists the named values as boot defaults, or the whole domain when `keys`
@@ -422,9 +447,66 @@ pub async fn set_capture_restarting(
 ) -> Result<RestartResult, ConfigError> {
     let client = config_client(&state)?;
     let entries = items.into_iter().map(ConfigEntry::from).collect();
+
+    let _gate = state.profiles.gate.read().await;
     let outcome = client.set_capture_restarting(entries).await?;
 
+    if let Ok(reply) = &outcome.set
+        && state.profiles.adopt_reply(&reply.entries)
+    {
+        state.profiles.schedule_auto_save(Arc::clone(&client));
+    }
+
     Ok(outcome.into())
+}
+
+/// The capture profile of the connected device: whether it is in effect, and
+/// how the device's saved copy compares.
+#[tauri::command]
+pub async fn get_capture_profile(state: State<'_, AppState>) -> CommandResult<ProfileView> {
+    Ok(state.profiles.view())
+}
+
+/// Saves the settings in effect on the device as its boot defaults, so they
+/// stay with it on another PC. Writes the device's flash.
+#[tauri::command]
+pub async fn save_capture_profile(state: State<'_, AppState>) -> CommandResult<ProfileView> {
+    let client = state.client()?;
+
+    state.profiles.save_to_device(&client).await?;
+
+    Ok(state.profiles.view())
+}
+
+/// Turns saving on the device by itself on or off. Turning it on saves what
+/// the device does not keep yet.
+#[tauri::command]
+pub async fn set_capture_auto_save(
+    state: State<'_, AppState>,
+    enabled: bool,
+) -> CommandResult<ProfileView> {
+    state.profiles.set_auto_save(enabled);
+
+    if enabled && let Ok(client) = state.client() {
+        state.profiles.schedule_auto_save(client);
+    }
+
+    Ok(state.profiles.view())
+}
+
+/// Sends the profile to the connected device again, after a failed push.
+#[tauri::command]
+pub async fn sync_capture_profile(state: State<'_, AppState>) -> CommandResult<ProfileView> {
+    let client = state.client()?;
+    let device = client
+        .session()
+        .device_id
+        .ok_or_else(|| CommandError("no device is connected".to_owned()))?;
+
+    state.profiles.begin(&device);
+    state.profiles.sync(&client, &device).await;
+
+    Ok(state.profiles.view())
 }
 
 /// Restarts the device into setup mode, where its own page takes the Wi-Fi
