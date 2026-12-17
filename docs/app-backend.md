@@ -710,9 +710,13 @@ Every command is registered in `lib.rs` through `tauri::generate_handler!`. The 
 | `config_param_specs` | none | `{ capture: ConfigParamSpec[]; device: ConfigParamSpec[] }` | The parameter table of `crates/protocol/src/control/params.rs`, which a test holds against `CONFIG_PARAMS.md`. |
 | `get_config` | `domain: "capture" \| "device"` | `ConfigItem[]` | Every value of the domain. Capture takes one request per target, since all of them exceed one reply. |
 | `read_config` | `domain`, `items: ConfigItem[]` | `ConfigItem[]` | `GET` of the named entries. `RAW_REG` reads the register its value names. |
-| `set_config` | `domain`, `items: ConfigItem[]` | `ConfigItem[]` | `SET`: all or none, except `FAILED`. Returns the values in effect. |
+| `set_config` | `domain`, `items: ConfigItem[]` | `ConfigItem[]` | `SET`: all or none, except `FAILED`. Returns the values in effect. A capture `SET` waits for the connection's profile push, and what the device takes becomes the profile (section 11.7). |
 | `save_config` | `domain`, `keys: { param, target }[]` | `void` | `SAVE` of the named values, or the whole domain when empty. |
 | `set_capture_restarting` | `items: ConfigItem[]` | `{ values: ConfigItem[] \| null; setError: ConfigError \| null; restartError: ConfigError \| null }` | `SET` of capture values that need capture stopped (`ROI_SCALE`, `TURBO_ENABLE`, `FPS_TARGET`, `FPS_UNLOCK`) or that corrupt frames while it runs (a window move), under the state lock, stopping and restarting running capture even when the `SET` fails. Rejects if the `STOP` fails, and then nothing else was sent. |
+| `get_capture_profile` | none | `ProfileView` | The connected device's capture profile: `deviceId`, `sync` (`idle`, `syncing`, `synced`, `failed`), `error`, `deviceCopy` (`unknown`, `same`, `older`), `autoSave`, `saving`. |
+| `save_capture_profile` | none | `ProfileView` | Reads the values in effect and `SAVE`s the capture domain, then records that copy. Rejects until the push of this connection is over. Writes the device's flash. |
+| `set_capture_auto_save` | `enabled: boolean` | `ProfileView` | Saves on the device by itself 3 s after changes settle; turning it on saves what the device does not keep yet. |
+| `sync_capture_profile` | none | `ProfileView` | Pushes the profile again, after a failed push. |
 | `enter_setup` | none | `void` | Restarts the device into setup mode, which ends the connection. |
 | `get_device_info` | none | `DeviceInfoView` | `DEVICE_INFO` with its flags spelled out. |
 | `choose_firmware` | none | `FirmwareFile \| null` | Opens the file dialog, then reads and checks the file (ESP image magic, app description, readable version). Null when the dialog was closed. The image stays on this side, so the frontend never holds a path and what was checked is what gets sent. |
@@ -845,6 +849,17 @@ Scripts in [`package.json`](../package.json) that matter for M5 and M6:
 - With `embedded-sim`, `sim: Mutex<Option<sim::SimHandle>>`.
 
 `state::lock` ignores poisoning. The same policy appears in the client's `util::lock`.
+
+### 11.7 Capture profile
+
+The PC owns the capture domain (`profile.rs`). `capture_profiles.json` in the state directory holds, per device id, the values this PC wants (`RAW_REG` and read-only figures excluded), the values it last saved on the device, the crops used with it, and the `autoSave` flag. A missing or corrupt file starts empty.
+
+- **Push.** `profile::watch` follows the client's events. A session that becomes connected to a device, and `AG32_REBOOTED` (the AG32 is back on the device's saved values), start a push: four wildcard `GET`s, then one `SET` per target that differs, globals first. The crop window goes as its triple and `FPS_UNLOCK` with `FPS_TARGET`, in the order the device checks them. Values that need capture stopped, or the window, go through `set_capture_restarting` if capture runs. A value refused with `INVALID_PARAM` or `DENIED` is dropped and the rest sent again; `FAILED`, a timeout or a lost connection end the push as `failed`. Afterwards the values in effect, rounded by the hardware, become the profile. A device without a profile gives its values to a new one, and nothing is sent.
+- **Gate.** A `tokio::sync::RwLock` is held for writing by a push and a save, and for reading by `start_capture`, `restart_capture`, capture `set_config` and `set_capture_restarting`. Capture cannot start before the push, and no change lands in its middle. A `GET` between the push's read and its `SET`s from another connection is not covered; another connection would also raise `CONFIG_CHANGED`.
+- **Changes.** While the push of this connection is over (`synced`), every capture `SET` reply of this PC goes into the profile. Replies before that are the device's, not this PC's wishes.
+- **Saving on the device.** `save_capture_profile` reads what is in effect, `SAVE`s the domain and records the copy, so the record can only be wrong towards "older". The protocol cannot read the saved profile, so `deviceCopy` is what this PC knows: another PC's save or a factory reset elsewhere are not seen. With `autoSave` the save follows 3 s after the last change and after a push that left the copy different.
+- **Crops.** Once a push is over, and before the UI hears of it, the crops kept for the device replace the current ones (`set_ui_settings`); a device without any takes the current ones. Later crop changes go into the connected device's profile.
+- **Event.** `capture-profile` (`PROFILE_EVENT`) carries the `ProfileView` on every change.
 
 ### 11.3 Shutdown
 
