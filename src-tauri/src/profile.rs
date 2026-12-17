@@ -364,6 +364,9 @@ struct SyncState {
 /// A function that tells the UI about the profile.
 pub type Notify = Arc<dyn Fn(&ProfileView) + Send + Sync>;
 
+/// A function run once a device runs its profile, before the UI hears of it.
+pub type OnSynced = Arc<dyn Fn(&str) + Send + Sync>;
+
 /// The profiles, the push of the connected device's one, and saving it there.
 pub struct CaptureProfiles {
     /// The state directory; empty keeps everything in memory.
@@ -382,6 +385,7 @@ pub struct CaptureProfiles {
     changes: AtomicU64,
 
     notify: Mutex<Option<Notify>>,
+    on_synced: Mutex<Option<OnSynced>>,
 }
 
 impl CaptureProfiles {
@@ -405,7 +409,14 @@ impl CaptureProfiles {
             gate: RwLock::new(()),
             changes: AtomicU64::new(0),
             notify: Mutex::new(None),
+            on_synced: Mutex::new(None),
         }
+    }
+
+    /// Sets what runs once a device runs its profile: bringing its crops into
+    /// effect, so the UI reads them when it hears of the push.
+    pub fn set_on_synced(&self, on_synced: OnSynced) {
+        *lock(&self.on_synced) = Some(on_synced);
     }
 
     /// Sets the function that tells the UI about changes.
@@ -444,12 +455,15 @@ impl CaptureProfiles {
 
     /// Keeps `crops` for the connected device, once its profile is in effect.
     pub fn set_crops(&self, crops: [CameraCrop; 3]) {
-        let Some(device) = self.synced_device() else {
-            return;
-        };
+        if let Some(device) = self.synced_device() {
+            self.keep_crops(&device, crops);
+        }
+    }
 
+    /// Keeps `crops` for `device`.
+    pub fn keep_crops(&self, device: &str, crops: [CameraCrop; 3]) {
         let mut book = lock(&self.book);
-        let profile = book.devices.entry(device).or_default();
+        let profile = book.devices.entry(device.to_owned()).or_default();
 
         if profile.crops != Some(crops) {
             profile.crops = Some(crops);
@@ -560,6 +574,11 @@ impl CaptureProfiles {
 
         match self.push(client, device).await {
             Ok(()) => {
+                let on_synced = lock(&self.on_synced).clone();
+                if let Some(on_synced) = on_synced {
+                    on_synced(device);
+                }
+
                 self.set_state(Some(device.to_owned()), SyncPhase::Synced, None);
 
                 true
@@ -779,12 +798,8 @@ async fn send_dropping_refusals(
 
 /// Follows the client's events: a new connection, and an AG32 restart, which
 /// brings back the device's saved values, both push the profile again.
-pub fn watch<F>(client: Arc<Client>, profiles: Arc<CaptureProfiles>, after_sync: F)
-where
-    F: Fn(&str) + Send + Sync + 'static,
-{
+pub fn watch(client: Arc<Client>, profiles: Arc<CaptureProfiles>) {
     let mut events = client.subscribe();
-    let after_sync = Arc::new(after_sync);
 
     tauri::async_runtime::spawn(async move {
         let mut connected: Option<String> = None;
@@ -827,15 +842,13 @@ where
 
             let client = Arc::clone(&client);
             let profiles = Arc::clone(&profiles);
-            let after_sync = Arc::clone(&after_sync);
 
             tauri::async_runtime::spawn(async move {
-                if profiles.sync(&client, &device).await {
-                    after_sync(&device);
-
-                    if profiles.view().device_copy != DeviceCopy::Same {
-                        profiles.schedule_auto_save(client);
-                    }
+                // A push is a change too: with automatic saving on, the device keeps it.
+                if profiles.sync(&client, &device).await
+                    && profiles.view().device_copy != DeviceCopy::Same
+                {
+                    profiles.schedule_auto_save(client);
                 }
             });
         }

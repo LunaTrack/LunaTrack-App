@@ -154,13 +154,9 @@ fn watch_profiles(app: &AppHandle, state: &AppState) {
             }
         }));
 
-    let Ok(client) = state.client() else {
-        return;
-    };
-
     let handle = app.clone();
-    profile::watch(client, Arc::clone(&state.profiles), move |device| {
-        // A connection could beat the end of setup in theory; the next one applies them.
+    state.profiles.set_on_synced(Arc::new(move |device: &str| {
+        // A connection could in theory beat the end of setup; the next one applies them.
         let Some(state) = handle.try_state::<AppState>() else {
             return;
         };
@@ -178,9 +174,13 @@ fn watch_profiles(app: &AppHandle, state: &AppState) {
                 }
             }
             Some(_) => {}
-            None => state.profiles.set_crops(settings.camera_crops),
+            None => state.profiles.keep_crops(device, settings.camera_crops),
         }
-    });
+    }));
+
+    if let Ok(client) = state.client() {
+        profile::watch(client, Arc::clone(&state.profiles));
+    }
 }
 
 /// How long the frontend gets to show the window before the backend does.
