@@ -6,8 +6,11 @@ import type { ConfigError } from '$lib/api/types'
 import { DP, txPowerLimit } from '../settings/params'
 
 /**
- * The device parameter form: one draft for the Configuration and the Wi-Fi tabs, with the one Apply that covers both.
+ * The device parameter form: one draft for the Configuration and the Wi-Fi tabs, with the one Save that covers both.
  * The page holds it, since a tab's content is gone when the tab changes and its unsaved edits must not be.
+ *
+ * Save applies and then saves on the device: these settings are the device's own, and they change rarely, so a
+ * separate Apply only left them to be lost at the next restart.
  */
 export class DeviceForm {
     readonly store = config.device
@@ -27,15 +30,23 @@ export class DeviceForm {
         }
     }
 
-    /** Apply, and follow a band change, which is only over once the device answers again. */
+    /**
+     * Apply and save on the device. A band change is saved only once the device answers on the new band: saved at once,
+     * a band the PC cannot reach would stay after the device's own fallback.
+     */
     apply = async (): Promise<ConfigError | null> => {
         const to = this.draft.edited(DP.WIFI_BAND, TARGET_GLOBAL) ? this.draft.numeric(DP.WIFI_BAND, TARGET_GLOBAL) : null
         const from = this.store.numeric(DP.WIFI_BAND, TARGET_GLOBAL)
 
         const failure = await this.draft.apply()
+        if (failure !== null) return failure
 
-        if (failure === null && to !== null) void bandWatch.begin(from, to)
+        if (to === null) return this.store.save([])
 
-        return failure
+        void bandWatch.begin(from, to).then(() => {
+            if (bandWatch.change?.phase === 'switched') void this.store.save([])
+        })
+
+        return null
     }
 }

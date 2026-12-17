@@ -1,5 +1,6 @@
 <script lang="ts">
     import ConfigActions from '$lib/components/settings/ConfigActions.svelte'
+    import { m } from '$lib/paraglide/messages'
     import type { DeviceForm } from './deviceForm'
 
     interface Props {
@@ -15,9 +16,10 @@
     <ConfigActions
         store={form.store}
         draft={form.draft}
-        saveKeys={[]}
         applyConfirm={form.applyConfirm}
         apply={form.apply}
+        applyLabel={m.config_save_settings()}
+        showSave={false}
         {disabled}
     />
 </div>

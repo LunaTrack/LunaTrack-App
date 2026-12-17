@@ -121,10 +121,10 @@
     bind:this={guard}
     store={form.store}
     draft={form.draft}
-    saveKeys={[]}
     apply={form.apply}
+    applyLabel={m.config_save_settings()}
     warning={form.applyConfirm === null ? null : m.unsaved_band_warning()}
-    canSave={form.applyConfirm === null}
+    canSave={false}
 />
 
 <SplitPane id="devices.list" defaultSize={280} min={260} max={420} label={m.devices_list_resize()}>
