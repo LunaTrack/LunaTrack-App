@@ -327,3 +327,39 @@ describe('immediate values', () => {
         expect(store.value(GAIN, 0)).toBe(50)
     })
 })
+
+describe('shared reads', () => {
+    it('reads the domain once for many forms, and again only for a new connection', async () => {
+        vi.mocked(getConfig).mockResolvedValue([item(GAIN, 20)])
+        const store = new ConfigStore('capture')
+
+        const releases = [store.acquire(), store.acquire(), store.acquire()]
+        await new Promise(resolve => setTimeout(resolve))
+        releases.push(store.acquire())
+
+        expect(getConfig).toHaveBeenCalledOnce()
+
+        store.markStale()
+        releases.push(store.acquire())
+        await new Promise(resolve => setTimeout(resolve))
+
+        expect(getConfig).toHaveBeenCalledTimes(2)
+        releases.forEach(release => release())
+    })
+
+    it('reads once more when a reload is asked for during a read', async () => {
+        let finish: (items: ConfigItem[]) => void = () => {}
+        vi.mocked(getConfig)
+            .mockImplementationOnce(() => new Promise(resolve => (finish = resolve)))
+            .mockResolvedValueOnce([item(GAIN, 32)])
+        const store = new ConfigStore('capture')
+
+        const first = store.load()
+        const second = store.load()
+        finish([item(GAIN, 20)])
+        await Promise.all([first, second])
+
+        expect(getConfig).toHaveBeenCalledTimes(2)
+        expect(store.value(GAIN, 0)).toBe(32)
+    })
+})

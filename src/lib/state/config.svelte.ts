@@ -65,6 +65,12 @@ export class ConfigStore {
 
     private users = 0
 
+    // One full read at a time. A read asked for while one runs makes one more run after it, since it may follow a change
+    // the running one missed; `known` says whether a read of this connection has succeeded, so later forms need none.
+    private loading: Promise<void> | null = null
+    private again = false
+    private known = false
+
     // Which values changed when: a read that began before a change must not bring the older value back.
     private writes = 0
     private readonly lastWrite = new Map<number, number>()
@@ -76,7 +82,9 @@ export class ConfigStore {
     constructor(private readonly domain: ConfigDomain) {}
 
     /**
-     * Mark a form as showing this domain, and load it. A notice reloads the domain only while a form shows it.
+     * Mark a form as showing this domain, and load it unless a read of this connection already did. Every widget of a page
+     * acquires the domain, so loading on each would send the same reads many times over. A notice reloads the domain
+     * only while a form shows it.
      *
      * @returns A function that ends the use.
      */
@@ -89,7 +97,7 @@ export class ConfigStore {
             this.clearError()
 
             void paramSpecs.load()
-            void this.load()
+            if (!this.known) void (this.loading ?? this.load())
         })
 
         return () => {
@@ -137,12 +145,40 @@ export class ConfigStore {
         this.errorFromLoad = false
     }
 
-    /** Read every value of the domain. A failure stays in `error`; the old values remain. */
-    async load(): Promise<void> {
+    /**
+     * Read every value of the domain. A failure stays in `error`; the old values remain. Calls during a read share it and
+     * make one more read after it.
+     */
+    load(): Promise<void> {
+        if (this.loading !== null) {
+            this.again = true
+
+            return this.loading
+        }
+
+        this.loading = (async () => {
+            do {
+                this.again = false
+                await this.readAll()
+            } while (this.again)
+
+            this.loading = null
+        })()
+
+        return this.loading
+    }
+
+    /** The values are another connection's: the next form to show the domain reads it again. */
+    markStale(): void {
+        this.known = false
+    }
+
+    private async readAll(): Promise<void> {
         const since = this.writes
 
         try {
             this.adoptRead(await getConfig(this.domain), since)
+            this.known = true
 
             if (this.errorFromLoad) this.clearError()
         } catch (error) {
@@ -483,6 +519,10 @@ export function onReconnected(device: string | null): void {
     cameraTiming.clear()
 
     lastDevice = device
+
+    // Forms that come back with the connection read again; those still shown reload below.
+    config.capture.markStale()
+    config.device.markStale()
 
     config.capture.reloadIfShown()
     config.device.reloadIfShown()
