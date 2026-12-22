@@ -63,6 +63,10 @@ const EVENT_CAPACITY: usize = 256;
 /// only one; without it the connection counts as ended anyway.
 const DISCONNECT_WAIT: Duration = Duration::from_millis(300);
 
+/// How long an event about a camera wins over the camera bytes of `STATUS`
+/// (`CONTROL_UDP.md`, "`STATUS` result").
+const CAMERA_EVENT_WINS: Duration = Duration::from_secs(1);
+
 /// Cameras of the device.
 const CAMERAS: usize = 3;
 
@@ -140,6 +144,10 @@ pub(crate) struct SessionData {
     /// connection has learned. The receiver ignores their silence. Like the
     /// counters, it starts over with every connection.
     pub cameras_out: [Option<LeftOutReason>; CAMERAS],
+
+    /// When an event last told about each camera. A `STATUS` answer can be
+    /// older than that, so it is not believed for a while.
+    pub camera_events: [Option<Instant>; CAMERAS],
 }
 
 /// How a `PONG` compares with the epoch the client follows.
@@ -285,6 +293,7 @@ impl Client {
                 latest_update: None,
                 auto_connect_held: false,
                 cameras_out: [None; CAMERAS],
+                camera_events: [None; CAMERAS],
             }),
             events: broadcast::channel(EVENT_CAPACITY).0,
             published: Mutex::new(Published::default()),
@@ -1719,6 +1728,7 @@ impl Inner {
 
         // The receiver's pipelines were just rebuilt without the mark.
         session.cameras_out = [None; CAMERAS];
+        session.camera_events = [None; CAMERAS];
     }
 
     /// Records a failed handshake.
@@ -2166,6 +2176,18 @@ impl Inner {
                 &format!("{} (fault {fault})", camera_fault_name(*fault)),
             ),
 
+            // The AG32 sets a silent camera up again by itself, while the
+            // others go on; it joins the running epoch when it is back.
+            Event::CameraReconnect { camera, state: 0 } => {
+                self.camera_back(generation, usize::from(*camera));
+            }
+            Event::CameraReconnect { camera, .. } => self.camera_left_out(
+                generation,
+                usize::from(*camera),
+                LeftOutReason::Reconnecting,
+                "",
+            ),
+
             // The AG32 widened a camera's blanking to keep its timing safe; the
             // camera stays in capture, so this is news, not a fault.
             Event::CameraTimingMargin {
@@ -2223,76 +2245,113 @@ impl Inner {
 
     // ----- cameras -----------------------------------------------------------
 
-    /// Records that the device leaves `camera` out of capture and warns, once
-    /// per connection and camera. `generation` is the connection the news
-    /// belongs to; news of an older one is dropped. The event's reason replaces
-    /// the generic one a `STATUS` may have given first.
+    /// Records that an event told that the device leaves `camera` out of
+    /// capture, and warns if that is news. `generation` is the connection the
+    /// event belongs to; one of an older connection is dropped. The event's
+    /// reason replaces the generic one a `STATUS` may have given first.
     fn camera_left_out(&self, generation: u64, camera: usize, reason: LeftOutReason, why: &str) {
         if camera >= CAMERAS {
             return;
         }
 
-        let newly = {
+        let before = {
             let mut session = lock(&self.session);
             if session.generation != generation {
                 return;
             }
 
-            let newly = session.cameras_out[camera].is_none();
-            session.cameras_out[camera] = Some(reason);
-            if newly {
+            session.camera_events[camera] = Some(Instant::now());
+            let before = session.cameras_out[camera].replace(reason);
+            if before.is_none() {
                 // Sent under the lock, so masks reach the receiver in order.
                 self.receiver.set_excluded(out_mask(&session.cameras_out));
             }
 
-            newly
+            before
         };
 
-        if newly {
-            self.log(
-                LogLevel::Warn,
-                format!("camera {camera} left out of capture: {why}"),
-            );
-        }
+        self.log_left_out(camera, before, reason, why);
     }
 
-    /// Applies the camera bytes of a `STATUS`: a camera that is faulted or not
-    /// configured is left out of capture, the way the AG32 decides it.
-    ///
-    /// While an epoch is followed the answer can only add cameras: a camera
-    /// comes back only with an AG32 reset, and an answer may predate an event
-    /// that already reported one. Otherwise it replaces the set.
-    pub(crate) fn apply_camera_status(&self, generation: u64, cameras: [u8; CAMERAS]) {
-        // All zero means the C5 has no AG32 status yet, not three dead cameras.
-        if cameras == [0; CAMERAS] {
+    /// Warns that `camera` is out of capture, unless `before` said the same: a
+    /// failed reconnection is news after "reconnecting", another reason for
+    /// the same fault is not.
+    fn log_left_out(
+        &self,
+        camera: usize,
+        before: Option<LeftOutReason>,
+        reason: LeftOutReason,
+        why: &str,
+    ) {
+        let reconnecting = reason == LeftOutReason::Reconnecting;
+        if before.is_some_and(|b| (b == LeftOutReason::Reconnecting) == reconnecting) {
             return;
         }
 
-        let mut newly = Vec::new();
+        self.log(
+            LogLevel::Warn,
+            if reconnecting {
+                format!("camera {camera} sends no data; the device is reconnecting it")
+            } else {
+                format!("camera {camera} left out of capture: {why}")
+            },
+        );
+    }
+
+    /// Records that an event told that `camera` delivers data again. It joined
+    /// the running epoch, so its silence counts from now on.
+    fn camera_back(&self, generation: u64, camera: usize) {
+        if camera >= CAMERAS {
+            return;
+        }
+
         {
             let mut session = lock(&self.session);
             if session.generation != generation {
                 return;
             }
 
-            let following = matches!(
-                session.state,
-                SessionState::Connected { epoch: Some(_), .. }
-            );
+            session.camera_events[camera] = Some(Instant::now());
+            if session.cameras_out[camera].take().is_none() {
+                return;
+            }
+            self.receiver.set_excluded(out_mask(&session.cameras_out));
+        }
+
+        self.log(LogLevel::Info, format!("camera {camera} is back"));
+    }
+
+    /// Applies the camera bytes of a `STATUS`: a camera that is faulted or not
+    /// configured is left out of capture, the way the AG32 decides it.
+    ///
+    /// The C5 answers from its last AG32 status, so an answer may predate an
+    /// event that already told about a camera: that camera keeps what the event
+    /// said for [`CAMERA_EVENT_WINS`].
+    pub(crate) fn apply_camera_status(&self, generation: u64, cameras: [u8; CAMERAS]) {
+        // All zero means the C5 has no AG32 status yet, not three dead cameras.
+        if cameras == [0; CAMERAS] {
+            return;
+        }
+
+        let mut changes = Vec::new();
+        {
+            let mut session = lock(&self.session);
+            if session.generation != generation {
+                return;
+            }
+
             let before = session.cameras_out;
 
             for (camera, status) in cameras.into_iter().enumerate() {
-                match LeftOutReason::from_status(status) {
-                    Some(reason) => {
-                        if before[camera].is_none() {
-                            newly.push((camera, reason));
-                        }
-                        session.cameras_out[camera] =
-                            Some(LeftOutReason::after_status(before[camera], reason));
-                    }
-                    None if !following => session.cameras_out[camera] = None,
-                    None => {}
+                if session.camera_events[camera].is_some_and(|at| at.elapsed() < CAMERA_EVENT_WINS)
+                {
+                    continue;
                 }
+
+                let after = LeftOutReason::from_status(status)
+                    .map(|reason| LeftOutReason::after_status(before[camera], reason));
+                session.cameras_out[camera] = after;
+                changes.push((camera, before[camera], after));
             }
 
             if out_mask(&session.cameras_out) != out_mask(&before) {
@@ -2300,12 +2359,21 @@ impl Inner {
             }
         }
 
-        for (camera, reason) in newly {
-            self.log(
-                LogLevel::Warn,
-                format!("camera {camera} left out of capture: {reason}"),
-            );
+        for (camera, before, after) in changes {
+            match after {
+                Some(reason) => self.log_left_out(camera, before, reason, &reason.to_string()),
+                None if before.is_some() => {
+                    self.log(LogLevel::Info, format!("camera {camera} is back"));
+                }
+                None => {}
+            }
         }
+    }
+
+    /// Whether the connection `generation` knows of a camera left out.
+    pub(crate) fn any_camera_out(&self, generation: u64) -> bool {
+        let session = lock(&self.session);
+        session.generation == generation && session.cameras_out != [None; CAMERAS]
     }
 
     /// Forgets which cameras are left out, for the connection `generation`.
@@ -2315,6 +2383,7 @@ impl Inner {
             return;
         }
 
+        session.camera_events = [None; CAMERAS];
         if session.cameras_out != [None; CAMERAS] {
             session.cameras_out = [None; CAMERAS];
             self.receiver.set_excluded(out_mask(&session.cameras_out));

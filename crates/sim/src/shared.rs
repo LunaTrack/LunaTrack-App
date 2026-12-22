@@ -6,7 +6,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use protocol::{CaptureState, DataKey, Event};
 
-use crate::config::{FaultConfig, LogSink};
+use crate::config::{CameraBehavior, FaultConfig, LogSink};
 
 /// Counters and live state of a running simulator.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -138,9 +138,11 @@ pub(crate) struct Shared {
     pub shutdown: AtomicBool,
     pub log: Option<LogSink>,
 
-    /// Whether each camera sends records. A camera that does not never
-    /// produces a frame.
-    pub streams: [bool; 3],
+    /// How each camera behaves now.
+    pub cameras: Mutex<[CameraBehavior; 3]>,
+
+    /// Whether the AG32 leaves each camera out of capture.
+    pub left_out: Mutex<[bool; 3]>,
 
     /// Events a test asked for, sent on the next tick to the connected PC.
     pub events: Mutex<Vec<Event>>,
@@ -154,14 +156,15 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl Shared {
     /// Creates the shared state.
-    pub fn new(faults: FaultConfig, streams: [bool; 3], log: Option<LogSink>) -> Self {
+    pub fn new(faults: FaultConfig, cameras: [CameraBehavior; 3], log: Option<LogSink>) -> Self {
         Self {
             stats: Mutex::new(SimStats::default()),
             faults: Mutex::new(faults.sanitized()),
             data: Mutex::new(DataCtl::default()),
             shutdown: AtomicBool::new(false),
             log,
-            streams,
+            cameras: Mutex::new(cameras),
+            left_out: Mutex::new([false; 3]),
             events: Mutex::new(Vec::new()),
         }
     }
@@ -169,6 +172,19 @@ impl Shared {
     /// Applies `update` to the counters.
     pub fn stat(&self, update: impl FnOnce(&mut SimStats)) {
         update(&mut lock(&self.stats));
+    }
+
+    /// Whether capture runs.
+    pub fn is_running(&self) -> bool {
+        lock(&self.stats).capture_state == CaptureState::Running
+    }
+
+    /// Whether each camera sends records: it works and is in capture.
+    pub fn streaming(&self) -> [bool; 3] {
+        let cameras = *lock(&self.cameras);
+        let left_out = *lock(&self.left_out);
+
+        std::array::from_fn(|c| cameras[c] == CameraBehavior::Working && !left_out[c])
     }
 
     /// Snapshot of the fault settings.

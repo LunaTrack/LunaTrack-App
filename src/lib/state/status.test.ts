@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { DeviceView, SessionState, SessionView, StreamStatsView } from '../api/types'
-import { cameraWarning, deviceStatus, sessionSummary } from './status'
+import { cameraWarning, deviceStatus, leftOutHint, leftOutLabel, sessionSummary } from './status'
 
 const device = (patch: Partial<DeviceView> = {}): DeviceView => ({
     deviceId: 'a1',
@@ -63,6 +63,19 @@ describe('cameraWarning', () => {
     it('gives the reason of a camera left out', () => {
         expect(cameraWarning(noFrames, session(running))).toBe('noFrames')
         expect(cameraWarning(noFrames, session({ kind: 'recovering', reason: 'x' }))).toBe('noFrames')
+    })
+
+    it('tells a reconnection from a camera that could not be brought back', () => {
+        const reconnecting = stats({ excluded: true, excludedReason: 'reconnecting' })
+
+        expect(cameraWarning(reconnecting, session(running))).toBe('reconnecting')
+        expect(leftOutLabel('reconnecting')).not.toBe(leftOutLabel('noFrames'))
+    })
+
+    it('suggests the cable only where a loose one can be the cause', () => {
+        expect(leftOutHint('reconnecting')).toBeTruthy()
+        expect(leftOutHint('noFrames')).toBe(leftOutHint('reconnecting'))
+        expect(leftOutHint('verifyFailed')).toBeUndefined()
     })
 
     it('falls back to a fault when no reason is known', () => {

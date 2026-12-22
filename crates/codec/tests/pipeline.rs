@@ -564,7 +564,7 @@ fn excluded_silent_stream_never_stalls() {
     // are of similar size, so neither of them is slow enough to stall.
     traffic.wire.retain(|d| d.stream != 2);
     let mut rig = Rig::new(config, 1);
-    rig.pipeline.set_excluded(2, true);
+    rig.pipeline.set_excluded(2, true, rig.now);
 
     rig.feed_all(&traffic.wire);
 
@@ -588,7 +588,7 @@ fn excluded_silent_stream_never_stalls() {
     // Back in, the same traffic stalls stream 2.
     let mut third = make_traffic_with(3, 8, 9, uniform_content);
     third.wire.retain(|d| d.stream != 2);
-    rig.pipeline.set_excluded(2, false);
+    rig.pipeline.set_excluded(2, false, rig.now);
     rig.pipeline.start_epoch(3, rig.now);
     rig.feed_all(&third.wire);
 
@@ -598,12 +598,41 @@ fn excluded_silent_stream_never_stalls() {
     ));
 }
 
+// A camera that comes back in the middle of an epoch gets a whole stall interval
+// from that moment, not from its last frame; if it stays silent, it stalls.
+#[test]
+fn a_camera_that_comes_back_gets_a_fresh_stall_interval() {
+    let config = PipelineConfig {
+        loss: LossPolicy {
+            stall_ms: 100,
+            ..LossPolicy::default()
+        },
+        ..PipelineConfig::default()
+    };
+    let mut rig = Rig::new(config, 1);
+    for stream in 0..STREAMS {
+        rig.pipeline.set_excluded(stream, true, rig.now);
+    }
+
+    // Far longer than the stall interval, all of it excused.
+    rig.idle(500);
+    rig.pipeline.set_excluded(1, false, rig.now);
+    rig.idle(90);
+    assert!(rig.restarts.is_empty(), "{:?}", rig.restarts);
+
+    rig.idle(20);
+    assert!(matches!(
+        rig.restarts[..],
+        [(_, RestartReason::Stall { stream: 1, .. })]
+    ));
+}
+
 // A stream id outside 0-2 cannot be excluded and is never reported as excluded.
 #[test]
 fn unknown_stream_is_never_excluded() {
     let mut pipeline = ReceivePipeline::new(config());
 
-    pipeline.set_excluded(3, true);
+    pipeline.set_excluded(3, true, 0);
 
     assert!(!pipeline.is_excluded(3));
     assert!((0..STREAMS).all(|stream| !pipeline.is_excluded(stream)));

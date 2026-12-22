@@ -94,10 +94,12 @@ impl Run {
     /// Encodes the frames that are due and sends the records that are due.
     fn step(&mut self, now: Instant, rng: &mut StdRng, shared: &Shared) {
         let faults = shared.faults();
+        let streaming = shared.streaming();
 
-        for stream in 0..STREAMS {
+        for (stream, streaming) in streaming.into_iter().enumerate() {
             // A dead camera has nothing to encode and nothing to send.
-            if !shared.streams[stream] {
+            if !streaming {
+                self.cut(stream);
                 continue;
             }
 
@@ -117,6 +119,15 @@ impl Run {
                 };
                 self.emit(stream, &record, &faults, rng, shared);
             }
+        }
+    }
+
+    /// The camera went silent, usually in the middle of a frame: what was not
+    /// sent yet never existed, so the sequence goes on without a gap.
+    fn cut(&mut self, stream: usize) {
+        if let Some(first) = self.queues[stream].front() {
+            self.next_seq[stream] = first.seq;
+            self.queues[stream].clear();
         }
     }
 

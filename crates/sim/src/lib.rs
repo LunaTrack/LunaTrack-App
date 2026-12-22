@@ -10,8 +10,9 @@
 //!   [`synthetic_frame`]) through [`codec::StreamEncoder`], with optional
 //!   fault injection ([`FaultConfig`]) and optional record encryption
 //!   (`DATA_ENCRYPTION`);
-//! - a camera can be made dead ([`CameraBehavior`]): it sends nothing, and
-//!   `STATUS` and `CAMERA_FAULT` report it the way the AG32 does;
+//! - a camera can be made dead and brought back ([`CameraBehavior`],
+//!   [`SimHandle::set_camera`]): it sends nothing, and `STATUS`,
+//!   `CAMERA_RECONNECT` and `CAMERA_FAULT` report it the way the AG32 does;
 //! - it keeps the parameters of both configure domains, answers `STATUS`,
 //!   `DEVICE_INFO`, `DEVICE_ACTION` and the firmware update (TCP upload,
 //!   self-test after `REBOOT`), and sends `LOG` and `EVENT` messages.
@@ -77,7 +78,7 @@ impl Simulator {
 
         let shared = Arc::new(Shared::new(
             config.faults,
-            config.cameras.map(CameraBehavior::streams),
+            config.cameras,
             config.log.clone(),
         ));
 
@@ -124,6 +125,15 @@ impl SimHandle {
     /// Rates are clamped to `0.0..=1.0`.
     pub fn set_faults(&self, faults: FaultConfig) {
         *lock(&self.shared.faults) = faults.sanitized();
+    }
+
+    /// Changes how a camera (0 to 2) behaves, like pulling its cable
+    /// ([`CameraBehavior::NoFrames`]) or plugging it back in
+    /// ([`CameraBehavior::Working`]). An index outside 0-2 is ignored.
+    pub fn set_camera(&self, camera: usize, behavior: CameraBehavior) {
+        if let Some(entry) = lock(&self.shared.cameras).get_mut(camera) {
+            *entry = behavior;
+        }
     }
 
     /// Sends `event` to the connected PC, for notices the simulator has no

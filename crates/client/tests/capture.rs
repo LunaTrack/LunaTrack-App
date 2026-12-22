@@ -11,6 +11,7 @@ use client::{
 };
 use codec::reconstruct;
 use common::*;
+use protocol::Event;
 use sim::{CameraBehavior, FaultConfig, SimHandle, synthetic_frame};
 
 const LIMIT: Duration = Duration::from_secs(8);
@@ -405,17 +406,26 @@ const FRAMES_PAST_STALL: usize = 60;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_camera_the_device_reports_out_is_no_stall() {
-    // Property: a camera without frames is faulted by the device 500 ms into
-    // the capture and reported; the client warns once and its silence is no
-    // stall, so the epoch stays, nothing restarts and the other cameras keep
-    // delivering.
+    // Property: a camera without frames is reported by the device 500 ms into
+    // the capture, first as reconnecting and then as faulted; the client warns
+    // once about each and its silence is no stall, so the epoch stays, nothing
+    // restarts and the other cameras keep delivering.
     let dir = TempDir::new("deadevent");
-    let (_sim, client) = connected_pair(&dir, |c| c.cameras[1] = CameraBehavior::NoFrames).await;
+    let (_sim, client) = connected_pair(&dir, |c| {
+        c.cameras[1] = CameraBehavior::NoFrames;
+        c.reconnect_ms = 700;
+    })
+    .await;
     let mut log = FrameLog::new(client.take_frame_receiver().expect("frame receiver"));
     let mut lines = LogWatch::new(&client);
 
     let epoch = client.start_capture().await.expect("start capture");
 
+    wait_for(LIMIT, "camera 1 to be reconnecting", || {
+        reason_of(&client, 1) == Some(LeftOutReason::Reconnecting)
+    })
+    .await;
+    assert_eq!(lines.count(LogLevel::Warn, "camera 1 sends no data"), 1);
     wait_for(LIMIT, "the warning about camera 1", || {
         lines.count(
             LogLevel::Warn,
@@ -436,11 +446,84 @@ async fn a_camera_the_device_reports_out_is_no_stall() {
     let excluded: Vec<bool> = client.stats().streams.iter().map(|s| s.excluded).collect();
     assert_eq!(excluded, [false, true, false]);
 
-    // The event told why, and a later STATUS, which only knows "faulted", keeps it.
+    // The event told why, and a later STATUS says the same.
     assert_eq!(reason_of(&client, 1), Some(LeftOutReason::NoFrames));
     client.status().await.expect("status");
     assert_eq!(reason_of(&client, 1), Some(LeftOutReason::NoFrames));
     assert_eq!(reason_of(&client, 0), None);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_camera_that_comes_back_delivers_frames_in_the_same_epoch() {
+    // Property: a camera that loses its contact and gets it back is marked and
+    // unmarked by itself; its frames continue in the running epoch, the other
+    // cameras never pause for it, and nothing restarts.
+    let dir = TempDir::new("cameraback");
+    let (sim, client) = connected_pair(&dir, |c| c.reconnect_ms = 700).await;
+    let mut log = FrameLog::new(client.take_frame_receiver().expect("frame receiver"));
+    let mut lines = LogWatch::new(&client);
+    let epoch = client.start_capture().await.expect("start capture");
+    log.until(LIMIT, "frames of every stream", |l| {
+        (0..3).all(|s| l.count(s) >= 3)
+    })
+    .await;
+
+    // Long enough to be faulted as well.
+    sim.set_camera(1, CameraBehavior::NoFrames);
+    wait_for(LIMIT, "camera 1 to be faulted", || {
+        reason_of(&client, 1) == Some(LeftOutReason::NoFrames)
+    })
+    .await;
+    let others = log.count(0);
+    sim.set_camera(1, CameraBehavior::Working);
+    wait_for(LIMIT, "camera 1 to be back", || {
+        reason_of(&client, 1).is_none()
+    })
+    .await;
+    assert_eq!(lines.count(LogLevel::Info, "camera 1 is back"), 1);
+
+    // Long enough for a stall or a loss-rate restart to have fired.
+    let before = log.count(1);
+    log.until(LIMIT, "frames long after the stall interval", |l| {
+        l.count_in_epoch(1, epoch) >= before + FRAMES_PAST_STALL
+            && l.count_in_epoch(0, epoch) >= others + FRAMES_PAST_STALL
+    })
+    .await;
+    assert_eq!(client.stats().control.restarts, 0);
+    assert_eq!(epoch_of(&client), Some(epoch));
+
+    // Back in, its silence would count again, but the device tells first.
+    sim.set_camera(1, CameraBehavior::NoFrames);
+    wait_for(LIMIT, "camera 1 to be reconnecting again", || {
+        reason_of(&client, 1) == Some(LeftOutReason::Reconnecting)
+    })
+    .await;
+    assert_eq!(client.stats().control.restarts, 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_camera_is_back_even_when_the_event_was_lost() {
+    // Property: the device sends an event once, so the client asks for the
+    // status while a camera is out. An event that names a camera the device
+    // has in capture stands for one whose CAMERA_RECONNECT 0 was lost.
+    let dir = TempDir::new("cameralost");
+    let (sim, client) = connected_pair(&dir, |_| {}).await;
+    client.start_capture().await.expect("start capture");
+
+    sim.send_event(Event::CameraReconnect {
+        camera: 2,
+        state: 1,
+    });
+
+    wait_for(LIMIT, "camera 2 to be reconnecting", || {
+        reason_of(&client, 2) == Some(LeftOutReason::Reconnecting)
+    })
+    .await;
+    wait_for(LIMIT, "the status to bring camera 2 back", || {
+        reason_of(&client, 2).is_none()
+    })
+    .await;
+    assert_eq!(client.stats().control.restarts, 0);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

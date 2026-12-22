@@ -173,6 +173,13 @@ impl StreamLossMonitor {
         self.last_progress_ms = now_ms;
     }
 
+    /// Starts over inside a running epoch; a stopped monitor stays stopped.
+    pub fn rearm(&mut self, now_ms: u64) {
+        if self.running {
+            self.start(now_ms);
+        }
+    }
+
     /// Capture is not running: no restart is requested until the next `start`.
     pub fn stop(&mut self) {
         self.running = false;

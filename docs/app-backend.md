@@ -346,8 +346,8 @@ nothing.
   - `AG32_REBOOTED` and `ENCRYPTION_POLICY` go to the UI log as warnings.
     `AG32_REBOOTED` also makes the client forget the cameras it knew to be
     left out (section 7.6).
-  - `CAMERA_FAULT` marks the camera as left out of capture and warns once
-    (section 7.6).
+  - `CAMERA_RECONNECT` and `CAMERA_FAULT` mark the camera as left out of
+    capture, and `CAMERA_RECONNECT` with state 0 takes it back (section 7.6).
   - `UPDATE_PROGRESS` replaces the cached update status
     (`update_status_cached`).
   - `CONNECTION_ENDING` says why the C5 is ending this connection. An unknown
@@ -482,39 +482,50 @@ The C5 starts sending records of a new epoch right after it answers `START` or `
 
 ### 7.6 Cameras the device leaves out
 
-The AG32 leaves a camera out of capture when it failed its bring-up or later
-reported a fault (`NO_FRAMES` is the usual one: the camera answers on SCCB but
-sends no frames, as camera 1 of the bench board does). That stream is silent by
+The AG32 leaves a camera out of capture when it failed its bring-up or sends no
+data for 500 ms, for example because of a loose cable. It sets the camera up
+again by itself: the camera is reconnecting at first, faulted after three failed
+attempts (usually `NO_FRAMES`), and tried again every 10 s after that. When it is
+back, its stream continues in the same epoch. Until then the stream is silent by
 design, so its silence must not trip the stall rule of 7.4. The session keeps
 `cameras_out`, a `LeftOutReason` or nothing per camera and connection, and passes which are set to the receiver
 (`DataReceiver::set_excluded`), which tells each worker (`WorkerMsg::Exclude`).
 `StreamPipeline::check` of an excluded stream returns `None`, whatever its
 monitor sees. The flag is not part of an epoch, so a restart keeps it. A frame
-that does arrive from an excluded camera is still decoded. `StatsView` shows
+that does arrive from an excluded camera is still decoded. Taking the mark off
+starts the loss monitor over (`StreamLossMonitor::rearm`), so the silence so far
+is no stall. `StatsView` shows
 them as `excluded` and `excludedReason` per stream (8.4).
 
 Where they come from:
 
-- `EVENT` `CAMERA_FAULT` marks its camera and logs one `Warn` line, for example
-  `camera 1 left out of capture: no frames (fault 5)`.
+- `EVENT` `CAMERA_RECONNECT` with state 1 marks its camera as `reconnecting` and
+  logs `camera 1 sends no data; the device is reconnecting it`. With state 0 it
+  takes the camera back and logs `camera 1 is back`.
+- `EVENT` `CAMERA_FAULT` gives the precise reason and logs one `Warn` line, for
+  example `camera 1 left out of capture: no frames (fault 5)`.
 - The camera bytes of `STATUS` (spec: bit 0 present, bit 1 configured, bit 2
-  fault) mark every camera that is faulted or not configured, which is how the
-  AG32 itself decides, and log `camera N left out of capture:` with `not found`
-  (no present bit), `faulted` or `not set up`. `faulted` does not replace a
-  precise reason from an event; any other answer replaces the reason, without a
-  second log line. An all-zero answer is ignored: it means the C5 has no AG32
-  status yet. While an epoch is followed an answer can only add cameras, since
-  a camera comes back only with an AG32 reset and an answer may predate an
-  event; otherwise it replaces the set.
+  fault, bit 3 reconnecting, bits 4 to 6 the fault code) replace the set: every
+  camera that is faulted or not configured is left out, which is how the AG32
+  itself decides, and any other is back. The log lines are the same as for the
+  events. Firmware from before the reconnection leaves the fault code 0; the
+  reason is then `not found` (no present bit), `faulted` or `not set up`, and
+  `faulted` does not replace a precise reason from an event. An all-zero answer
+  is ignored: it means the C5 has no AG32 status yet.
+- The C5 answers `STATUS` from its last AG32 status, so an answer may predate an
+  event. The bytes of a camera are ignored for 1 s after an event about it
+  (`CAMERA_EVENT_WINS`).
 - The client reads `STATUS` for this when a connection is made, before every
-  `START` and `RESTART` (`change_capture` and `reconcile_restart`), and before
-  the restarts of `recover`. So a lost `EVENT` costs nothing. The public
-  `status()` applies its answer the same way. A failed read leaves the earlier
-  knowledge in place.
+  `START` and `RESTART` (`change_capture` and `reconcile_restart`), before the
+  restarts of `recover`, and with every `PING` while a camera is out. So a lost
+  `EVENT` is made good within about a second. The public `status()` applies its
+  answer the same way. A failed read leaves the earlier knowledge in place.
 
-A camera is warned about once per connection. The reasons start over with every
-connection (`reset_stats`) and with `AG32_REBOOTED`; the next `START` finds the
-camera again. The UI shows the reason as a badge on the camera card.
+The log names a camera when it starts reconnecting, when that fails, and when it
+is back. The reasons start over with every connection (`reset_stats`) and with
+`AG32_REBOOTED`; the next `START` finds the camera again. The UI shows the reason
+as a badge on the camera card, with the advice to check the cable where a loose
+one can be the cause.
 
 ## 8. Data plane
 
@@ -650,7 +661,7 @@ interface StreamStatsView {
   framesForwarded: number;
   framesSuperseded: number;
   excluded: boolean;           // left out of capture (7.6)
-  excludedReason: 'absent' | 'notSetUp' | 'faulted' | 'sccbTimeout' | 'muxFailed' | 'verifyFailed' | 'noFrames' | null; // why, while excluded (7.6)
+  excludedReason: 'reconnecting' | 'absent' | 'notSetUp' | 'faulted' | 'sccbTimeout' | 'muxFailed' | 'verifyFailed' | 'noFrames' | null; // why, while excluded (7.6)
 }
 
 interface ControlStatsView {
@@ -940,7 +951,7 @@ Counted from the sources (`#[test]` and `#[tokio::test]`).
 | `crates/client/src/error.rs` (unit) | 1 | A `NACK` with a configure entry index says `entry N`. |
 | `crates/client/tests/pairing.rs` | 8 | Discovery lists the simulator. Probe finds a quiet one. Silent devices expire. Pairing stores a derived session, never the key. Wrong key gives `BAD_PROOF` and stores nothing. Short key refused locally. A restarted client resumes with the stored session, and disconnect stops auto-reconnect. Forget removes the entry. |
 | `crates/client/tests/liveness.rs` | 12 | A silent device goes offline and reconnects by itself. A second client takes over with `takeover`, and the first ends in `TakenOver` naming it and does not steal it back. A second instance sharing the discovery port and state directory is not taken over by auto-connect, and a manual connect with the shared session reclaims the device (the first instance ends in `TakenOver { by: null }`). Without `takeover` a second PC gets `InUse` naming the holder, and the device list shows it. `disconnect` and `shutdown` free the device within a second, and `disconnect` is not held up by a slow pending `START`. A taken-over client keeps the device listed, is refused naming the new holder, and takes it back with `takeover`. After `REBOOT` (`RESTART` notice) the client goes `Offline` and reconnects. Resting clients send no probe the C5 would drop, and none while the device broadcasts. Simultaneous state changes never meet `BUSY`. Junk datagrams on the control socket are ignored. |
-| `crates/client/tests/capture.rs` | 10 | Statistics are kept after a disconnect and reset by the next connection. Frames of all streams equal the reference reconstruction, and stop with capture. Sustained loss causes a restart, and frames resume. Isolated loss does not restart. Foreign datagrams are counted and ignored. A running device without a known epoch gets a restart. A stopped device ends the followed epoch. A camera the device reports out (`CAMERA_FAULT`) or shows faulted in `STATUS` is warned about once and causes no stall restart, and the client forgets it after an AG32 reboot. |
+| `crates/client/tests/capture.rs` | 13 | Statistics are kept after a disconnect and reset by the next connection. Frames of all streams equal the reference reconstruction, and stop with capture. Sustained loss causes a restart, and frames resume. Isolated loss does not restart. Foreign datagrams are counted and ignored. A running device without a known epoch gets a restart. A stopped device ends the followed epoch. A camera the device reports out (`CAMERA_FAULT`) or shows faulted in `STATUS` is warned about once and causes no stall restart, and the client forgets it after an AG32 reboot. A camera that comes back delivers frames in the same epoch, also when the event about it was lost. |
 | `crates/client/tests/e2e.rs` | 6 | M7 gaps, through a recording relay between client and simulator: replayed genuine replies change nothing, a replayed handshake accept does not hijack a new handshake, wrong-tag replies are ignored, mixed isolated faults cost no restart, a restarted simulator is reconnected with the stored session (capture needs an explicit start), repeated sustained loss restarts at a bounded rate. See [e2e.md](e2e.md). |
 | `crates/client/tests/soak.rs` | 1 (ignored) | Long run with low isolated faults; run on demand (`SOAK_SECS`). |
 | **client total** | **55** (+1 ignored) | |
@@ -972,7 +983,7 @@ Each item is checked against the source. Items marked **(spec)** come from the p
 2. **Plaintext session key on disk.** `devices.json` stores `session_key` in plaintext (section 5.3). The simulator's own session store is a separate file, not reviewed here. Moving the key into the OS keychain is a possible later step.
 3. **The device key crosses IPC as a string and is not wiped.** `pair` takes the key as a `String`. The client keeps it in a `Credential::Key` while handshakes retry, and then drops it. Nothing zeroes it.
 4. **The holder's name is unverified (spec).** An `IN_USE` refusal is unauthenticated, so `inUseBy` and the error text may be forged; the UI says so. A `TAKEN_OVER` name is authenticated as coming from the C5, but it is still only what the other PC called itself.
-5. **A camera's precise fault can be missed (spec).** `STATUS` carries only the present, configured and fault bits; the fault code comes with `EVENT` `CAMERA_FAULT`, which is best effort and not repeated on a new connection. A client that missed it shows a generic `excludedReason`: `absent` for a camera without the present bit, whatever stopped its probe (also a mux failure or an SCCB timeout), otherwise `faulted` or `notSetUp`.
+5. **A camera's precise fault can be missed with older firmware.** Its `STATUS` has no fault code, which then only comes with `EVENT` `CAMERA_FAULT`; that is best effort and not repeated on a new connection. A client that missed it shows a generic `excludedReason`: `absent` for a camera without the present bit, whatever stopped its probe (also a mux failure or an SCCB timeout), otherwise `faulted` or `notSetUp`.
 6. **Some typed requests not exposed.** The configure requests have commands and forms. The firmware update and device information have their commands too. The `Client` also has methods for the other device actions and the `LOG` handling (sections 6.6 to 6.8), which no command or screen uses yet, so a user cannot reboot the C5 from the application.
 7. **`BUSY` for recovering is never reported.** `require_connection(true)` is used by every public capture call and by `status`. So the `Busy("capture is restarting")` error is unreachable from the UI. A user's start, stop or restart during recovery waits for the state lock and succeeds. That success ends the recovery, which may be the intended behaviour, but it is not documented.
 8. **Restart reasons are `Debug` text.** `recovering.reason` and `lastRestartReason` carry the `Debug` form of `RestartReason`. It is not a stable format.

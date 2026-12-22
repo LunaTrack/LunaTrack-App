@@ -7,7 +7,7 @@
     import { captureOf } from '$lib/state/config'
     import { FACE_STREAM } from '$lib/state/frames.svelte'
     import { settings } from '$lib/state/settings.svelte'
-    import { cameraWarning, leftOutLabel } from '$lib/state/status'
+    import { cameraWarning, leftOutHint, leftOutLabel } from '$lib/state/status'
     import { Badge, IconButton } from '$lib/ui'
     import CameraView from './CameraView.svelte'
     import CropPopup from './CropPopup.svelte'
@@ -47,11 +47,13 @@
             <button type="button" class="select" aria-pressed={selected} onclick={onSelect}>{title}</button>
         </h2>
 
+        <!-- The badge has no title of its own; the wrapper carries the explanation -->
         {#if warning !== null}
-            <Badge tone="warn">{leftOutLabel(warning)}</Badge>
+            <span class="why" title={leftOutHint(warning)}>
+                <Badge tone="warn">{leftOutLabel(warning)}</Badge>
+            </span>
         {:else if margin}
-            <!-- The badge has no title of its own; the wrapper carries the explanation -->
-            <span title={m.tracking_timing_margin_hint()}>
+            <span class="why" title={m.tracking_timing_margin_hint()}>
                 <Badge tone="warn">{m.tracking_timing_margin()}</Badge>
             </span>
         {/if}
@@ -166,6 +168,12 @@
 
     .tile.selected .select {
         color: var(--moon);
+    }
+
+    /* Above the stretched title, which would otherwise take the hover and hide the explanation */
+    .why {
+        position: relative;
+        z-index: 1;
     }
 
     dl {

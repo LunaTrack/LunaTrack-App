@@ -144,7 +144,10 @@ enum WorkerMsg {
     Stop,
 
     /// The camera is left out of capture (or back in): its silence is no fault.
-    Exclude(bool),
+    Exclude {
+        excluded: bool,
+        now_ms: u64,
+    },
 
     /// Forget the pipeline's counters and state; answered when done.
     Reset(Sender<()>),
@@ -808,8 +811,10 @@ impl ReceiverThread {
 
     /// Tells each worker whether its camera is left out of capture.
     fn set_excluded(&self, excluded: [bool; STREAMS]) {
+        let now_ms = now_ms(self.origin);
+
         for (worker, excluded) in self.workers.iter().zip(excluded) {
-            let _ = worker.send(WorkerMsg::Exclude(excluded));
+            let _ = worker.send(WorkerMsg::Exclude { excluded, now_ms });
         }
     }
 
@@ -923,7 +928,9 @@ impl Worker {
                     self.run = None;
                 }
 
-                WorkerMsg::Exclude(excluded) => self.pipeline.set_excluded(excluded),
+                WorkerMsg::Exclude { excluded, now_ms } => {
+                    self.pipeline.set_excluded(excluded, now_ms)
+                }
 
                 WorkerMsg::Reset(done) => {
                     self.pipeline = StreamPipeline::new(self.stream, self.policy);
