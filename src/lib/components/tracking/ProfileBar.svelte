@@ -3,10 +3,10 @@
     import { profile } from '$lib/state/profile.svelte'
     import { Button, Switch } from '$lib/ui'
 
-    // The settings live on this PC; the device keeps a copy only when asked, since that writes its flash.
+    // The settings live on this PC; the device keeps a copy only when asked, since that writes its flash. The panel's
+    // footer has the button for it.
     const view = $derived(profile.value)
     const sync = $derived(view?.sync ?? 'idle')
-    const saving = $derived(view?.saving === true)
 
     const status = $derived.by(() => {
         if (sync === 'syncing') return m.profile_syncing()
@@ -28,20 +28,9 @@
 <div class="bar">
     <p class="status" class:warn={sync === 'failed' || view?.deviceCopy === 'older'} role="status">{status}</p>
 
-    <div class="buttons">
-        {#if sync === 'failed'}
-            <Button onclick={() => profile.retry()}>{m.profile_retry()}</Button>
-        {/if}
-
-        <Button
-            variant="secondary"
-            busy={saving}
-            disabled={sync !== 'synced' || saving || view?.deviceCopy === 'same'}
-            onclick={() => profile.save()}
-        >
-            {saving ? m.profile_saving() : m.profile_save()}
-        </Button>
-    </div>
+    {#if sync === 'failed'}
+        <div><Button size="sm" onclick={() => profile.retry()}>{m.profile_retry()}</Button></div>
+    {/if}
 
     <div class="auto">
         <Switch
@@ -72,12 +61,6 @@
         &.warn {
             color: var(--star);
         }
-    }
-
-    .buttons {
-        display: flex;
-        flex-wrap: wrap;
-        gap: var(--s-2);
     }
 
     .auto {

@@ -1,28 +1,23 @@
 <script lang="ts">
     import { beforeNavigate, goto } from '$app/navigation'
-    import type { ConfigError, ConfigKey } from '$lib/api/types'
+    import type { ConfigError } from '$lib/api/types'
     import { m } from '$lib/paraglide/messages'
     import { client } from '$lib/state/client.svelte'
     import { captureOf } from '$lib/state/config'
-    import type { ConfigDraft, ConfigStore } from '$lib/state/config.svelte'
+    import type { ConfigDraft } from '$lib/state/config.svelte'
     import { Button, Dialog } from '$lib/ui'
 
     interface Props {
-        store: ConfigStore
         draft: ConfigDraft
-        /** What saving persists; empty for the whole domain. */
-        saveKeys?: ConfigKey[]
         /** Replaces the plain draft Apply, for a form with something to add. */
         apply?: () => Promise<ConfigError | null>
         /** What applying these edits would cause, shown before the choice. */
         warning?: string | null
-        /** Whether saving right after applying can work; a dropped connection cannot save. */
-        canSave?: boolean
         /** The Apply button's label, for a form whose Apply also saves. */
         applyLabel?: string
     }
 
-    let { store, draft, saveKeys = [], apply = () => draft.apply(), warning = null, canSave = true, applyLabel }: Props = $props()
+    let { draft, apply = () => draft.apply(), warning = null, applyLabel }: Props = $props()
 
     // What the user tried to do, which goes ahead once the edits are dealt with. Null keeps the dialog closed.
     let next = $state<(() => void) | null>(null)
@@ -63,11 +58,11 @@
         proceed()
     }
 
-    /** Apply and maybe save. A failure names its field on the form, so the user stays there to see it. */
-    async function resolve(save: boolean) {
+    /** Apply and go on. A failure names its field on the form, so the user stays there to see it. */
+    async function resolve() {
         busy = true
 
-        const failure = (await apply()) ?? (save ? await store.save(saveKeys) : null)
+        const failure = await apply()
 
         busy = false
 
@@ -97,11 +92,7 @@
         <Button variant="secondary" disabled={busy} onclick={discard}>{m.unsaved_discard()}</Button>
 
         {#if connected}
-            <Button variant="secondary" disabled={busy} onclick={() => resolve(false)}>{applyLabel ?? m.config_apply()}</Button>
-
-            {#if canSave}
-                <Button variant="primary" disabled={busy} onclick={() => resolve(true)}>{m.unsaved_apply_save()}</Button>
-            {/if}
+            <Button variant="primary" disabled={busy} onclick={resolve}>{applyLabel ?? m.config_apply()}</Button>
         {/if}
     {/snippet}
 </Dialog>

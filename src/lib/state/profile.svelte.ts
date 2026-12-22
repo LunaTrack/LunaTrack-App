@@ -1,7 +1,9 @@
 import { getCaptureProfile, saveCaptureProfile, setCaptureAutoSave, syncCaptureProfile, toError } from '../api/commands'
 import type { ProfileView } from '../api/types'
+import { m } from '../paraglide/messages'
 import { config } from './config.svelte'
 import { settings } from './settings.svelte'
+import { toasts } from './toast.svelte'
 
 /**
  * The capture settings this PC keeps for the connected device: whether they are in effect, and how the device's own
@@ -13,6 +15,19 @@ class ProfileStore {
     /** The last failure of an action here; the push's own failure is in `value.error`. */
     error = $state<string | null>(null)
 
+    /** Whether a save on the device is running. */
+    get saving(): boolean {
+        return this.value?.saving === true
+    }
+
+    /**
+     * Whether a save on the device can start. Also when its copy is the same as far as this PC knows: a factory reset or
+     * another PC may have changed it since.
+     */
+    get canSave(): boolean {
+        return this.value?.sync === 'synced' && !this.saving
+    }
+
     /** Fetch the state once; the `capture-profile` event keeps it current afterwards. */
     async load(): Promise<void> {
         try {
@@ -23,25 +38,26 @@ class ProfileStore {
     }
 
     /**
-     * Take a new state. Once a push ends, the device's values and the device's crops are new to the forms.
+     * Take a new state. Once a push ends, the device's crops are new to the forms, and after one that worked the values.
      *
      * @param next The state from the backend.
      */
     adopt(next: ProfileView): void {
-        const pushed = next.sync === 'synced' && this.value?.sync !== 'synced'
+        const changed = next.sync !== this.value?.sync
 
         this.value = next
 
-        if (pushed) {
+        if (changed && next.sync === 'synced') {
             config.capture.markStale()
             config.capture.reloadIfShown()
-            void settings.load()
         }
+
+        if (changed && (next.sync === 'synced' || next.sync === 'failed')) void settings.load()
     }
 
     /** Save the settings in effect on the device. */
     async save(): Promise<void> {
-        await this.run(saveCaptureProfile)
+        if (await this.run(saveCaptureProfile)) toasts.info(m.profile_saved())
     }
 
     /**
@@ -58,15 +74,20 @@ class ProfileStore {
         await this.run(syncCaptureProfile)
     }
 
-    private async run(action: () => Promise<ProfileView>): Promise<void> {
+    /** Run an action and take the state it answers with. Returns whether it worked. */
+    private async run(action: () => Promise<ProfileView>): Promise<boolean> {
         this.error = null
 
         try {
             // Immediate values still on their way must be in effect before a save reads them.
             await config.capture.settled()
             this.adopt(await action())
+
+            return true
         } catch (error) {
             this.error = toError(error).message
+
+            return false
         }
     }
 }

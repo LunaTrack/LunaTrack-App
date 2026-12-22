@@ -52,8 +52,9 @@ class BandWatch {
      *
      * @param from The band before.
      * @param to The band asked for.
+     * @returns How it went, or null when another change or another device took its place.
      */
-    async begin(from: number, to: number): Promise<void> {
+    async begin(from: number, to: number): Promise<BandPhase | null> {
         const device = client.session?.deviceId ?? null
         const change: BandChange = { phase: 'waiting', from, to, device }
         const started = performance.now()
@@ -72,25 +73,28 @@ class BandWatch {
             if (current !== null && current !== device) {
                 this.change = null
 
-                return
+                return null
             }
 
             if (await config.device.refresh([key])) {
-                if (this.change === change) {
-                    this.change = { ...change, phase: bandPhase(config.device.numeric(key.param, key.target), change) }
-                }
-
-                return
+                return this.finish(change, bandPhase(config.device.numeric(key.param, key.target), change))
             }
 
-            if (performance.now() - started > GIVE_UP_MS) {
-                if (this.change === change) this.change = { ...change, phase: 'unknown' }
-
-                return
-            }
+            if (performance.now() - started > GIVE_UP_MS) return this.finish(change, 'unknown')
 
             await new Promise(resolve => setTimeout(resolve, CHECK_MS))
         }
+
+        return null
+    }
+
+    /** Record how a change went, unless a newer one took over meanwhile. */
+    private finish(change: BandChange, phase: BandPhase): BandPhase | null {
+        if (this.change !== change) return null
+
+        this.change = { ...change, phase }
+
+        return phase
     }
 }
 

@@ -19,7 +19,7 @@
         applyConfirm={form.applyConfirm}
         apply={form.apply}
         applyLabel={m.config_save_settings()}
-        showSave={false}
+        unsaved={form.unsaved}
         {disabled}
     />
 </div>

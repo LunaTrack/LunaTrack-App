@@ -133,6 +133,12 @@
             padding: 0;
         }
 
+        &.compact.md {
+            width: 36px;
+            height: 36px;
+            font-size: var(--fs-lg);
+        }
+
         /* An icon among other controls, which rests without a background */
         &.compact:not(.armed) {
             background: transparent;

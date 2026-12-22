@@ -554,7 +554,8 @@
 
         busy = true
 
-        // The window in effect is already this PC's setting for the device; Done only keeps it. These are now what a later Discard goes back to, if stopping capture keeps the popup open.
+        // The window in effect is already this PC's setting for the device; Done only keeps it. These are now what a later
+        // Discard goes back to, if stopping capture keeps the popup open.
         opening = currentWindow()
         openingCrop = settings.value.cameraCrops[camera]
 

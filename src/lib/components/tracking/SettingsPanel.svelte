@@ -1,4 +1,5 @@
 <script lang="ts">
+    import RotateCcw from '@lucide/svelte/icons/rotate-ccw'
     import { untrack } from 'svelte'
     import ConfigActions from '$lib/components/settings/ConfigActions.svelte'
     import { CP, paramBlock, turboOptions } from '$lib/components/settings/params'
@@ -9,8 +10,9 @@
     import { client } from '$lib/state/client.svelte'
     import { captureOf, TARGET_GLOBAL } from '$lib/state/config'
     import { config, ConfigDraft, paramSpecs } from '$lib/state/config.svelte'
+    import { profile } from '$lib/state/profile.svelte'
     import { settings } from '$lib/state/settings.svelte'
-    import { ConfirmButton, Collapsible, Segmented, Separator } from '$lib/ui'
+    import { Button, ConfirmButton, Collapsible, Segmented, Separator } from '$lib/ui'
     import {
         CAMERA_DEV_APPLIED,
         CAMERA_DEV_LIVE,
@@ -301,27 +303,32 @@
         <div class="foot">
             <!-- Every change is this PC's setting at once; only the sensor timing of developer mode waits for Apply -->
             {#key selected}
-                <ConfigActions {store} {draft} fill showApply={developer} showSave={false}>
+                <ConfigActions {store} {draft} fill showApply={developer}>
                     {#snippet extra()}
+                        <Button busy={profile.saving} disabled={!profile.canSave} onclick={() => profile.save()}>
+                            {m.profile_save()}
+                        </Button>
+
                         <ConfirmButton
+                            compact
                             size="md"
                             label={m.tracking_reset()}
                             confirmLabel={m.tracking_reset_confirm()}
                             disabled={draft.pending || resets.length === 0}
                             onConfirm={resetTarget}
-                        />
+                        >
+                            {#snippet icon()}<RotateCcw size="1em" aria-hidden="true" />{/snippet}
+                        </ConfirmButton>
                     {/snippet}
                 </ConfigActions>
             {/key}
-
-            <Separator />
 
             <ProfileBar />
         </div>
     {/if}
 </aside>
 
-<UnsavedDialog bind:this={guard} {store} {draft} canSave={false} />
+<UnsavedDialog bind:this={guard} {draft} />
 
 <style>
     .panel {
