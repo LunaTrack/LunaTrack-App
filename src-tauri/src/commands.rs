@@ -503,8 +503,8 @@ pub async fn sync_capture_profile(state: State<'_, AppState>) -> CommandResult<P
         .device_id
         .ok_or_else(|| CommandError("no device is connected".to_owned()))?;
 
-    state.profiles.begin(&device);
-    state.profiles.sync(&client, &device).await;
+    let round = state.profiles.begin(&device);
+    state.profiles.push_begun(&client, &device, round).await;
 
     Ok(state.profiles.view())
 }

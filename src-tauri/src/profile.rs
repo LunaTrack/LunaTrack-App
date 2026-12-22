@@ -11,6 +11,9 @@
 //! The protocol cannot read what the device has saved, so the profile records
 //! what this PC last saved there. That record is wrong only when another PC
 //! saves or the device is reset to factory settings elsewhere.
+//!
+//! The camera test pattern is a diagnostic and not part of the profile: every
+//! push turns it off, and a save leaves it out.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -41,6 +44,19 @@ const TEMP_SUFFIX: &str = ".tmp";
 /// costs one flash write and not one per step.
 pub const AUTO_SAVE_DELAY: Duration = Duration::from_secs(3);
 
+/// How long a failed push waits before each new try; the last one repeats while
+/// the device stays connected. It refuses settings while its AG32 starts, and
+/// for about a minute after a firmware update.
+const RETRY_DELAYS: [Duration; 4] = [
+    Duration::from_secs(2),
+    Duration::from_secs(4),
+    Duration::from_secs(8),
+    Duration::from_secs(15),
+];
+
+/// Values named by one `SAVE`, well below what one request holds.
+const SAVE_CHUNK: usize = 32;
+
 /// Cameras of the device.
 const CAMERAS: u8 = 3;
 
@@ -54,12 +70,13 @@ pub type Key = (u8, u8);
 /// Values by parameter and target.
 pub type Values = BTreeMap<Key, i32>;
 
-/// The capture parameters the device saves, with their targets: everything
-/// writable except `RAW_REG`, which bypasses the parameter model.
+/// The capture parameters a profile holds, with their targets: everything
+/// writable except `RAW_REG`, which bypasses the parameter model, and the test
+/// pattern, which nobody wants back on the next connection.
 pub fn saved_keys() -> Vec<Key> {
     CAPTURE_PARAMS
         .iter()
-        .filter(|def| !def.read_only && def.id != cp::RAW_REG)
+        .filter(|def| !def.read_only && def.id != cp::RAW_REG && def.id != cp::TEST_PATTERN)
         .flat_map(|def| {
             let targets: Vec<u8> = match def.kind {
                 ParamKind::Global => vec![TARGET_GLOBAL],
@@ -166,6 +183,13 @@ pub fn saved_values(entries: &[ConfigEntry]) -> Values {
         .collect()
 }
 
+/// The test pattern of every camera, switched off.
+fn patterns_off() -> Values {
+    (0..CAMERAS)
+        .map(|camera| ((cp::TEST_PATTERN, camera), 0))
+        .collect()
+}
+
 /// One stored value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StoredValue {
@@ -260,11 +284,13 @@ impl ProfileBook {
         let path = dir.join(FILE_NAME);
 
         match fs::read_to_string(&path) {
-            Ok(text) => serde_json::from_str(&text).unwrap_or_else(|error| {
-                tracing::warn!(path = %path.display(), %error, "capture profiles corrupt, starting empty");
+            Ok(text) => serde_json::from_str(&text)
+                .map(Self::without_test_pattern)
+                .unwrap_or_else(|error| {
+                    tracing::warn!(path = %path.display(), %error, "capture profiles corrupt, starting empty");
 
-                Self::default()
-            }),
+                    Self::default()
+                }),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Self::default(),
             Err(error) => {
                 tracing::warn!(path = %path.display(), %error, "capture profiles unreadable, starting empty");
@@ -272,6 +298,21 @@ impl ProfileBook {
                 Self::default()
             }
         }
+    }
+
+    /// Drops the test pattern, which files of the first builds hold.
+    fn without_test_pattern(mut self) -> Self {
+        for profile in self.devices.values_mut() {
+            profile
+                .values
+                .retain(|stored| stored.param != cp::TEST_PATTERN);
+
+            if let Some(saved) = &mut profile.saved {
+                saved.retain(|stored| stored.param != cp::TEST_PATTERN);
+            }
+        }
+
+        self
     }
 
     /// Writes the book atomically: temporary file, then rename.
@@ -306,9 +347,11 @@ impl ProfileBook {
         merged != before
     }
 
-    /// Records that the device now keeps `values` as its boot defaults.
-    pub fn record_saved(&mut self, device: &str, values: &Values) {
-        self.devices.entry(device.to_owned()).or_default().saved = Some(to_stored(values));
+    /// Records that the device now keeps the profile as its boot defaults.
+    pub fn record_saved(&mut self, device: &str) {
+        let profile = self.devices.entry(device.to_owned()).or_default();
+
+        profile.saved = Some(profile.values.clone());
     }
 }
 
@@ -325,7 +368,7 @@ pub enum SyncPhase {
     /// The device runs the profile.
     Synced,
 
-    /// The push failed; `error` says why.
+    /// The push failed; `error` says why. It is tried again by itself.
     Failed,
 }
 
@@ -359,13 +402,21 @@ struct SyncState {
     phase: SyncPhase,
     error: Option<String>,
     saving: bool,
+
+    /// Counts the pushes begun, so the retries of an older one stop.
+    round: u64,
+
+    /// The crops in effect are the connected device's, which they are once its
+    /// first push has ended. Before that they may be another device's.
+    crops_in_effect: bool,
 }
 
 /// A function that tells the UI about the profile.
 pub type Notify = Arc<dyn Fn(&ProfileView) + Send + Sync>;
 
-/// A function run once a device runs its profile, before the UI hears of it.
-pub type OnSynced = Arc<dyn Fn(&str) + Send + Sync>;
+/// A function run when a push of a device has ended, whether it worked or not,
+/// before the UI hears of it.
+pub type OnPushed = Arc<dyn Fn(&str) + Send + Sync>;
 
 /// The profiles, the push of the connected device's one, and saving it there.
 pub struct CaptureProfiles {
@@ -385,7 +436,7 @@ pub struct CaptureProfiles {
     changes: AtomicU64,
 
     notify: Mutex<Option<Notify>>,
-    on_synced: Mutex<Option<OnSynced>>,
+    on_pushed: Mutex<Option<OnPushed>>,
 }
 
 impl CaptureProfiles {
@@ -405,18 +456,21 @@ impl CaptureProfiles {
                 phase: SyncPhase::Idle,
                 error: None,
                 saving: false,
+                round: 0,
+                crops_in_effect: false,
             }),
             gate: RwLock::new(()),
             changes: AtomicU64::new(0),
             notify: Mutex::new(None),
-            on_synced: Mutex::new(None),
+            on_pushed: Mutex::new(None),
         }
     }
 
-    /// Sets what runs once a device runs its profile: bringing its crops into
-    /// effect, so the UI reads them when it hears of the push.
-    pub fn set_on_synced(&self, on_synced: OnSynced) {
-        *lock(&self.on_synced) = Some(on_synced);
+    /// Sets what runs when a push has ended: bringing the device's crops into
+    /// effect, so the UI reads them when it hears of the push. The crops live on
+    /// this PC, so a push that failed does not hold them back.
+    pub fn set_on_pushed(&self, on_pushed: OnPushed) {
+        *lock(&self.on_pushed) = Some(on_pushed);
     }
 
     /// Sets the function that tells the UI about changes.
@@ -453,9 +507,18 @@ impl CaptureProfiles {
             .and_then(|profile| profile.crops)
     }
 
-    /// Keeps `crops` for the connected device, once its profile is in effect.
+    /// Keeps `crops` for the connected device, once the crops in effect are its.
     pub fn set_crops(&self, crops: [CameraCrop; 3]) {
-        if let Some(device) = self.synced_device() {
+        let device = {
+            let state = lock(&self.state);
+
+            state
+                .crops_in_effect
+                .then(|| state.device.clone())
+                .flatten()
+        };
+
+        if let Some(device) = device {
             self.keep_crops(&device, crops);
         }
     }
@@ -493,11 +556,12 @@ impl CaptureProfiles {
             .flatten()
     }
 
-    /// Takes the values a `SET` of this PC answered with into the profile.
-    /// Values read or sent before the push ended are not this PC's wishes and
-    /// stay out. Returns whether the profile changed.
+    /// Takes the values a `SET` of this PC answered with into the profile. The
+    /// user changed them, so they count before the push and after a failed one
+    /// too: the next push then sends them instead of undoing them. Returns
+    /// whether the profile changed.
     pub fn adopt_reply(&self, entries: &[ConfigEntry]) -> bool {
-        let Some(device) = self.synced_device() else {
+        let Some(device) = lock(&self.state).device.clone() else {
             return false;
         };
 
@@ -536,13 +600,14 @@ impl CaptureProfiles {
         }
     }
 
-    fn set_state(&self, device: Option<String>, phase: SyncPhase, error: Option<String>) {
+    /// Ends a push of the connected device.
+    fn finish(&self, phase: SyncPhase, error: Option<String>) {
         {
             let mut state = lock(&self.state);
 
-            state.device = device;
             state.phase = phase;
             state.error = error;
+            state.crops_in_effect = true;
         }
 
         self.emit();
@@ -550,94 +615,191 @@ impl CaptureProfiles {
 
     /// The connection ended: nothing to push until the next one.
     pub fn disconnected(&self) {
-        self.set_state(None, SyncPhase::Idle, None);
+        {
+            let mut state = lock(&self.state);
+
+            state.device = None;
+            state.phase = SyncPhase::Idle;
+            state.error = None;
+            state.crops_in_effect = false;
+        }
+
+        self.emit();
     }
 
-    /// Marks the push of `device` as begun. Called before the push task runs,
-    /// so that replies arriving meanwhile stay out of the profile.
-    pub fn begin(&self, device: &str) {
-        self.set_state(Some(device.to_owned()), SyncPhase::Syncing, None);
+    /// Marks a push of `device` as begun, before it waits for its turn. Returns
+    /// its round, which its retries belong to.
+    pub fn begin(&self, device: &str) -> u64 {
+        let round = {
+            let mut state = lock(&self.state);
+
+            if state.device.as_deref() != Some(device) {
+                state.device = Some(device.to_owned());
+                state.crops_in_effect = false;
+            }
+
+            state.phase = SyncPhase::Syncing;
+            state.error = None;
+            state.round += 1;
+
+            state.round
+        };
+
+        self.emit();
+
+        round
+    }
+
+    /// Runs the push that [`Self::begin`] marked as `round`. One that fails is
+    /// tried again in the background until it works, the device disconnects or
+    /// another push begins. Returns whether the first try worked.
+    pub async fn push_begun(
+        self: &Arc<Self>,
+        client: &Arc<Client>,
+        device: &str,
+        round: u64,
+    ) -> bool {
+        if self.sync(client, device).await {
+            self.save_after_push(client);
+
+            return true;
+        }
+
+        let profiles = Arc::clone(self);
+        let client = Arc::clone(client);
+        let device = device.to_owned();
+
+        tauri::async_runtime::spawn(async move {
+            let last = RETRY_DELAYS[RETRY_DELAYS.len() - 1];
+
+            for delay in RETRY_DELAYS.into_iter().chain(std::iter::repeat(last)) {
+                tokio::time::sleep(delay).await;
+
+                if !profiles.may_retry(&device, round) {
+                    return;
+                }
+
+                if profiles.sync(&client, &device).await {
+                    profiles.save_after_push(&client);
+
+                    return;
+                }
+            }
+        });
+
+        false
+    }
+
+    /// Whether the failed push of `round` is still the one to repeat.
+    fn may_retry(&self, device: &str, round: u64) -> bool {
+        self.round_of(device) == Some(round) && lock(&self.state).phase == SyncPhase::Failed
+    }
+
+    /// The round of the last push begun, while `device` is the connected one.
+    fn round_of(&self, device: &str) -> Option<u64> {
+        let state = lock(&self.state);
+
+        (state.device.as_deref() == Some(device)).then_some(state.round)
+    }
+
+    /// A push may change what the device should keep: with automatic saving on,
+    /// it is saved there.
+    fn save_after_push(self: &Arc<Self>, client: &Arc<Client>) {
+        if self.view().device_copy != DeviceCopy::Same {
+            self.schedule_auto_save(Arc::clone(client));
+        }
     }
 
     /// Reads the device and sends what differs from its profile; a device
     /// without one gives its values to a new profile. Returns whether the
     /// device now runs the profile.
+    ///
+    /// The phase stays as it is meanwhile, so a retry in the background does not
+    /// make the UI flicker.
     pub async fn sync(&self, client: &Client, device: &str) -> bool {
         let _gate = self.gate.write().await;
 
         // Another connection may have begun while this one waited.
-        if lock(&self.state).device.as_deref() != Some(device) {
+        let Some(round) = self.round_of(device) else {
+            return false;
+        };
+
+        let result = self.push(client, device, &patterns_off()).await;
+
+        // The connection may have ended during the push, or the AG32 restarted:
+        // the push begun for that waits at the gate and has the say.
+        if self.round_of(device) != Some(round) {
             return false;
         }
 
-        self.set_state(Some(device.to_owned()), SyncPhase::Syncing, None);
+        let on_pushed = lock(&self.on_pushed).clone();
+        if let Some(on_pushed) = on_pushed {
+            on_pushed(device);
+        }
 
-        match self.push(client, device).await {
-            Ok(()) => {
-                let on_synced = lock(&self.on_synced).clone();
-                if let Some(on_synced) = on_synced {
-                    on_synced(device);
-                }
-
-                self.set_state(Some(device.to_owned()), SyncPhase::Synced, None);
+        match result {
+            Ok(_) => {
+                self.finish(SyncPhase::Synced, None);
 
                 true
             }
             Err(error) => {
-                let text = crate::config::error_text(&error);
                 tracing::warn!(%error, "capture profile push failed");
-                self.set_state(Some(device.to_owned()), SyncPhase::Failed, Some(text));
+                self.finish(SyncPhase::Failed, Some(crate::config::error_text(&error)));
 
                 false
             }
         }
     }
 
-    async fn push(&self, client: &Client, device: &str) -> Result<(), ClientError> {
+    /// Sends what differs from the profile of `device`, and `extra` values that
+    /// are not part of it. Returns the device's values from before.
+    ///
+    /// The profile keeps what this PC wants, not what the device made of it: the
+    /// device limits a manual exposure to the frame length in effect, and taking
+    /// that would lose the user's value once turbo mode is off again.
+    async fn push(
+        &self,
+        client: &Client,
+        device: &str,
+        extra: &Values,
+    ) -> Result<Values, ClientError> {
         let have = read_all(client).await?;
 
-        let wanted = lock(&self.book)
+        // A device seen for the first time wants nothing and keeps its settings.
+        let mut wanted = lock(&self.book)
             .devices
             .get(device)
-            .map(DeviceProfile::values);
+            .map(DeviceProfile::values)
+            .unwrap_or_default();
+        wanted.extend(extra);
 
-        let Some(wanted) = wanted else {
-            // A device seen for the first time keeps its settings.
-            let mut book = lock(&self.book);
-            book.adopt(device, &have);
-            self.store(&book);
+        let mut refused = Vec::new();
+        for entries in push_requests(&wanted, &have) {
+            refused.extend(send_dropping_refusals(client, entries).await?);
+        }
 
-            return Ok(());
+        // A refused value gives way to the device's own, and parameters the
+        // profile lacks join it: all of a new device's, or a newer firmware's.
+        let mut taken = if refused.is_empty() {
+            have.clone()
+        } else {
+            read_all(client).await?
         };
+        taken.retain(|key, _| {
+            key.0 != cp::TEST_PATTERN && (refused.contains(key) || !wanted.contains_key(key))
+        });
 
-        let requests = push_requests(&wanted, &have);
-        if requests.is_empty() {
-            // Parameters a newer firmware added join the profile.
-            let mut book = lock(&self.book);
-            if book.adopt(device, &new_only(&wanted, &have)) {
-                self.store(&book);
-            }
-
-            return Ok(());
-        }
-
-        for entries in requests {
-            send_dropping_refusals(client, entries).await?;
-        }
-
-        // What the device runs now is the profile, rounded the way the
-        // hardware rounds it, with refused values replaced by the device's.
-        let now = read_all(client).await?;
         let mut book = lock(&self.book);
-        book.adopt(device, &now);
-        self.store(&book);
+        if book.adopt(device, &taken) {
+            self.store(&book);
+        }
 
-        Ok(())
+        Ok(have)
     }
 
-    /// Reads the values in effect, takes them into the profile, and saves
-    /// them on the device as its boot defaults. Reading first means the record
-    /// of what the device keeps can only be wrong towards "older".
+    /// Saves the profile on the device as its boot defaults, once the device is
+    /// sure to run it.
     pub async fn save_to_device(&self, client: &Client) -> Result<(), String> {
         let _gate = self.gate.write().await;
 
@@ -649,24 +811,25 @@ impl CaptureProfiles {
         self.emit();
 
         let result = async {
-            let values = read_all(client).await?;
+            let have = self.push(client, &device, &Values::new()).await?;
 
-            client
-                .configure_capture(Configure {
-                    op: ConfigOp::Save,
-                    entries: Vec::new(),
-                })
-                .await?;
+            for entries in save_requests(&have) {
+                client
+                    .configure_capture(Configure {
+                        op: ConfigOp::Save,
+                        entries,
+                    })
+                    .await?;
+            }
 
-            Ok::<_, ClientError>(values)
+            Ok::<_, ClientError>(())
         }
         .await;
 
         let outcome = match result {
-            Ok(values) => {
+            Ok(()) => {
                 let mut book = lock(&self.book);
-                book.adopt(&device, &values);
-                book.record_saved(&device, &values);
+                book.record_saved(&device);
                 self.store(&book);
                 lock(&self.state).error = None;
 
@@ -713,16 +876,29 @@ impl CaptureProfiles {
     }
 }
 
-/// Values only `have` holds, which a profile from an older firmware lacks.
-fn new_only(wanted: &Values, have: &Values) -> Values {
-    have.iter()
-        .filter(|(key, _)| !wanted.contains_key(key))
-        .map(|(key, value)| (*key, *value))
-        .collect()
+/// The `SAVE` requests for a device that runs `have`: one for everything in
+/// effect, or, while a camera shows its test pattern, the profile's values by
+/// name, so the pattern does not become a boot default.
+fn save_requests(have: &Values) -> Vec<Vec<ConfigEntry>> {
+    let pattern_on = have
+        .iter()
+        .any(|(key, value)| key.0 == cp::TEST_PATTERN && *value != 0);
+
+    if !pattern_on {
+        return vec![Vec::new()];
+    }
+
+    let named: Vec<ConfigEntry> = have
+        .keys()
+        .filter(|key| key.0 != cp::TEST_PATTERN)
+        .map(|&(param, target)| ConfigEntry::numeric(param, target, 0))
+        .collect();
+
+    named.chunks(SAVE_CHUNK).map(<[_]>::to_vec).collect()
 }
 
-/// Reads every saved value of the device, one target per request: all of them
-/// exceed one reply.
+/// Reads every value of the device that a profile holds, and the test patterns,
+/// one target per request: all of them exceed one reply.
 pub async fn read_all(client: &Client) -> Result<Values, ClientError> {
     let mut values = Values::new();
 
@@ -735,6 +911,14 @@ pub async fn read_all(client: &Client) -> Result<Values, ClientError> {
             .await?;
 
         values.extend(saved_values(&reply.entries));
+        values.extend(reply.entries.iter().filter_map(|entry| match entry {
+            ConfigEntry::Numeric {
+                param: cp::TEST_PATTERN,
+                target,
+                value,
+            } => Some(((cp::TEST_PATTERN, *target), *value)),
+            _ => None,
+        }));
     }
 
     Ok(values)
@@ -743,11 +927,13 @@ pub async fn read_all(client: &Client) -> Result<Values, ClientError> {
 /// Sends one target's values, restarting capture around them when it runs and
 /// they need it. A value the device refuses is left out and the rest sent
 /// again, so one value a newer firmware no longer takes keeps none of the
-/// others from arriving.
+/// others from arriving. Returns what the device refused.
 async fn send_dropping_refusals(
     client: &Client,
     mut entries: Vec<ConfigEntry>,
-) -> Result<(), ClientError> {
+) -> Result<Vec<Key>, ClientError> {
+    let mut dropped = Vec::new();
+
     while !entries.is_empty() {
         let running = matches!(
             client.session().state,
@@ -777,7 +963,7 @@ async fn send_dropping_refusals(
         };
 
         match result {
-            Ok(()) => return Ok(()),
+            Ok(()) => break,
             Err(ClientError::Nack {
                 reason: ReasonCode::InvalidParam | ReasonCode::Denied,
                 detail,
@@ -788,12 +974,16 @@ async fn send_dropping_refusals(
                     ?refused,
                     "the device refused a profile value; keeping its own"
                 );
+
+                if let ConfigEntry::Numeric { param, target, .. } = refused {
+                    dropped.push((param, target));
+                }
             }
             Err(error) => return Err(error),
         }
     }
 
-    Ok(())
+    Ok(dropped)
 }
 
 /// Follows the client's events: a new connection, and an AG32 restart, which
@@ -837,19 +1027,14 @@ pub fn watch(client: Arc<Client>, profiles: Arc<CaptureProfiles>) {
                 continue;
             };
 
-            // Marked at once, so replies that arrive before the push stay out.
-            profiles.begin(&device);
+            // Marked at once, so changes that arrive before the push are kept.
+            let round = profiles.begin(&device);
 
             let client = Arc::clone(&client);
             let profiles = Arc::clone(&profiles);
 
             tauri::async_runtime::spawn(async move {
-                // A push is a change too: with automatic saving on, the device keeps it.
-                if profiles.sync(&client, &device).await
-                    && profiles.view().device_copy != DeviceCopy::Same
-                {
-                    profiles.schedule_auto_save(client);
-                }
+                profiles.push_begun(&client, &device, round).await;
             });
         }
     });

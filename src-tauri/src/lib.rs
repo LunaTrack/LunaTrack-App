@@ -155,7 +155,7 @@ fn watch_profiles(app: &AppHandle, state: &AppState) {
         }));
 
     let handle = app.clone();
-    state.profiles.set_on_synced(Arc::new(move |device: &str| {
+    state.profiles.set_on_pushed(Arc::new(move |device: &str| {
         // A connection could in theory beat the end of setup; the next one applies them.
         let Some(state) = handle.try_state::<AppState>() else {
             return;

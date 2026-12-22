@@ -30,12 +30,14 @@ fn params(entries: &[ConfigEntry]) -> Vec<u8> {
 }
 
 #[test]
-fn the_saved_keys_are_the_writable_values_without_raw_reg() {
-    // Property: 4 global and 20 per camera, as the device's profile holds them.
+fn the_saved_keys_are_the_writable_values_without_raw_reg_and_test_pattern() {
+    // Property: 4 global and 19 per camera; the test pattern is a diagnostic,
+    // which must not come back on the next connection.
     let keys = saved_keys();
 
-    assert_eq!(keys.len(), 4 + 3 * 20);
+    assert_eq!(keys.len(), 4 + 3 * 19);
     assert!(!keys.iter().any(|key| key.0 == cp::RAW_REG));
+    assert!(!keys.iter().any(|key| key.0 == cp::TEST_PATTERN));
     assert!(!keys.iter().any(|key| key.0 == cp::ACTUAL_GAIN));
     assert!(keys.contains(&(cp::TURBO_ENABLE, TARGET_GLOBAL)));
     assert!(keys.contains(&(cp::FLIP_X, 2)));
@@ -137,7 +139,7 @@ fn the_device_copy_follows_the_last_save() {
 
     assert_eq!(book.devices[DEVICE].device_copy(), DeviceCopy::Unknown);
 
-    book.record_saved(DEVICE, &defaults());
+    book.record_saved(DEVICE);
     assert_eq!(book.devices[DEVICE].device_copy(), DeviceCopy::Same);
 
     assert!(book.adopt(DEVICE, &BTreeMap::from([((cp::GAIN, 0), 40)])));
@@ -164,6 +166,31 @@ fn the_book_survives_a_round_trip_and_a_bad_file_gives_an_empty_one() {
 
     std::fs::write(dir.join("capture_profiles.json"), "{ not json").expect("write");
     assert_eq!(ProfileBook::load(&dir), ProfileBook::default());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_file_with_a_test_pattern_loses_it() {
+    // Property: files of the first builds hold the pattern; neither the values
+    // nor the record of the device's copy keep it.
+    let dir =
+        std::env::temp_dir().join(format!("lunatrack-profile-pattern-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let mut old = ProfileBook::default();
+    old.adopt(
+        DEVICE,
+        &BTreeMap::from([((cp::GAIN, 0), 30), ((cp::TEST_PATTERN, 0), 1)]),
+    );
+    old.record_saved(DEVICE);
+    old.save(&dir).expect("save");
+
+    let book = ProfileBook::load(&dir);
+    let profile = &book.devices[DEVICE];
+
+    assert_eq!(profile.values(), BTreeMap::from([((cp::GAIN, 0), 30)]));
+    assert_eq!(profile.device_copy(), DeviceCopy::Same);
 
     let _ = std::fs::remove_dir_all(&dir);
 }
