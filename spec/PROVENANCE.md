@@ -35,3 +35,8 @@ what it persists) and the fifth of 2026-11-04 (stored sessions keep a PC name, a
 `FRAME_RATE`, `FRAME_RATE_MAX` and `READOUT_MODE`, the `VBLANK_ROWS` and
 `HBLANK_PIXELS` minimums, the `XCLK_KHZ` default 24,615 and `EVENT`
 `CAMERA_TIMING_MARGIN`; HDL `feature/turbo-mode`).
+
+`v2/CONTROL_UDP.md` also carries the seventh amendment of 2026-12-22 (a silent
+camera is reconnected within the epoch: `EVENT` `CAMERA_RECONNECT`, and the
+reconnecting bit and fault code in the `STATUS` camera bytes; HDL
+`feature/camera-reconnect`).

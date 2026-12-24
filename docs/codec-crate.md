@@ -418,7 +418,7 @@ Sequencer semantics are in [section 7 of the protocol notes](protocol-crate.md#7
 | --- | --- |
 | `ReceiveFront` | Parses datagrams and runs the protocol sequencer for all three cameras. Its `push_datagram` and `poll` return `SequencerEvent`s, and it has `start_epoch`, `stop`, `epoch` and `stats`. It is `Send`. |
 | `event_stream(&SequencerEvent) -> u8` | The camera a sequencer event belongs to, for routing |
-| `StreamPipeline` | Decodes and monitors one camera. `new(stream, LossPolicy)`, `start(now_ms)`, `stop()`, `handle(SequencerEvent, now_ms, &mut Vec<PipelineEvent>)`, `check(now_ms) -> Option<RestartReason>`, `stats()` and `set_excluded(bool)`. It is `Send`. A camera marked excluded (the device left it out of capture) never returns a restart reason from `check`; the mark survives `start` and `stop`. `ReceivePipeline` has `set_excluded(stream, bool)` and `is_excluded(stream)` for the same. |
+| `StreamPipeline` | Decodes and monitors one camera. `new(stream, LossPolicy)`, `start(now_ms)`, `stop()`, `handle(SequencerEvent, now_ms, &mut Vec<PipelineEvent>)`, `check(now_ms) -> Option<RestartReason>`, `stats()` and `set_excluded(bool, now_ms)`. It is `Send`. A camera marked excluded (the device left it out of capture) never returns a restart reason from `check`; the mark survives `start` and `stop`, and taking it off starts the loss monitor over. `ReceivePipeline` has `set_excluded(stream, bool, now_ms)` and `is_excluded(stream)` for the same. |
 
 `StreamPipeline::handle` ignores an event of another stream, so the router may
 be simple. `StreamPipeline::stats` leaves the `sequencer` field at zero, because
@@ -696,7 +696,7 @@ checks the codeword table for `q` from -5 to 5, and 38.
 | `stop_suppresses_and_start_resets` | No restart while stopped; `start` clears history and restarts the stall clock |
 | `degenerate_policy_and_counts_are_safe` | A zero-length window and huge counts neither panic nor overflow |
 
-### [pipeline.rs](../crates/codec/tests/pipeline.rs): 15 tests (one ignored)
+### [pipeline.rs](../crates/codec/tests/pipeline.rs): 18 tests (one ignored)
 
 | Test | Covers |
 | --- | --- |

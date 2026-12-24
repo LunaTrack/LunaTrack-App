@@ -143,6 +143,8 @@ export function cameraWarning(stats: StreamStatsView | null, session: SessionVie
 /** Localized text of why a camera is left out. Messages are not reactive, so call this while rendering. */
 export function leftOutLabel(reason: LeftOutReason): string {
     switch (reason) {
+        case 'reconnecting':
+            return m.camera_out_reconnecting()
         case 'absent':
             return m.camera_out_absent()
         case 'notSetUp':
@@ -157,6 +159,22 @@ export function leftOutLabel(reason: LeftOutReason): string {
             return m.camera_out_verify_failed()
         case 'noFrames':
             return m.camera_out_no_frames()
+    }
+}
+
+/**
+ * Localized advice for a camera that is left out, if there is any: one that does not answer or sends nothing usually has a
+ * loose cable, and the device takes it back by itself. Messages are not reactive, so call this while rendering.
+ */
+export function leftOutHint(reason: LeftOutReason): string | undefined {
+    switch (reason) {
+        case 'reconnecting':
+        case 'noFrames':
+        case 'absent':
+        case 'sccbTimeout':
+            return m.camera_out_cable_hint()
+        default:
+            return undefined
     }
 }
 

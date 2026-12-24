@@ -572,6 +572,14 @@ pub const CAMERA_PRESENT: u8 = 0x01;
 pub const CAMERA_CONFIGURED: u8 = 0x02;
 /// Camera status bit: the sensor faulted.
 pub const CAMERA_FAULT: u8 = 0x04;
+/// Camera status bit: the AG32 is setting the sensor up again.
+pub const CAMERA_RECONNECTING: u8 = 0x08;
+
+/// The camera fault code in a camera status byte, or `None` without a fault.
+/// Firmware from before the reconnection leaves the code 0.
+pub fn camera_fault_code(status: u8) -> Option<u8> {
+    (status & CAMERA_FAULT != 0).then_some((status >> 4) & 0x07)
+}
 
 /// `STATUS` result (62 bytes).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1294,6 +1302,14 @@ pub enum Event {
         steps: u8,
     },
 
+    /// 10: a camera left capture and is being set up again, or it is back.
+    CameraReconnect {
+        /// Camera index.
+        camera: u8,
+        /// 1 being set up again, 0 delivers data again.
+        state: u8,
+    },
+
     /// An event number this crate does not know, kept for logging.
     Other {
         /// Event number.
@@ -1316,6 +1332,7 @@ impl Event {
             Self::EncryptionPolicy { .. } => 7,
             Self::ConnectionEnding { .. } => 8,
             Self::CameraTimingMargin { .. } => 9,
+            Self::CameraReconnect { .. } => 10,
             Self::Other { event, .. } => *event,
         }
     }
@@ -1332,6 +1349,7 @@ impl Event {
             Self::EncryptionPolicy { .. } => "ENCRYPTION_POLICY",
             Self::ConnectionEnding { .. } => "CONNECTION_ENDING",
             Self::CameraTimingMargin { .. } => "CAMERA_TIMING_MARGIN",
+            Self::CameraReconnect { .. } => "CAMERA_RECONNECT",
             Self::Other { .. } => "UNKNOWN",
         }
     }
@@ -1358,6 +1376,7 @@ impl Event {
                 hblank,
                 steps,
             } => w.u8(*camera).u16(*hblank).u8(*steps),
+            Self::CameraReconnect { camera, state } => w.u8(*camera).u8(*state),
             Self::Other { data, .. } => w.bytes(data),
         })
     }
@@ -1394,6 +1413,10 @@ impl Event {
                 camera: r.u8()?,
                 hblank: r.u16()?,
                 steps: r.u8()?,
+            },
+            10 => Self::CameraReconnect {
+                camera: r.u8()?,
+                state: r.u8()?,
             },
 
             // A newer C5 may send events this PC does not know; keep them.

@@ -138,10 +138,11 @@ export interface StreamStatsView {
 }
 
 /** Why the device leaves a camera out of capture. STATUS only tells the first three; an event tells the rest. */
-export type LeftOutReason = 'absent' | 'notSetUp' | 'faulted' | 'sccbTimeout' | 'muxFailed' | 'verifyFailed' | 'noFrames'
+export type LeftOutReason =
+    'reconnecting' | 'absent' | 'notSetUp' | 'faulted' | 'sccbTimeout' | 'muxFailed' | 'verifyFailed' | 'noFrames'
 
 /** What STATUS says about one camera. */
-export type CameraStatusView = 'unknown' | 'working' | 'absent' | 'notSetUp' | 'faulted'
+export type CameraStatusView = 'unknown' | 'working' | 'absent' | 'notSetUp' | 'reconnecting' | 'faulted'
 
 /** The decoded STATUS result. */
 export interface StatusView {

@@ -346,7 +346,7 @@ async fn recover(inner: &Arc<Inner>, epoch: u16, reason: RestartReason) {
     inner.publish_session();
 
     // A stalled camera may be one the device left out without telling us (a
-    // lost `CAMERA_FAULT` event); the restart then runs without it.
+    // lost event); the restart then runs without it.
     inner.refresh_cameras().await;
 
     let mut backoff = RESTART_BACKOFF_START;
@@ -620,6 +620,12 @@ pub(crate) async fn ping_loop(inner: Arc<Inner>, conn: Arc<Connection>, generati
                         PongCheck::DeviceStopped => inner.reconcile_stopped(generation).await,
                         PongCheck::Consistent => {}
                     }
+                }
+
+                // The device sends an event once. While a camera is out, ask,
+                // so that a lost event cannot leave it marked for ever.
+                if inner.any_camera_out(generation) {
+                    inner.refresh_cameras().await;
                 }
             }
 

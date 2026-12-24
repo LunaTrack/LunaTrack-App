@@ -75,7 +75,8 @@ Run from the repository root with `cargo run -p sim -- <flags>`.
 | `--discovery-target IP:PORT` | `255.255.255.255:47530` | Where `DISCOVERY` is sent while idle. |
 | `--session-store PATH` | none | JSON session store. Without it, sessions are kept in memory. |
 | `--fps F` | 30 | Frames per second per camera. |
-| `--dead-camera N` | none | Camera 0 to 2 answers on SCCB but sends no frames, like the bench board's camera 1 (`NoFrames`). May be repeated. |
+| `--dead-camera N` | none | Camera 0 to 2 sends no data (`NoFrames`): reconnecting 500 ms after a start, faulted 2.5 s later. May be repeated. |
+| `--loose-camera N` | none | Camera 0 to 2 has a loose cable: it works for 10 s, then sends nothing for 8 s, over and over. May be repeated. |
 | `--failed-camera N` | none | Camera 0 to 2 failed its bring-up (`BringUpFailed`). May be repeated. |
 | `--command-delay-ms MS` | 30 | Simulated AG32 latency of START, STOP and RESTART. |
 | `--idle-timeout-ms MS` | 5000 | Connection end after this long without a verified session packet. |
@@ -135,7 +136,8 @@ Public items are re-exported from [`lib.rs`](../crates/sim/src/lib.rs).
 | `discovery_interval_ms` | 1000 | Time between idle `DISCOVERY` sends. Must be nonzero. |
 | `session_store` | `None` | Path of the session store. `None` keeps sessions in memory. |
 | `fps` | 30.0 | Frames per second per camera. Finite, above 0 and at most 1000. |
-| `cameras` | all `Working` | How each camera behaves (`CameraBehavior`). `NoFrames`: present and configured, no records; 500 ms after a start the AG32 faults it with `NO_FRAMES`, `STATUS` shows the fault bit and a `CAMERA_FAULT` event is sent, until `REBOOT_AG32`. `BringUpFailed`: faulted from boot (`STATUS` byte 4), no records, no event. |
+| `cameras` | all `Working` | How each camera behaves (`CameraBehavior`). `NoFrames`: no records; after 500 ms of capture the AG32 leaves it out (`CAMERA_RECONNECT` 1, reconnecting in `STATUS`), and after `reconnect_ms` it faults it with `NO_FRAMES` (`CAMERA_FAULT`, fault bit and code in `STATUS`). `BringUpFailed`: faulted with `NOT_FOUND` from boot, no records, no event. `SimHandle::set_camera` changes it while running; a camera that works again joins the running epoch (`CAMERA_RECONNECT` 0). |
+| `reconnect_ms` | 2500 | How long the AG32 tries to reconnect a silent camera before it faults it. |
 | `command_delay_ms` | 30 | Simulated AG32 latency of START, STOP and RESTART. |
 | `idle_timeout_ms` | 5000 | Connection end after this long without a verified session packet. Must be nonzero. |
 | `data_encryption` | 1 | Boot value of the device setting `DATA_ENCRYPTION`: 0 off, 1 allowed, 2 required. Above 2 is refused by `validate`. |
@@ -175,6 +177,7 @@ Rates are clamped to `0.0..=1.0`, and NaN becomes 0.
 | `Simulator::spawn(SimConfig)` | Validates, opens the store, binds the control socket (broadcast enabled, non-blocking; any failure is a `SimError::Socket`), starts `sim-control` and `sim-data`. Returns `Result<SimHandle, SimError>`. |
 | `control_addr()` | Bound address, with port 0 resolved. |
 | `set_faults(FaultConfig)` | Replaces the faults (sanitized). Applies to the next packet or record. |
+| `set_camera(usize, CameraBehavior)` | Changes how a camera behaves, like pulling its cable or plugging it back in. |
 | `send_event(Event)` | Sends an `EVENT` to the connected PC on the next tick, for notices the simulator has no other reason to send. |
 | `stats()` | Clones the current `SimStats`. |
 | `shutdown(self)` | Same as dropping the handle. |
@@ -531,8 +534,8 @@ The C5 sends unsolicited messages, which the PC does not acknowledge.
   `LOG_FORWARD`, at or above the levels `LOG_LEVEL_C5` and `LOG_LEVEL_AG32`. Text
   is cut to 200 bytes on a character boundary.
 - **`EVENT`.** The simulator sends `AG32_REBOOTED` (after `REBOOT_AG32`),
-  `ENCRYPTION_POLICY` (when the policy is lowered), `UPDATE_PROGRESS` and
-  `CAMERA_FAULT` (a `NoFrames` camera, once per AG32 boot). The other event
+  `ENCRYPTION_POLICY` (when the policy is lowered), `UPDATE_PROGRESS`,
+  `CAMERA_RECONNECT` and `CAMERA_FAULT` (a `NoFrames` camera). The other event
   kinds of the spec are not produced.
 - **Numbering.** `LOG` and `EVENT` share a per-connection txid counter from 1,
   with flags 0 and attempt 1, independent of the request txids. A lost copy is not
@@ -688,7 +691,7 @@ doctest. The doctest in `lib.rs` is `no_run`, so it compiles but does not run.
 | [`tests/data.rs`](../crates/sim/tests/data.rs) | 2 | Exact frames for all three cameras after START. RESTART and START numbering. STOP silences data, and the epoch survives it. |
 | [`tests/faults.rs`](../crates/sim/tests/faults.rs) | 4 | Drop: discards, no wrong frames. Duplicate and reorder: no effect. CRC corruption: rejected at the record layer. Bit flips: counted and bounded. |
 | [`tests/lifecycle.rs`](../crates/sim/tests/lifecycle.rs) | 10 | Takeover with the `TAKEN_OVER` notice. `IN_USE` naming the holder, and a refused nonce that stays consumed. `DISCONNECT` freeing the device at once, also while a change is pending. `REPLACED` for a copied session, `IDLE` and `RESTART` notices. A takeover refused during an update. Idle timeout, with pings keeping the link up and broadcasting resuming. Silent mode leads to a timeout. |
-| [`tests/cameras.rs`](../crates/sim/tests/cameras.rs) | 2 | A silent camera reads working, is faulted and reported once with `NO_FRAMES` 500 ms after a start, sends no record, and is found again after an AG32 reboot. A camera that failed its bring-up shows the fault bit in `STATUS` and is not announced. |
+| [`tests/cameras.rs`](../crates/sim/tests/cameras.rs) | 3 | A camera that goes silent is reported as reconnecting, faulted when that fails, and streams again in the same epoch once it works. A silent camera reads working until a start, is reported and faulted once, sends no record, and is found again after an AG32 reboot. A camera that failed its bring-up shows the fault bit in `STATUS` and is not announced. |
 | [`tests/events.rs`](../crates/sim/tests/events.rs) | 2 | `LOG` and `EVENT` have their own increasing txids. `LOG` follows the forward mask and the level. |
 | [`tests/update.rs`](../crates/sim/tests/update.rs) | 6 | A full update ends confirmed with the new identity. A wrong SHA-256 fails it. A bad token or length fails the transfer. `UPDATE_BEGIN` checks and cancel. A failing self-test rolls back and keeps the identity. A reboot during the self-test rolls back. |
 | Total | 68 + 1 doctest | |

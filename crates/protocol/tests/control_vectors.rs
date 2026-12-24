@@ -1543,4 +1543,18 @@ fn request_tails_round_trip() {
     };
     let bytes = encode_s2c(&event, 1, 3, Auth::Conn(&k.conn1)).unwrap();
     assert_eq!(decode_s2c(&bytes).unwrap().message, event);
+
+    // CAMERA_RECONNECT is event 10 with a camera and a state byte.
+    let event = Event::CameraReconnect {
+        camera: 2,
+        state: 1,
+    };
+    assert_eq!((event.code(), event.name()), (10, "CAMERA_RECONNECT"));
+    let event = S2C::Event {
+        conn_id: CONN_ID_1,
+        event,
+    };
+    let bytes = encode_s2c(&event, 1, 4, Auth::Conn(&k.conn1)).unwrap();
+    assert!(bytes.windows(3).any(|w| w == [10, 2, 1]));
+    assert_eq!(decode_s2c(&bytes).unwrap().message, event);
 }

@@ -156,18 +156,13 @@ pub enum CameraBehavior {
     /// connected, so the PC only learns it from `STATUS`.
     BringUpFailed,
 
-    /// Answers on SCCB but outputs no frames, like the dead module of the
-    /// bench board. It reads present and configured until the AG32 notices at
-    /// a start (500 ms after it), faults it with `NO_FRAMES` (fault 5) and
-    /// sends a `CAMERA_FAULT` event. It stays out until the AG32 reboots.
+    /// Sends no data, like a camera with a loose cable. It reads present and
+    /// configured until the AG32 notices during capture (after 500 ms), leaves
+    /// it out and sends `CAMERA_RECONNECT`. When it is still silent after
+    /// [`SimConfig::reconnect_ms`], it is faulted with `NO_FRAMES` (fault 5) and
+    /// `CAMERA_FAULT` is sent. It comes back once
+    /// [`set_camera`](crate::SimHandle::set_camera) makes it work again.
     NoFrames,
-}
-
-impl CameraBehavior {
-    /// Whether the camera sends records at all.
-    pub(crate) fn streams(self) -> bool {
-        self == Self::Working
-    }
 }
 
 /// Everything the simulator needs to start.
@@ -200,6 +195,11 @@ pub struct SimConfig {
 
     /// How each of the three cameras behaves.
     pub cameras: [CameraBehavior; 3],
+
+    /// How long the AG32 tries to reconnect a silent camera before it faults
+    /// it. The device takes about 2.5 s for an unplugged camera and 9 s for one
+    /// that answers but sends nothing.
+    pub reconnect_ms: u64,
 
     /// Simulated AG32 latency of START/STOP/RESTART.
     pub command_delay_ms: u64,
@@ -250,6 +250,7 @@ impl Default for SimConfig {
             session_store: None,
             fps: None,
             cameras: [CameraBehavior::default(); 3],
+            reconnect_ms: 2500,
             command_delay_ms: 30,
             idle_timeout_ms: 5000,
             data_encryption: 1,

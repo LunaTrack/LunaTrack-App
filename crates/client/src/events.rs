@@ -9,8 +9,8 @@ use std::sync::Arc;
 
 use codec::FRAME_PIXELS;
 use protocol::{
-    CAMERA_CONFIGURED, CAMERA_FAULT, CAMERA_PRESENT, CaptureState, DATA_FLAG_ENCRYPTED,
-    StatusResult,
+    CAMERA_CONFIGURED, CAMERA_FAULT, CAMERA_PRESENT, CAMERA_RECONNECTING, CaptureState,
+    DATA_FLAG_ENCRYPTED, StatusResult, camera_fault_code,
 };
 use serde::Serialize;
 
@@ -250,12 +250,15 @@ pub struct StreamStatsView {
 
 /// Why the device leaves a camera out of capture.
 ///
-/// `STATUS` only tells [`Absent`](Self::Absent), [`NotSetUp`](Self::NotSetUp)
-/// and [`Faulted`](Self::Faulted). The precise fault comes with `EVENT`
-/// `CAMERA_FAULT`, so a client that missed the event shows the generic reason.
+/// Both `STATUS` and the events tell it. Firmware from before the reconnection
+/// has no fault code in its `STATUS`, which then only tells
+/// [`Absent`](Self::Absent), [`NotSetUp`](Self::NotSetUp) and
+/// [`Faulted`](Self::Faulted).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum LeftOutReason {
+    /// The camera stopped sending data and the device is setting it up again.
+    Reconnecting,
     /// The sensor did not answer its probe.
     Absent,
     /// The sensor answered but is not configured.
@@ -268,17 +271,25 @@ pub enum LeftOutReason {
     MuxFailed,
     /// A written register did not read back.
     VerifyFailed,
-    /// The sensor answers but delivered no frames after a start.
+    /// The camera sends no data, and reconnecting it failed. The device goes on
+    /// trying.
     NoFrames,
 }
 
 impl LeftOutReason {
     /// The reason a camera byte of `STATUS` gives, or `None` for a camera in
     /// capture: the AG32 leaves out a camera that is faulted or not configured.
-    /// An absent camera also has the fault bit, so absence is tested first.
     pub fn from_status(camera: u8) -> Option<Self> {
+        if let Some(code @ 1..) = camera_fault_code(camera) {
+            return Some(Self::from_fault(code));
+        }
+
+        // Without a fault code (older firmware) an absent camera also has the
+        // fault bit, so absence is tested first.
         if camera & CAMERA_FAULT == 0 && camera & CAMERA_CONFIGURED != 0 {
             None
+        } else if camera & CAMERA_FAULT == 0 && camera & CAMERA_RECONNECTING != 0 {
+            Some(Self::Reconnecting)
         } else if camera & CAMERA_PRESENT == 0 {
             Some(Self::Absent)
         } else if camera & CAMERA_FAULT != 0 {
@@ -320,6 +331,7 @@ impl LeftOutReason {
 impl fmt::Display for LeftOutReason {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
+            Self::Reconnecting => "reconnecting",
             Self::Absent => "not found",
             Self::NotSetUp => "not set up",
             Self::Faulted => "faulted",
@@ -343,6 +355,8 @@ pub enum CameraStatusView {
     Absent,
     /// Left out of capture: the sensor is not configured.
     NotSetUp,
+    /// Left out of capture while the device sets the camera up again.
+    Reconnecting,
     /// Left out of capture: the sensor faulted.
     Faulted,
 }
@@ -514,6 +528,7 @@ impl From<&StatusResult> for StatusView {
                 None => CameraStatusView::Working,
                 Some(LeftOutReason::Absent) => CameraStatusView::Absent,
                 Some(LeftOutReason::NotSetUp) => CameraStatusView::NotSetUp,
+                Some(LeftOutReason::Reconnecting) => CameraStatusView::Reconnecting,
                 Some(_) => CameraStatusView::Faulted,
             }
         });
@@ -723,6 +738,38 @@ mod tests {
         assert_eq!(
             LeftOutReason::from_status(CAMERA_PRESENT | CAMERA_CONFIGURED),
             None
+        );
+    }
+
+    #[test]
+    fn a_fault_code_in_the_status_tells_the_precise_reason() {
+        // Property: a pulled cable reads absent and faulted with NO_FRAMES, and
+        // the code of what started it wins; reconnecting is no fault.
+        let no_frames = CAMERA_FAULT | (5 << 4);
+
+        assert_eq!(
+            LeftOutReason::from_status(no_frames),
+            Some(LeftOutReason::NoFrames)
+        );
+        assert_eq!(
+            LeftOutReason::from_status(CAMERA_PRESENT | no_frames),
+            Some(LeftOutReason::NoFrames)
+        );
+        assert_eq!(
+            LeftOutReason::from_status(CAMERA_RECONNECTING),
+            Some(LeftOutReason::Reconnecting)
+        );
+        assert_eq!(
+            LeftOutReason::from_status(CAMERA_PRESENT | CAMERA_RECONNECTING),
+            Some(LeftOutReason::Reconnecting)
+        );
+        assert_eq!(
+            view_of([no_frames, CAMERA_RECONNECTING, 0]).cameras,
+            [
+                CameraStatusView::Faulted,
+                CameraStatusView::Reconnecting,
+                CameraStatusView::Absent
+            ]
         );
     }
 

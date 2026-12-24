@@ -7,8 +7,8 @@
 //!   capture state, epoch and `data_flags`. `forwarded` counts the records the
 //!   simulator sent since the last `START_CAPTURE` or `RESTART_CAPTURE`; the C5
 //!   and AG32 error counters are 0, the cameras read present and configured
-//!   (unless [`CameraBehavior`] makes one dead), and the Wi-Fi fields are fixed
-//!   (-50 dBm, channel 36, HE20).
+//!   (unless [`CameraBehavior`](crate::CameraBehavior) makes one dead), and the
+//!   Wi-Fi fields are fixed (-50 dBm, channel 36, HE20).
 //! - `START_CAPTURE` while capture is running behaves like `RESTART_CAPTURE`
 //!   (a new epoch).
 //! - While a state change is pending the capture state reads `STARTING` or
@@ -52,7 +52,7 @@ use protocol::{
 use rand::SeedableRng;
 use rand::rngs::StdRng;
 
-use crate::config::{CameraBehavior, SimConfig, chance, secure_fill};
+use crate::config::{SimConfig, chance, secure_fill};
 use crate::params::{NO_DETAIL, ParamStore};
 use crate::shared::{Shared, lock};
 use crate::store::SessionStore;
@@ -89,11 +89,12 @@ const PROBE_SOURCES: usize = 64;
 /// Attempt number of every response.
 const RESPONSE_ATTEMPT: u8 = 1;
 
-/// How long after a start the AG32 waits for the cameras' first chunk before
-/// it leaves the silent ones out.
+/// How long a camera may stay silent during capture before the AG32 leaves it
+/// out and sets it up again.
 const NO_FRAMES_DELAY: Duration = Duration::from_millis(500);
 
-/// Camera fault code `NO_FRAMES` (`CONTROL_UART.md`).
+/// Camera fault codes `NOT_FOUND` and `NO_FRAMES` (`CONTROL_UART.md`).
+const FAULT_NOT_FOUND: u8 = 1;
 const FAULT_NO_FRAMES: u8 = 5;
 
 /// Time from the `ACK` of a restarting action to the restart, as on the C5.
@@ -172,14 +173,11 @@ pub(crate) struct Server {
     /// Random id of the simulated AG32 boot, changed by `REBOOT_AG32`.
     ag32_boot_id: u32,
 
-    /// How each camera behaves.
-    cameras: [CameraBehavior; 3],
+    /// What the AG32 thinks of each camera.
+    camera_states: [CameraState; 3],
 
-    /// Silent cameras the AG32 has faulted since its boot.
-    no_frames_faulted: [bool; 3],
-
-    /// When the AG32 checks the cameras of the capture it just started.
-    no_frames_due: Option<Instant>,
+    /// How long the AG32 tries to reconnect a camera before it faults it.
+    reconnect_time: Duration,
 
     /// Whether `RECORD_NEXT_BOOT` armed a recording; the simulator keeps no
     /// stored logs, so this only shows in `DEVICE_INFO`.
@@ -206,6 +204,19 @@ pub(crate) struct Server {
     probe_seen: HashMap<SocketAddr, Instant>,
     conn: Option<Conn>,
     rng: StdRng,
+}
+
+/// What the simulated AG32 thinks of a camera.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CameraState {
+    /// In capture; since when it has been silent, if it is.
+    InUse { silent: Option<Instant> },
+
+    /// Left out and being set up again since then.
+    Reconnecting { since: Instant },
+
+    /// Left out with this camera fault code. The AG32 goes on trying it.
+    Faulted { code: u8 },
 }
 
 /// Next epoch: 1 after 0 and after 0xFFFF, never 0.
@@ -239,9 +250,8 @@ impl Server {
                 Duration::from_millis(config.self_test_ms),
             ),
             ag32_boot_id: random_u32(),
-            cameras: config.cameras,
-            no_frames_faulted: [false; 3],
-            no_frames_due: None,
+            camera_states: [CameraState::InUse { silent: None }; 3],
+            reconnect_time: Duration::from_millis(config.reconnect_ms),
             recording_armed: false,
             silent_until: None,
             restart: None,
@@ -869,7 +879,6 @@ impl Server {
         self.conn = None;
 
         self.shared.set_run(None, None, [0.0; 3]);
-        self.no_frames_due = None;
         self.shared.stat(|s| {
             s.connected = false;
             s.capture_state = CaptureState::Stopped;
@@ -949,7 +958,11 @@ mod tests {
     fn handshake_cache_is_bounded() {
         let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
         let config = SimConfig::default();
-        let shared = Arc::new(Shared::new(config.faults, [true; 3], None));
+        let shared = Arc::new(Shared::new(
+            config.faults,
+            [crate::CameraBehavior::Working; 3],
+            None,
+        ));
         let store = SessionStore::open(None).unwrap();
         let mut server = Server::new(&config, socket, shared, store);
 

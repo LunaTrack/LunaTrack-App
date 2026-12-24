@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use clap::Parser;
 use sim::{
@@ -15,6 +15,11 @@ use sim::{
 
 /// How often the stats line is printed.
 const STATS_PERIOD: Duration = Duration::from_secs(2);
+
+/// The cycle of a camera with a loose cable, and how much of it it works. The
+/// silent part is long enough to see the reconnection and then the fault.
+const LOOSE_PERIOD_S: u64 = 18;
+const LOOSE_CONNECTED_S: u64 = 10;
 
 /// Command line of the simulator.
 #[derive(Parser, Debug)]
@@ -53,9 +58,9 @@ struct Args {
     #[arg(long)]
     fps: Option<f32>,
 
-    /// Make a camera (0 to 2) dead the way the bench board's camera 1 is: it
-    /// answers on SCCB, sends no frames, and the AG32 leaves it out of capture
-    /// 500 ms after a start. May be repeated.
+    /// Make a camera (0 to 2) dead: it sends no data, and the AG32 leaves it
+    /// out of capture 500 ms after a start, tries to reconnect it and faults it
+    /// 2.5 s later. May be repeated.
     #[arg(long, value_name = "CAMERA", value_parser = clap::value_parser!(u8).range(0..=2))]
     dead_camera: Vec<u8>,
 
@@ -63,6 +68,11 @@ struct Args {
     /// which the PC learns only from STATUS. May be repeated.
     #[arg(long, value_name = "CAMERA", value_parser = clap::value_parser!(u8).range(0..=2))]
     failed_camera: Vec<u8>,
+
+    /// Give a camera (0 to 2) a loose cable: it works for 10 s and then sends
+    /// nothing for 8 s, over and over. May be repeated.
+    #[arg(long, value_name = "CAMERA", value_parser = clap::value_parser!(u8).range(0..=2))]
+    loose_camera: Vec<u8>,
 
     /// Simulated AG32 latency of START/STOP/RESTART, in milliseconds.
     #[arg(long, default_value_t = 30)]
@@ -187,6 +197,7 @@ fn build_config(args: Args) -> Result<SimConfig, SimError> {
 
 fn main() -> ExitCode {
     let args = Args::parse();
+    let loose_cameras = args.loose_camera.clone();
 
     let handle = match build_config(args).and_then(Simulator::spawn) {
         Ok(handle) => handle,
@@ -199,8 +210,21 @@ fn main() -> ExitCode {
     eprintln!("sim: control socket on {}", handle.control_addr());
 
     // Ctrl+C terminates the process; the loop only reports.
+    let started = Instant::now();
     loop {
         thread::sleep(STATS_PERIOD);
+
+        let connected = started.elapsed().as_secs() % LOOSE_PERIOD_S < LOOSE_CONNECTED_S;
+        for camera in &loose_cameras {
+            handle.set_camera(
+                usize::from(*camera),
+                if connected {
+                    CameraBehavior::Working
+                } else {
+                    CameraBehavior::NoFrames
+                },
+            );
+        }
 
         let stats = handle.stats();
         eprintln!(

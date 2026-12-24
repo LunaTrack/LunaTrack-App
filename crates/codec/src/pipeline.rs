@@ -209,7 +209,15 @@ impl StreamPipeline {
     /// An excluded stream never asks for a restart, whatever its loss monitor
     /// sees; frames that do arrive are still decoded. The mark survives
     /// [`start`](Self::start) and [`stop`](Self::stop).
-    pub fn set_excluded(&mut self, excluded: bool) {
+    ///
+    /// A camera that comes back during an epoch gets a fresh stall interval and
+    /// loss window: its silence so far, and the frame that was cut off when it
+    /// left, are no reason for a restart.
+    pub fn set_excluded(&mut self, excluded: bool, now_ms: u64) {
+        if self.excluded && !excluded {
+            self.monitor.rearm(now_ms);
+        }
+
         self.excluded = excluded;
     }
 
@@ -362,9 +370,9 @@ impl ReceivePipeline {
 
     /// Marks camera `stream` as left out of capture (or back in), see
     /// [`StreamPipeline::set_excluded`]. An id outside 0-2 is ignored.
-    pub fn set_excluded(&mut self, stream: u8, excluded: bool) {
+    pub fn set_excluded(&mut self, stream: u8, excluded: bool, now_ms: u64) {
         if let Some(pipeline) = self.streams.get_mut(usize::from(stream)) {
-            pipeline.set_excluded(excluded);
+            pipeline.set_excluded(excluded, now_ms);
         }
     }
 
