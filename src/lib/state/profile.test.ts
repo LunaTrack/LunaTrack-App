@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { getUiSettings, saveCaptureProfile } from '../api/commands'
+import { getUiSettings, saveCaptureProfile, setCaptureAutoSave } from '../api/commands'
 import type { ProfileView } from '../api/types'
 import { profile } from './profile.svelte'
 import { toasts } from './toast.svelte'
@@ -7,7 +7,8 @@ import { toasts } from './toast.svelte'
 vi.mock('../api/commands', async importActual => ({
     ...(await importActual<typeof import('../api/commands')>()),
     getUiSettings: vi.fn(),
-    saveCaptureProfile: vi.fn()
+    saveCaptureProfile: vi.fn(),
+    setCaptureAutoSave: vi.fn()
 }))
 
 const view = (change: Partial<ProfileView>): ProfileView => ({
@@ -23,7 +24,9 @@ const view = (change: Partial<ProfileView>): ProfileView => ({
 beforeEach(() => {
     vi.mocked(getUiSettings).mockReset().mockRejectedValue('not in this test')
     vi.mocked(saveCaptureProfile).mockReset()
+    vi.mocked(setCaptureAutoSave).mockReset()
     profile.value = null
+    profile.error = null
     toasts.items = []
 })
 
@@ -51,6 +54,16 @@ describe('Save to device', () => {
 
         expect(toasts.items).toHaveLength(1)
         expect(profile.error).toBe('no answer')
+    })
+})
+
+describe('Save to the device automatically', () => {
+    it('reports a failure where the switch is, not on the Tracking panel', async () => {
+        vi.mocked(setCaptureAutoSave).mockRejectedValueOnce('no answer')
+        await profile.setAutoSave(true)
+
+        expect(toasts.items.map(toast => toast.tone)).toEqual(['error'])
+        expect(profile.error).toBeNull()
     })
 })
 

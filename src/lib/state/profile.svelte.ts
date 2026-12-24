@@ -12,7 +12,7 @@ import { toasts } from './toast.svelte'
 class ProfileStore {
     value = $state.raw<ProfileView | null>(null)
 
-    /** The last failure of an action here; the push's own failure is in `value.error`. */
+    /** The last failure of a save or a retry; the push's own failure is in `value.error`. */
     error = $state<string | null>(null)
 
     /** Whether a save on the device is running. */
@@ -57,37 +57,39 @@ class ProfileStore {
 
     /** Save the settings in effect on the device. */
     async save(): Promise<void> {
-        if (await this.run(saveCaptureProfile)) toasts.info(m.profile_saved())
+        this.error = null
+        this.error = await this.run(saveCaptureProfile)
+
+        if (this.error === null) toasts.info(m.profile_saved())
     }
 
     /**
-     * Turn saving on the device by itself on or off.
+     * Turn saving on the device by itself on or off. A failure is a toast: the switch is not on the page of `error`.
      *
      * @param enabled Whether it saves by itself.
      */
     async setAutoSave(enabled: boolean): Promise<void> {
-        await this.run(() => setCaptureAutoSave(enabled))
+        const failure = await this.run(() => setCaptureAutoSave(enabled))
+
+        if (failure !== null) toasts.error(failure)
     }
 
     /** Send this PC's settings to the device again. */
     async retry(): Promise<void> {
-        await this.run(syncCaptureProfile)
+        this.error = null
+        this.error = await this.run(syncCaptureProfile)
     }
 
-    /** Run an action and take the state it answers with. Returns whether it worked. */
-    private async run(action: () => Promise<ProfileView>): Promise<boolean> {
-        this.error = null
-
+    /** Run an action and take the state it answers with. Returns why it failed, or null. */
+    private async run(action: () => Promise<ProfileView>): Promise<string | null> {
         try {
             // Immediate values still on their way must be in effect before a save reads them.
             await config.capture.settled()
             this.adopt(await action())
 
-            return true
+            return null
         } catch (error) {
-            this.error = toError(error).message
-
-            return false
+            return toError(error).message
         }
     }
 }

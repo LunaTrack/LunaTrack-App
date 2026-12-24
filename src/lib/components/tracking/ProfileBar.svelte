@@ -1,10 +1,10 @@
 <script lang="ts">
     import { m } from '$lib/paraglide/messages'
     import { profile } from '$lib/state/profile.svelte'
-    import { Button, Switch } from '$lib/ui'
+    import { Button } from '$lib/ui'
 
     // The settings live on this PC; the device keeps a copy only when asked, since that writes its flash. The panel's
-    // footer has the button for it.
+    // footer has the button for it, and Settings > General can turn on saving by itself.
     const view = $derived(profile.value)
     const sync = $derived(view?.sync ?? 'idle')
 
@@ -21,28 +21,14 @@
                 return m.profile_unknown()
         }
     })
-
-    const autoId = 'profile-auto-save'
 </script>
 
 <div class="bar">
-    <p class="status" class:warn={sync === 'failed' || view?.deviceCopy === 'older'} role="status">{status}</p>
+    <p class="status" class:warn={sync === 'failed'} role="status">{status}</p>
 
     {#if sync === 'failed'}
         <div><Button size="sm" onclick={() => profile.retry()}>{m.profile_retry()}</Button></div>
     {/if}
-
-    <div class="auto">
-        <Switch
-            id={autoId}
-            checked={view?.autoSave === true}
-            disabled={view === null}
-            onCheckedChange={checked => profile.setAutoSave(checked)}
-        />
-        <label for={autoId}>{m.profile_auto()}</label>
-    </div>
-
-    <p class="note">{m.profile_note()}</p>
 
     {#if profile.error !== null || (view?.error && sync !== 'failed')}
         <p class="error" role="alert">{profile.error ?? view?.error}</p>
@@ -55,24 +41,15 @@
         gap: var(--s-2);
     }
 
+    /* Nothing is lost while the device's copy differs, so the state stays in the background; only a failure stands out */
     .status {
-        font-size: var(--fs-sm);
+        color: var(--ink-dim);
+        font-size: var(--fs-xs);
 
         &.warn {
             color: var(--star);
+            font-size: var(--fs-sm);
         }
-    }
-
-    .auto {
-        display: flex;
-        align-items: center;
-        gap: var(--s-2);
-        font-size: var(--fs-sm);
-    }
-
-    .note {
-        color: var(--ink-dim);
-        font-size: var(--fs-sm);
     }
 
     .error {

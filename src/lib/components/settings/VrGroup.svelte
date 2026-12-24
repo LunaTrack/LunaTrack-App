@@ -12,7 +12,7 @@
     import SettingRow from './SettingRow.svelte'
 
     interface Props {
-        /** Developer mode: only the test overlay, since the connection lives in Calibration. */
+        /** Developer mode: only the test overlay, since the connection lives in General. */
         test?: boolean
     }
 
