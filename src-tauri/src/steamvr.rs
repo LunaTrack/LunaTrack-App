@@ -10,6 +10,7 @@
 //! It also shows a check's result for a few seconds, and the preview: the dot grid
 //! with each eye's live gaze over it.
 
+use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -19,9 +20,10 @@ use calib::GazeCheck;
 use serde::Serialize;
 use tokio::sync::oneshot;
 use vr::sequence::{Frame, Look, Phase, Sequence, Sweep, Timing};
-use vr::{Angles, Availability, DISTANCE_M, Status, Vr, geometry, image};
+use vr::{Angles, Availability, DISTANCE_M, Status, Vr, VrError, geometry, image};
 
 use crate::state::lock;
+use crate::vr_log::{Outage, VrLog};
 
 /// How often a connected thread polls SteamVR's events.
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
@@ -35,6 +37,23 @@ const AUTO_CONNECT_INTERVAL: Duration = Duration::from_secs(3);
 /// How long after SteamVR closes the thread waits before checking again, so it
 /// doesn't catch a SteamVR still on its way out (and start it again).
 const AUTO_CONNECT_AFTER_QUIT: Duration = Duration::from_secs(10);
+
+/// The most images one set-up uploads, with some to spare: the eyelid calibration's 32
+/// (backdrop, 11 rings, intro, countdown, captions, dot and trail) on a new connection.
+const SETUP_UPLOADS: u32 = 40;
+
+/// SteamVR takes a fixed number of uploads per connection ([`vr::UPLOADS_PER_CONNECTION`]).
+/// With fewer than this left the thread connects again while nothing shows, so a set-up
+/// rarely has to wait for it.
+const IDLE_UPLOADS: u32 = 100;
+
+/// How often the log sums up the overlay calls while something is drawn.
+const STATS_INTERVAL: Duration = Duration::from_secs(60);
+
+/// A turn of the loop that takes this long is logged: drawing is a few quick calls, so SteamVR
+/// kept it waiting. At most one is logged per [`SLOW_TURN_REPEAT`].
+const SLOW_TURN: Duration = Duration::from_millis(100);
+const SLOW_TURN_REPEAT: Duration = Duration::from_secs(1);
 
 /// How often the eye positions are read again, for drivers that don't announce a
 /// new eye distance.
@@ -501,20 +520,21 @@ pub struct VrService {
 
 impl Default for VrService {
     fn default() -> Self {
-        Self::new()
+        Self::new(None)
     }
 }
 
 impl VrService {
-    /// Starts the thread, idle until asked to connect.
-    pub fn new() -> Self {
+    /// Starts the thread, idle until asked to connect. Its diagnostics go to the file
+    /// `log`, if given.
+    pub fn new(log: Option<PathBuf>) -> Self {
         let (requests, received) = mpsc::channel();
         let status = Arc::new(Mutex::new(VrStatus::default()));
 
         let shared = status.clone();
         let thread = std::thread::Builder::new()
             .name("vr".to_owned())
-            .spawn(move || Worker::new(shared).run(received))
+            .spawn(move || Worker::new(shared, VrLog::open(log.as_deref())).run(received))
             .map_err(|error| tracing::error!("cannot start the VR thread: {error}"))
             .ok();
 
@@ -653,10 +673,17 @@ struct Worker {
     /// Whether to connect by itself whenever SteamVR runs, and when to look next.
     auto_connect: bool,
     next_check: Instant,
+
+    log: VrLog,
+    outage: Outage,
+
+    /// When the overlay calls were last summed up, and a slow turn last logged.
+    last_stats: Instant,
+    last_slow_turn: Option<Instant>,
 }
 
 impl Worker {
-    fn new(status: Arc<Mutex<VrStatus>>) -> Self {
+    fn new(status: Arc<Mutex<VrStatus>>, log: VrLog) -> Self {
         Self {
             status,
             vr: None,
@@ -667,6 +694,10 @@ impl Worker {
             check_until: None,
             auto_connect: true,
             next_check: Instant::now(),
+            log,
+            outage: Outage::default(),
+            last_stats: Instant::now(),
+            last_slow_turn: None,
         }
     }
 
@@ -701,6 +732,9 @@ impl Worker {
                     Err(_) => break,
                 }
             };
+
+            let started = Instant::now();
+            let was_connected = self.vr.is_some();
 
             match request {
                 Some(Request::Connect(done)) => {
@@ -749,6 +783,15 @@ impl Worker {
             }
 
             self.tick();
+
+            // Connecting takes long by itself, so only a turn connected throughout counts.
+            if was_connected {
+                self.log_turn(started.elapsed());
+            }
+
+            if self.shows_nothing() {
+                self.make_room(IDLE_UPLOADS);
+            }
         }
 
         self.disconnect(None);
@@ -763,7 +806,7 @@ impl Worker {
         match Vr::connect() {
             Ok(vr) => self.connected(vr),
             Err(error) => {
-                tracing::warn!("{error}");
+                self.log.warn(&error.to_string());
                 self.update(|status| status.error = Some(error.to_string()));
             }
         }
@@ -780,7 +823,7 @@ impl Worker {
                 let new = lock(&self.status).error.as_deref() != Some(message.as_str());
 
                 if new {
-                    tracing::warn!("{message}");
+                    self.log.warn(&message);
                     self.update(|status| status.error = Some(message));
                 }
             }
@@ -791,8 +834,10 @@ impl Worker {
         let ipd_mm = vr.eye_distance() * 1000.0;
         let eyes = vr.eye_positions();
 
-        tracing::info!("connected to SteamVR, eyes {ipd_mm:.1} mm apart");
+        self.log
+            .info(&format!("connected to SteamVR, eyes {ipd_mm:.1} mm apart"));
         self.vr = Some(vr);
+        self.last_stats = Instant::now();
         self.last_eye_check = Instant::now();
 
         // The UI reads the runtime only while disconnected, and the automatic connect
@@ -808,6 +853,60 @@ impl Worker {
         self.start_test(self.test);
     }
 
+    /// Whether nothing is in the headset or about to be.
+    fn shows_nothing(&self) -> bool {
+        self.test == VrTest::Off
+            && self.playing.is_none()
+            && self.preview.is_none()
+            && self.check_until.is_none()
+    }
+
+    /// Connects again when fewer than `needed` uploads are left. Every overlay goes, so
+    /// call it only before setting something up.
+    fn make_room(&mut self, needed: u32) {
+        let Some(left) = self.vr.as_ref().map(Vr::uploads_left) else {
+            return;
+        };
+        if left >= needed {
+            return;
+        }
+
+        self.log_stats();
+        let started = Instant::now();
+
+        // The old connection goes first: there is one per process.
+        self.vr = None;
+
+        match Vr::connect_if_running() {
+            Ok(Some(vr)) => {
+                let ipd_mm = vr.eye_distance() * 1000.0;
+                let eyes = vr.eye_positions();
+
+                self.vr = Some(vr);
+                self.last_stats = Instant::now();
+                self.last_eye_check = Instant::now();
+                self.update(|status| {
+                    status.ipd_mm = Some(ipd_mm);
+                    status.eyes = Some(eyes);
+                });
+                self.log.info(&format!(
+                    "connected again in {} ms, with {left} uploads left before",
+                    started.elapsed().as_millis()
+                ));
+            }
+            Ok(None) => {
+                self.log.info("SteamVR was gone when connecting again");
+                self.next_check = Instant::now() + AUTO_CONNECT_AFTER_QUIT;
+                self.disconnect(None);
+            }
+            Err(error) => {
+                self.log.warn(&format!("cannot connect again: {error}"));
+                self.next_check = Instant::now() + AUTO_CONNECT_INTERVAL;
+                self.disconnect(Some(error.to_string()));
+            }
+        }
+    }
+
     fn set_auto_connect(&mut self, on: bool) {
         self.auto_connect = on;
         self.next_check = Instant::now() + AUTO_CONNECT_INTERVAL;
@@ -816,8 +915,16 @@ impl Worker {
 
     /// Drops the connection, keeping `error` for the UI.
     fn disconnect(&mut self, error: Option<String>) {
-        if self.vr.take().is_some() {
-            tracing::info!("disconnected from SteamVR");
+        if self.vr.is_some() {
+            if let Some(line) = self
+                .outage
+                .end(Instant::now(), "disconnected while failing,")
+            {
+                self.log.warn(&line);
+            }
+            self.log_stats();
+            self.vr = None;
+            self.log.info("disconnected from SteamVR");
         }
 
         self.test = VrTest::Off;
@@ -844,7 +951,7 @@ impl Worker {
 
         let mut eyes_changed = match vr.poll() {
             Status::Quit => {
-                tracing::info!("SteamVR is closing");
+                self.log.info("SteamVR is closing");
                 self.next_check = Instant::now() + AUTO_CONNECT_AFTER_QUIT;
                 self.disconnect(None);
                 return;
@@ -876,6 +983,9 @@ impl Worker {
     /// calibration's show stops.
     fn start_test(&mut self, test: VrTest) {
         self.stop_all();
+        if test != VrTest::Off {
+            self.make_room(SETUP_UPLOADS);
+        }
         self.test = test;
 
         let Some(vr) = &mut self.vr else {
@@ -909,9 +1019,15 @@ impl Worker {
             }
         };
 
+        let error = self.set_up(&format!("test {test:?}"), result);
+        if error.is_some() {
+            self.test = VrTest::Off;
+        }
+
+        let test = self.test;
         self.update(|status| {
             status.test = test;
-            status.error = result.err().map(|error| error.to_string());
+            status.error = error;
         });
 
         self.draw();
@@ -920,6 +1036,7 @@ impl Worker {
     /// Starts a calibration's show at its start, after its intro, in place of the test.
     fn play(&mut self, request: PlayRequest) {
         self.stop_all();
+        self.make_room(SETUP_UPLOADS);
 
         let Some(vr) = &mut self.vr else {
             return;
@@ -953,6 +1070,11 @@ impl Worker {
                 Ok((intro, captions))
             });
 
+        let what = if backdrop {
+            "show on the backdrop"
+        } else {
+            "show over the scene"
+        };
         let result = result.map(|(intro, captions)| {
             self.playing = Some(Playing {
                 show,
@@ -963,13 +1085,18 @@ impl Worker {
             });
         });
 
-        self.update(|status| status.error = result.err().map(|error| error.to_string()));
+        let error = self.set_up(what, result);
+        self.update(|status| status.error = error);
         self.draw();
     }
 
     /// Forgets the test, the show, the preview and a check's result, without taking
     /// their overlays down; whatever comes next does that.
     fn stop_all(&mut self) {
+        if let Some(line) = self.outage.end(Instant::now(), "stopped while failing,") {
+            self.log.warn(&line);
+        }
+
         self.test = VrTest::Off;
         self.playing = None;
         self.preview = None;
@@ -984,6 +1111,9 @@ impl Worker {
     /// eye's dot follows its gaze, drawn every frame.
     fn set_preview(&mut self, source: Option<GazeSource>) {
         self.stop_all();
+        if source.is_some() {
+            self.make_room(SETUP_UPLOADS);
+        }
 
         let Some(vr) = &mut self.vr else {
             return;
@@ -1012,9 +1142,10 @@ impl Worker {
             self.preview = source;
         }
 
+        let error = self.set_up(if on { "preview" } else { "preview off" }, result);
         self.update(|status| {
-            status.preview = on && result.is_ok();
-            status.error = result.err().map(|error| error.to_string());
+            status.preview = on && error.is_none();
+            status.error = error;
         });
         self.draw();
     }
@@ -1024,6 +1155,7 @@ impl Worker {
     /// [`CHECK_RESULT_TIME`].
     fn show_check(&mut self, checks: &[Option<GazeCheck>; 2], full_scale: f32) {
         self.stop_all();
+        self.make_room(SETUP_UPLOADS);
 
         let Some(vr) = &mut self.vr else {
             return;
@@ -1095,7 +1227,8 @@ impl Worker {
             self.check_until = Some(Instant::now() + CHECK_RESULT_TIME);
         }
 
-        self.update(|status| status.error = result.err().map(|error| error.to_string()));
+        let error = self.set_up("check result", result);
+        self.update(|status| status.error = error);
     }
 
     /// Moves each eye's preview dot to its gaze, or hides it while that eye isn't
@@ -1120,9 +1253,7 @@ impl Worker {
             }
         });
 
-        if let Some(Err(error)) = results.into_iter().find(Result::is_err) {
-            self.update(|status| status.error = Some(error.to_string()));
-        }
+        self.drawn(results);
     }
 
     /// Shows the backdrop, or not, and readies the ring's sizes for a show with `look`.
@@ -1158,7 +1289,7 @@ impl Worker {
             self.check_until = None;
 
             if let Err(error) = vr.hide_all() {
-                self.update(|status| status.error = Some(error.to_string()));
+                self.drawn([Err(error)]);
             }
         }
 
@@ -1183,7 +1314,7 @@ impl Worker {
             };
 
             if let Err(error) = result {
-                self.update(|status| status.error = Some(error.to_string()));
+                self.drawn([Err(error)]);
                 return;
             }
             if now < playing.start {
@@ -1203,8 +1334,11 @@ impl Worker {
         {
             self.playing = None;
 
+            if let Some(line) = self.outage.end(now, "the show ended while failing,") {
+                self.log.warn(&line);
+            }
             if let Err(error) = vr.hide_all() {
-                self.update(|status| status.error = Some(error.to_string()));
+                self.drawn([Err(error)]);
             }
 
             return;
@@ -1245,9 +1379,106 @@ impl Worker {
             ),
         ];
 
-        // Errors only: clearing it every frame would hide one from a frame ago.
-        if let Some(Err(error)) = results.into_iter().find(Result::is_err) {
-            self.update(|status| status.error = Some(error.to_string()));
+        self.drawn(results);
+    }
+
+    /// Finishes setting up `what`: logs how it went and what it took, and takes down what
+    /// a failed one already showed, above all the backdrop, which would leave the wearer
+    /// in the dark. Returns the error for the status.
+    fn set_up(&mut self, what: &str, result: Result<(), VrError>) -> Option<String> {
+        let error = result.err().map(|error| error.to_string());
+        let load = self.load();
+
+        match &error {
+            Some(error) => {
+                self.log
+                    .warn(&format!("{what} failed to set up: {error}; {load}"));
+
+                if let Some(Err(error)) = self.vr.as_mut().map(Vr::hide_all) {
+                    self.log.warn(&format!("cannot take it down: {error}"));
+                }
+            }
+            None => self.log.info(&format!("{what} set up; {load}")),
+        }
+
+        error
+    }
+
+    /// Takes in a frame's results: the first error shows in the status, where it stays
+    /// (clearing it on the next good frame would hide it), and the log follows how long
+    /// drawing fails.
+    fn drawn<const N: usize>(&mut self, results: [Result<(), VrError>; N]) {
+        let errors: Vec<String> = results
+            .into_iter()
+            .filter_map(|result| result.err().map(|error| error.to_string()))
+            .collect();
+        let now = Instant::now();
+
+        if errors.is_empty() {
+            if let Some(line) = self.outage.end(now, "drawing works again") {
+                self.log.info(&line);
+            }
+            return;
+        }
+
+        if let Some(line) = self.outage.failed(now, &errors.join("; ")) {
+            let load = self.load();
+
+            self.log.warn(&format!("{line}; {load}"));
+        }
+        self.update(|status| status.error = errors.into_iter().next());
+    }
+
+    /// How busy the overlays are, for a log line.
+    fn load(&self) -> String {
+        match &self.vr {
+            Some(vr) => format!(
+                "{} overlays, {} uploads left",
+                vr.overlay_count(),
+                vr.uploads_left()
+            ),
+            None => "not connected".to_owned(),
+        }
+    }
+
+    /// Logs a turn of the loop (a request and a frame) that took too long, and sums the
+    /// overlay calls up now and then.
+    fn log_turn(&mut self, took: Duration) {
+        if took >= SLOW_TURN
+            && self
+                .last_slow_turn
+                .is_none_or(|last| last.elapsed() >= SLOW_TURN_REPEAT)
+        {
+            self.last_slow_turn = Some(Instant::now());
+            self.log.warn(&format!(
+                "the VR thread was held up for {} ms",
+                took.as_millis()
+            ));
+            self.log_stats();
+        }
+
+        if self.last_stats.elapsed() >= STATS_INTERVAL {
+            self.log_stats();
+        }
+    }
+
+    /// Logs the overlay calls since the last time, if there were any.
+    fn log_stats(&mut self) {
+        let Some(vr) = &self.vr else {
+            return;
+        };
+        let stats = vr.take_stats();
+        let span = self.last_stats.elapsed().as_secs_f32();
+
+        self.last_stats = Instant::now();
+        if let Some((name, slowest)) = stats.slowest {
+            self.log.info(&format!(
+                "in {span:.0} s: {} overlay calls, {} uploads, {} failed, slowest {name} {:.1} ms",
+                stats.calls,
+                stats.uploads,
+                stats.failures,
+                slowest.as_secs_f32() * 1000.0
+            ));
         }
     }
 

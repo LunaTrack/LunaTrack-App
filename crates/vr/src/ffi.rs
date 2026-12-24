@@ -240,9 +240,9 @@ pub struct Overlay {
     pub hide: unsafe extern "system" fn(u64) -> i32,
 
     /// 62: `SetOverlayRaw(VROverlayHandle_t, void* rgba, uint32_t width,
-    /// uint32_t height, uint32_t bytesPerPixel)`. The upload is asynchronous, and
-    /// too many in flight fail with `VROverlayError_RequestFailed`, so it is not
-    /// for every frame.
+    /// uint32_t height, uint32_t bytesPerPixel)`. A connection gets a fixed number
+    /// of these ([`crate::UPLOADS_PER_CONNECTION`]), after which every one fails with
+    /// `VROverlayError_RequestFailed`, so it is never for every frame.
     pub set_raw: unsafe extern "system" fn(u64, *const c_void, u32, u32, u32) -> i32,
 }
 

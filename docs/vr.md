@@ -78,10 +78,20 @@ angle.
 - **Dots** are 64 px RGBA discs with a dark rim, so they stay visible on bright scenes.
   A dot's image is uploaded only when its color changes; moving it only changes its
   transform.
-- **Uploads:** `SetOverlayRaw` is asynchronous, and with too many uploads in flight
-  it fails with `VROverlayError_RequestFailed`; uploading every frame broke the
-  animation after a few seconds. So nothing that moves uploads per frame: images
-  are uploaded once and only transforms, widths, alpha and texel aspect change.
+- **Uploads:** SteamVR takes 201 `SetOverlayRaw` calls per connection and refuses every
+  later one with `VROverlayError_RequestFailed`. It is a total, not a rate: SteamVR's
+  client library keeps a memory block for each ("Refusing to create memory block because
+  201 blocks are already outstanding" in Steam's `logs/vrclient_lunatrack.txt`), and
+  waiting, `ClearOverlayTexture` and `DestroyOverlay` free none (measured with SteamVR
+  2.19.7). Only a new connection starts over. So:
+  - nothing that moves uploads per frame: only transforms, widths, alpha and texel aspect
+    change;
+  - an image is uploaded only when its pixels differ from what its overlay holds;
+  - `Vr::uploads_left` counts down, and the VR thread connects again when fewer than 100
+    are left and nothing shows, or fewer than 40 before a set-up (the largest needs 32).
+    A refused upload sets the count to 0.
+
+  `cargo test -p vr -- --ignored`, with SteamVR running, checks the number.
 - **Rings** keep their rim's angular width while they shrink, so a smaller ring needs
   an image with a wider rim. Each rim width in whole pixels has an overlay of its own
   (about ten for 7° down to 1.5°), uploaded once by `preload_ring` before the first
@@ -192,6 +202,22 @@ where that eye, at its SteamVR position, looks at 2 m (`geometry::seen_from`), s
 gaze on a dot's target lands on the dot. An eye without tracking has no dot. The
 preview replaces the test and any show, and any calibration, test or check result
 ends it; it is off after a reconnect.
+
+## Diagnostics
+
+The VR thread logs to `vr-diagnostics.log` in the app config folder
+(`%APPDATA%/dev.renna.lunatrack`), in local time so lines match SteamVR's own logs. A
+file over 2 MB at startup moves to `vr-diagnostics.previous.log`. It holds:
+
+- connects, disconnects, and everything set up (test, show, preview, check result) with
+  the number of overlays and of uploads left;
+- overlay errors with the OpenVR call and the overlay they came from. Drawing that fails
+  frame after frame takes one line at the start, one every 5 s, and one when it works
+  again or the connection ends;
+- turns of the VR thread's loop of 100 ms or more, and once a minute the overlay calls,
+  uploads, failures and the slowest call.
+
+A set-up that fails takes down what it already showed, so the backdrop never stays.
 
 ## Developer test
 
