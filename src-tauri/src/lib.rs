@@ -20,6 +20,7 @@ pub mod steamvr;
 pub mod tracking;
 pub mod update;
 pub mod vr_calibration;
+mod vr_log;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -212,7 +213,11 @@ pub fn run() {
             let source = state.tracking().source(state.calibration().epoch());
             state.calibration().spawn(Box::new(source));
             app.manage(state);
-            app.manage(steamvr::VrService::new());
+
+            let vr_log = app.path().app_config_dir().ok();
+            app.manage(steamvr::VrService::new(
+                vr_log.map(|dir| dir.join(vr_log::FILE_NAME)),
+            ));
 
             if let Some(window) = app.get_webview_window("main") {
                 show_window_fallback(window);

@@ -1,7 +1,7 @@
 //! RGBA images for overlays.
 
 /// An RGBA image, 8 bits per channel, rows top to bottom, alpha not premultiplied.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Image {
     pub width: u32,
     pub height: u32,
