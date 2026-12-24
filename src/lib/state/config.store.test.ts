@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { getConfig, saveConfig, setCaptureRestarting, setConfig } from '../api/commands'
 import type { ConfigError, ConfigItem } from '../api/types'
 import { PARAM_WILDCARD } from './config'
-import { ConfigDraft, ConfigStore } from './config.svelte'
+import { config, ConfigDraft, ConfigStore, onDeviceEvent } from './config.svelte'
 
 vi.mock('../api/commands', async importActual => ({
     ...(await importActual<typeof import('../api/commands')>()),
@@ -325,5 +325,93 @@ describe('immediate values', () => {
         answers[1]([item(GAIN, 50)])
         await store.settled()
         expect(store.value(GAIN, 0)).toBe(50)
+    })
+})
+
+describe('shared reads', () => {
+    it('reads the domain once for many forms, and again only for a new connection', async () => {
+        vi.mocked(getConfig).mockResolvedValue([item(GAIN, 20)])
+        const store = new ConfigStore('capture')
+
+        const releases = [store.acquire(), store.acquire(), store.acquire()]
+        await new Promise(resolve => setTimeout(resolve))
+        releases.push(store.acquire())
+
+        expect(getConfig).toHaveBeenCalledOnce()
+
+        store.markStale()
+        releases.push(store.acquire())
+        await new Promise(resolve => setTimeout(resolve))
+
+        expect(getConfig).toHaveBeenCalledTimes(2)
+        releases.forEach(release => release())
+    })
+
+    it('reads once more when a reload is asked for during a read', async () => {
+        let finish: (items: ConfigItem[]) => void = () => {}
+        vi.mocked(getConfig)
+            .mockImplementationOnce(() => new Promise(resolve => (finish = resolve)))
+            .mockResolvedValueOnce([item(GAIN, 32)])
+        const store = new ConfigStore('capture')
+
+        const first = store.load()
+        const second = store.load()
+        finish([item(GAIN, 20)])
+        await Promise.all([first, second])
+
+        expect(getConfig).toHaveBeenCalledTimes(2)
+        expect(store.value(GAIN, 0)).toBe(32)
+    })
+})
+
+describe('a notice from the device', () => {
+    it('reads the domain again when the next form shows it, if none did at the time', async () => {
+        const store = config.capture
+        vi.mocked(getConfig).mockResolvedValueOnce([item(GAIN, 20)])
+        await store.load()
+
+        onDeviceEvent({ kind: 'configChanged', domain: 0 })
+        expect(getConfig).toHaveBeenCalledTimes(1)
+
+        vi.mocked(getConfig).mockResolvedValueOnce([item(GAIN, 44)])
+        const release = store.acquire()
+        await vi.waitFor(() => expect(store.value(GAIN, 0)).toBe(44))
+
+        release()
+    })
+
+    it('does not count a read that began before it', async () => {
+        const store = new ConfigStore('capture')
+        let answer = (_items: ConfigItem[]) => {}
+        vi.mocked(getConfig).mockReturnValueOnce(new Promise(resolve => (answer = resolve)))
+
+        const reading = store.load()
+        store.markStale()
+
+        // A form that opens now must not settle for the read under way.
+        vi.mocked(getConfig).mockResolvedValueOnce([item(GAIN, 44)])
+        const release = store.acquire()
+        answer([item(GAIN, 20)])
+        await reading
+
+        expect(store.value(GAIN, 0)).toBe(44)
+
+        release()
+    })
+})
+
+describe('applying some of the edits', () => {
+    it('sends only those and keeps the others waiting', async () => {
+        const store = await loaded()
+        const draft = new ConfigDraft(store)
+        vi.mocked(setConfig).mockResolvedValueOnce([item(GAIN, 30)])
+
+        draft.edit(GAIN, 0, 30)
+        draft.edit(BRIGHTNESS, 0, 5)
+        await draft.apply(edit => edit.param === GAIN)
+
+        expect(setConfig).toHaveBeenCalledWith('capture', [item(GAIN, 30)])
+        expect(draft.edited(BRIGHTNESS, 0)).toBe(true)
+        expect(draft.edited(GAIN, 0)).toBe(false)
     })
 })

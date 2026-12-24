@@ -29,14 +29,13 @@
     const flipY = $derived(store.numeric(CP.FLIP_Y, camera) !== 0)
 
     /**
-     * Turn a flip on or off. The picture changes at once, and the device keeps the new value as its boot default.
+     * Turn a flip on or off. The picture changes at once, and this PC keeps it for the device.
      *
      * @param param `FLIP_X` or `FLIP_Y`.
      * @param on Whether the flip is on now.
      */
     function flip(param: number, on: boolean) {
         store.setLive(camera, [{ param, target: camera, value: on ? 0 : 1 }])
-        void store.save([{ param, target: camera }])
     }
 </script>
 

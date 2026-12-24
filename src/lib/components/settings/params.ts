@@ -163,14 +163,14 @@ export const CAPTURE_UI: Readonly<Record<number, ParamUi>> = {
         hint: () => m.config_xclk_hint(),
         suffix: 'kHz'
     }),
-    [CP.LED_PWM_HZ]: row('LED_PWM_HZ', 'capture', 'apply', { type: 'stepper', step: 1000 }, () => m.config_led_pwm(), {
+    [CP.LED_PWM_HZ]: row('LED_PWM_HZ', 'capture', 'immediate', { type: 'stepper', step: 1000 }, () => m.config_led_pwm(), {
         developer: true,
         suffix: 'Hz'
     }),
     [CP.LED_POLICY]: row(
         'LED_POLICY',
         'capture',
-        'apply',
+        'immediate',
         {
             type: 'options',
             options: () => [
@@ -232,7 +232,7 @@ export const CAPTURE_UI: Readonly<Record<number, ParamUi>> = {
     [CP.HBLANK_PIXELS]: row('HBLANK_PIXELS', 'camera', 'apply', { type: 'stepper', step: 10 }, () => m.config_hblank(), {
         developer: true
     }),
-    [CP.TEST_PATTERN]: row('TEST_PATTERN', 'camera', 'apply', SWITCH, () => m.config_test_pattern(), { developer: true }),
+    [CP.TEST_PATTERN]: row('TEST_PATTERN', 'camera', 'immediate', SWITCH, () => m.config_test_pattern(), { developer: true }),
     [CP.FPS_TARGET]: row('FPS_TARGET', 'frameRate', 'apply', { type: 'custom' }, () => m.config_fps_target()),
     [CP.FPS_UNLOCK]: row('FPS_UNLOCK', 'frameRate', 'apply', { type: 'custom' }, () => m.config_fps_unlock()),
     [CP.RAW_REG]: row('RAW_REG', 'raw', 'apply', { type: 'custom' }, () => m.config_raw_reg(), { developer: true }),

@@ -1,5 +1,6 @@
 import Palette from '@lucide/svelte/icons/palette'
 import ScanEye from '@lucide/svelte/icons/scan-eye'
+import Settings2 from '@lucide/svelte/icons/settings-2'
 import SlidersHorizontal from '@lucide/svelte/icons/sliders-horizontal'
 import Wrench from '@lucide/svelte/icons/wrench'
 import type { Component } from 'svelte'
@@ -14,6 +15,7 @@ export interface Section {
 }
 
 export const SECTIONS: readonly Section[] = [
+    { slug: 'general', icon: Settings2, title: () => m.settings_general() },
     { slug: 'appearance', icon: Palette, title: () => m.settings_appearance() },
     { slug: 'calibration', icon: SlidersHorizontal, title: () => m.settings_calibration() },
     { slug: 'tracking', icon: ScanEye, title: () => m.settings_tracking() },

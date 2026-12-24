@@ -59,11 +59,23 @@ export class ConfigStore {
     /** The entry the last failure named. */
     errorKey = $state<number | null>(null)
 
+    /** Whether a save on the device is running. */
+    saving = $state(false)
+
     // What changed since the values were last known to match the boot defaults, and the value it changed from: a change
     // back, or a read that finds that value again after a restart, ends it.
     private unsaved = $state.raw<ReadonlyMap<number, ConfigKey & { was: ConfigScalar }>>(new Map())
 
     private users = 0
+
+    // One full read at a time. A read asked for while one runs makes one more run after it, since it may follow a change
+    // the running one missed; `known` says whether a read of this connection has succeeded, so later forms need none.
+    // A read that began before the values went stale does not count: `staleness` counts those moments.
+    private loading: Promise<void> | null = null
+    private again = false
+    private known = false
+    private staleness = 0
+    private readStaleness = 0
 
     // Which values changed when: a read that began before a change must not bring the older value back.
     private writes = 0
@@ -76,7 +88,9 @@ export class ConfigStore {
     constructor(private readonly domain: ConfigDomain) {}
 
     /**
-     * Mark a form as showing this domain, and load it. A notice reloads the domain only while a form shows it.
+     * Mark a form as showing this domain, and load it unless a read of this connection already did. Every widget of a page
+     * acquires the domain, so loading on each would send the same reads many times over. A notice reloads the domain
+     * only while a form shows it.
      *
      * @returns A function that ends the use.
      */
@@ -89,7 +103,7 @@ export class ConfigStore {
             this.clearError()
 
             void paramSpecs.load()
-            void this.load()
+            if (!this.known && (this.loading === null || this.readStaleness !== this.staleness)) void this.load()
         })
 
         return () => {
@@ -137,12 +151,44 @@ export class ConfigStore {
         this.errorFromLoad = false
     }
 
-    /** Read every value of the domain. A failure stays in `error`; the old values remain. */
-    async load(): Promise<void> {
+    /**
+     * Read every value of the domain. A failure stays in `error`; the old values remain. Calls during a read share it and
+     * make one more read after it.
+     */
+    load(): Promise<void> {
+        if (this.loading !== null) {
+            this.again = true
+
+            return this.loading
+        }
+
+        this.loading = (async () => {
+            do {
+                this.again = false
+                await this.readAll()
+            } while (this.again)
+
+            this.loading = null
+        })()
+
+        return this.loading
+    }
+
+    /** The device's values changed, or are another connection's: the next form to show the domain reads it again. */
+    markStale(): void {
+        this.known = false
+        this.staleness++
+    }
+
+    private async readAll(): Promise<void> {
         const since = this.writes
+        const staleness = this.staleness
+
+        this.readStaleness = staleness
 
         try {
             this.adoptRead(await getConfig(this.domain), since)
+            this.known = staleness === this.staleness
 
             if (this.errorFromLoad) this.clearError()
         } catch (error) {
@@ -223,9 +269,10 @@ export class ConfigStore {
      */
     async save(keys: readonly ConfigKey[]): Promise<ConfigError | null> {
         this.clearError()
-        await this.settled()
+        this.saving = true
 
         try {
+            await this.settled()
             await saveConfig(this.domain, [...keys])
 
             this.unsaved = new Map(
@@ -238,6 +285,8 @@ export class ConfigStore {
             this.error = failure
 
             return failure
+        } finally {
+            this.saving = false
         }
     }
 
@@ -416,16 +465,18 @@ export class ConfigDraft {
      * Send the edits. They end either way: on success the store has the device's values, on failure the last confirmed
      * ones show again and the store names the field.
      *
+     * @param which The edits to send; the others keep waiting. All of them when left out.
      * @returns The failure, or null.
      */
-    async apply(): Promise<ConfigError | null> {
-        if (this.pending || !this.dirty) return null
+    async apply(which: (item: ConfigItem) => boolean = () => true): Promise<ConfigError | null> {
+        const items = this.waiting().filter(which)
+        if (this.pending || items.length === 0) return null
 
         this.pending = true
 
         try {
-            const failure = await this.store.apply(this.waiting())
-            this.discard()
+            const failure = await this.store.apply(items)
+            this.edits = new Map([...this.edits].filter(([, item]) => !which(item)))
 
             return failure
         } finally {
@@ -446,24 +497,21 @@ export const config = {
 }
 
 /**
- * Reload what a device notice made stale.
+ * Reload what a device notice made stale, now if a form shows it, else when the next one does.
  *
  * @param event The notice.
  */
 export function onDeviceEvent(event: DeviceEvent): void {
-    if (event.kind === 'ag32Rebooted') {
-        // The reboot reset the drift watchdog's margin along with the rest of the timing.
-        cameraTiming.clear()
-        config.capture.reloadIfShown()
-    } else if (event.kind === 'cameraTimingMargin') {
-        // The rows got longer, so FRAME_RATE changed too.
-        cameraTiming.add(event.camera)
-        config.capture.reloadIfShown()
-    } else if (event.domain === 0) {
-        config.capture.reloadIfShown()
-    } else {
-        config.device.reloadIfShown()
-    }
+    const store = event.kind === 'configChanged' && event.domain !== 0 ? config.device : config.capture
+
+    // The reboot reset the drift watchdog's margin along with the rest of the timing.
+    if (event.kind === 'ag32Rebooted') cameraTiming.clear()
+
+    // The rows got longer, so FRAME_RATE changed too.
+    if (event.kind === 'cameraTimingMargin') cameraTiming.add(event.camera)
+
+    store.markStale()
+    store.reloadIfShown()
 }
 
 /** The device of the last connection, whose unsaved values the stores track. */
@@ -483,6 +531,10 @@ export function onReconnected(device: string | null): void {
     cameraTiming.clear()
 
     lastDevice = device
+
+    // Forms that come back with the connection read again; those still shown reload below.
+    config.capture.markStale()
+    config.device.markStale()
 
     config.capture.reloadIfShown()
     config.device.reloadIfShown()

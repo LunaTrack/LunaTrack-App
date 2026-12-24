@@ -1,11 +1,12 @@
 import { onDeviceEvent, onReconnected } from './config.svelte'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { toError } from '../api/commands'
-import { listenClientEvents } from '../api/events'
+import { listenClientEvents, listenProfile } from '../api/events'
 import { subscribeFrames, unsubscribeFrames } from '../api/frames'
 import { app } from './app.svelte'
 import { client } from './client.svelte'
 import { pushFrame } from './frames.svelte'
+import { profile } from './profile.svelte'
 import { settings } from './settings.svelte'
 
 /** The startup steps in the order they run. */
@@ -98,14 +99,22 @@ class StartupStore {
             client.handle(event)
 
             if (event.type === 'device') onDeviceEvent(event.data)
-            if (event.type === 'session' && !wasConnected && event.data.state.kind === 'connected') onReconnected(event.data.deviceId)
+            if (event.type === 'session' && !wasConnected && event.data.state.kind === 'connected')
+                onReconnected(event.data.deviceId)
         })
+        const offProfile = await listenProfile(view => profile.adopt(view))
         if (this.disposed) {
             off()
+            offProfile()
 
             return
         }
-        this.unlisten = off
+        this.unlisten = () => {
+            off()
+            offProfile()
+        }
+
+        void profile.load()
 
         this.stepIndex = 3
         this.warning = (await client.refresh()) ?? this.warning

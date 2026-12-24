@@ -50,7 +50,7 @@ The VR thread connects by itself whenever SteamVR runs, without ever starting it
 3 s while disconnected it connects as a background app, which fails unless SteamVR is
 running, lets go, and then connects as the overlay app. After SteamVR closes it waits
 10 s before looking again, so it doesn't catch a SteamVR on its way out. Disconnect in
-Settings → Calibration → SteamVR turns this off until the next Connect, which, as an
+Settings → General → SteamVR turns this off until the next Connect, which, as an
 overlay app's connect does, starts SteamVR if needed. The developer test overlay moved
 to its own group in Settings → Developer.
 

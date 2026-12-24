@@ -2,6 +2,7 @@
     import AppearanceSection from '$lib/components/settings/AppearanceSection.svelte'
     import CalibrationSection from '$lib/components/settings/CalibrationSection.svelte'
     import DeveloperSection from '$lib/components/settings/DeveloperSection.svelte'
+    import GeneralSection from '$lib/components/settings/GeneralSection.svelte'
     import { SECTIONS } from '$lib/components/settings/sections'
     import SettingsNav from '$lib/components/settings/SettingsNav.svelte'
     import TrackingSection from '$lib/components/settings/TrackingSection.svelte'
@@ -27,7 +28,9 @@
 
             <!-- One surface per group; each section brings its own groups -->
             <div class="groups">
-                {#if data.section === 'appearance'}
+                {#if data.section === 'general'}
+                    <GeneralSection />
+                {:else if data.section === 'appearance'}
                     <AppearanceSection />
                 {:else if data.section === 'calibration'}
                     <CalibrationSection />

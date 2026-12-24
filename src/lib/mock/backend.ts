@@ -33,6 +33,21 @@ interface LandmarkChannel {
 }
 
 const FRAME_INTERVAL_MS = 1000 / 30
+
+let profileSaved = false
+let profileAuto = false
+
+/** The capture profile the mock reports. */
+function mockProfile() {
+    return {
+        deviceId: LUNA_ID,
+        sync: 'synced',
+        error: null,
+        deviceCopy: profileSaved ? 'same' : 'unknown',
+        autoSave: profileAuto,
+        saving: false
+    }
+}
 const STATS_INTERVAL_MS = 100
 
 const LUNA_ID = 'a1b2c3d4e5f60718'
@@ -244,6 +259,20 @@ export function installBackend(scenario: string | null): void {
 
             return epoch
         },
+
+        // The mock device always runs this PC's settings; a save only changes what the status line says.
+        get_capture_profile: () => mockProfile(),
+        save_capture_profile: () => {
+            profileSaved = true
+
+            return mockProfile()
+        },
+        set_capture_auto_save: args => {
+            profileAuto = args.enabled === true
+
+            return mockProfile()
+        },
+        sync_capture_profile: () => mockProfile(),
 
         start_embedded_sim: () => ({ key: 'mock-simulator-key-0123456789', controlAddr: '127.0.0.1:4210' }),
         stop_embedded_sim: () => null,
