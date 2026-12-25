@@ -158,7 +158,7 @@ gives about +3, the other half mostly takes some away, and the score stays far b
 side, and the last layer adds both sides up for each output. It can't do otherwise: the features are averaged over
 the whole picture before it, which drops the place.
 
-**A fix without fitting: each cheek looks at its own half.** For the two cheek puff outputs only, the features are averaged
+**Tried and dropped: each cheek looks at its own half.** No fitting is needed for this one. For the two cheek puff outputs only, the features are averaged
 over the picture's half with that cheek. Babble's weights stay as they are, and one number is added to both scores
 (+5.4, chosen on wearing 1). The other 43 outputs are identical. It fits in the ONNX file, so the app needs no change.
 
@@ -168,14 +168,32 @@ over the picture's half with that cheek. Babble's weights stay as they are, and 
 
 - **It holds** for mirrored pictures, brightness from 50 to 130%, 8° of roll and 15 px up or down.
 - **The face has to be centred.** 15 px sideways gives 10 to 23% false puffs, 30 px nearly always one.
-- **Open: the mouth moved sideways without a puff.** On rendered people it reads as a puff of the other cheek (0.9). There is no
-  real recording of it yet, and this decides whether the fix is usable.
+- **What rules it out: the mouth moved sideways without a puff** (wearing 3, 2026-12-26 recording, see below). Moving the
+  mouth right reads as a left puff of 0.76, over 0.2 in every frame. No other number helps: once the sideways mouth is
+  mostly gone (+2.5), real puffs are down to 0.19 to 0.62.
 - **The number's margin is small.** Chosen on wearing 2 instead (+6.2), 36% of the pout frames read as a puff.
 
 **Weights fitted on one person don't show anything about others.** The user's weights found 6 to 38% of the puffs of 24
 rendered people. But those pictures are a poor test: the unchanged model hardly reads even their two-sided puffs (0.06),
 and skin, light and angle differ from the real camera. The own-half fix does read them (0.94 to 0.99 for one cheek), but a
 rendered face at rest already gives 0.15. Only recordings of other people can settle this.
+
+**The mouth moved sideways, for real** (2026-12-26, a third wearing: mouth, jaw, puff and smile, each to one side at a
+time). Medians of the wrongly read cheek, and of the puffed cheek in the same recording:
+
+| | Mouth left, read as right puff | Mouth right, read as left puff | Real puff, left / right |
+|---|---|---|---|
+| New model as it is | 0.00 | 0.00 | 0.00 / 0.00 |
+| Own half, +5.4 | 0.26 | 0.76 | 0.97 / 0.94 |
+| Previous model | 0.01 | 0.19 (up to 0.42) | 0.79 / 0.75 |
+| Personal last layer, no sideways mouth in the fit | 0.34 to 0.57 | 0.79 to 0.95 | 0.99 to 1.00 / 0.98 |
+| Personal last layer, first half of each sideways hold in the fit | 0.01 | 0.01 to 0.02 | 0.90 to 0.91 / 0.96 to 0.98 |
+
+- **The features do tell the two apart** on this face; the model's own cheek weights don't. So a personal fit works, but only
+  with the sideways mouth among its counterexamples.
+- **The puffs in the last two rows are from a wearing the fit didn't see.** The sideways mouth in the last row isn't: it's the
+  second half of the same hold, which is kind to the fit. A sideways mouth from another wearing is still untested.
+- **Jaw to one side and one-sided smiles** stay at 0.18 or below with the own-half fix, and at 0.11 or below in the last row.
 
 **What the second model costs,** measured with the `bench` example on a file that holds both models:
 
@@ -185,7 +203,7 @@ rendered face at rest already gives 0.15. Only recordings of other people can se
 | CPU, 1 thread | 24 ms | 45 ms: too slow for 30 fps |
 | CPU, 2 threads | 13 ms | 32 ms: at the limit for 30 fps |
 
-**Not shown:** other people, a true pucker, and puffing while talking.
+**Not shown:** other people, a true pucker, puffing while talking, and a sideways mouth from an unseen wearing.
 
 #### Options after F1 (not taken, see the top)
 1. **A combined model file, no app code.** One ONNX file takes the 224 px picture, enlarges it for the new model, and
@@ -221,8 +239,7 @@ rendered face at rest already gives 0.15. Only recordings of other people can se
 ### F4. Capture and storage
 - **Guided capture:** per pose a 2 s lead-in that isn't used, then a 3 s hold. Poses for cheek puff: rest, then
   left, right and both at half and full strength; then the mouth moved to each side, smile, pucker, open jaw and a little
-  talking as counterexamples,
-  where the model's own value is the target.
+  talking as counterexamples, where the model's own value is the target. The sideways mouth is a must (see F1 results).
 - **Storage:** one file per take in the state folder, with the model's SHA-256, the camera's crop and capture settings,
   the features, the outputs and the labels, and pictures if the user decides so. The fit's weights go in a file of their own.
 - **When it applies:** only for the same model file. A changed crop or view keeps it on, and says that a new take would
@@ -244,7 +261,7 @@ rendered face at rest already gives 0.15. Only recordings of other people can se
 ## Risks
 
 - **Headset position.** The features change with the fit on the face. Hence the second take, and a score from it.
-- **One person so far.** Every number here is from one face, one camera and two wearings.
+- **One person so far.** Every number here is from one face, one camera and three wearings.
 - **False puffs while talking.** One wrong puff is more noticeable than a missed one, so the counterexamples weigh in, and
   the goal for false puffs is strict.
 - **A new face model** has other features. The old correction can't carry over. Without stored pictures, the takes
