@@ -34,6 +34,13 @@
         }))
     ])
 
+    // Any face model but the slot's own can read the cheeks for it
+    const cheekModels = $derived(slot === 'face' ? models.filter(model => model.id !== view?.modelId) : [])
+    const cheekOptions = $derived([
+        { value: '', label: m.track_model_none() },
+        ...cheekModels.map(model => ({ value: model.id, label: model.name }))
+    ])
+
     let importing = $state(false)
     let importKind = $state<ModelKind>('etvrLeap')
 
@@ -58,6 +65,10 @@
 
     function selectModel(id: string) {
         void tracking.selectModel(slot, id || null)
+    }
+
+    function selectCheekModel(id: string) {
+        void tracking.selectCheekModel(id || null)
     }
 
     function removeSelected() {
@@ -118,6 +129,26 @@
             {/snippet}
         </SettingRow>
 
+        {#if selected && slot === 'face'}
+            <SettingBlock>
+                <SettingRow label={m.track_cheek_model()} hint={m.track_cheek_model_hint()}>
+                    {#snippet children()}
+                        <Select
+                            value={tracking.state?.cheekModelId ?? ''}
+                            options={cheekOptions}
+                            disabled={cheekModels.length === 0}
+                            aria-label={m.track_cheek_model()}
+                            onValueChange={selectCheekModel}
+                        />
+                    {/snippet}
+                </SettingRow>
+
+                {#if cheekModels.length === 0}
+                    <p class="hint">{m.track_cheek_model_missing()}</p>
+                {/if}
+            </SettingBlock>
+        {/if}
+
         {#if selected}
             <SettingBlock>
                 <SettingRow label={m.track_processor()} hint={m.track_processor_hint()}>
@@ -169,6 +200,10 @@
                         {#if view.gpuError}
                             <p>{m.track_status_gpu_fallback({ error: view.gpuError })}</p>
                         {/if}
+
+                        {#if slot === 'face' && tracking.state?.cheekError}
+                            <p>{m.track_cheek_error({ error: tracking.state.cheekError })}</p>
+                        {/if}
                     {:else if view.state === 'failed'}
                         <p>{m.track_status_failed({ error: view.error ?? '' })}</p>
                     {/if}
@@ -205,6 +240,11 @@
                         {#if stats.gazeRefused !== null}
                             <dt>{m.track_dev_gaze_refused()}</dt>
                             <dd class="num">{m.track_dev_share({ percent: (stats.gazeRefused * 100).toFixed(0) })}</dd>
+                        {/if}
+
+                        {#if stats.cheekRuns !== null}
+                            <dt>{m.track_dev_cheek_runs()}</dt>
+                            <dd class="num">{m.track_dev_share({ percent: (stats.cheekRuns * 100).toFixed(0) })}</dd>
                         {/if}
 
                         {#if view.provider}

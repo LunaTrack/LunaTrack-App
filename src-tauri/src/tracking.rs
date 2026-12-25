@@ -128,6 +128,12 @@ pub struct TrackingStateView {
     pub eye: SlotView,
     pub face: SlotView,
 
+    /// The second face model that reads one-sided cheek puffs, if one is chosen.
+    pub cheek_model_id: Option<String>,
+
+    /// Why the cheek puff model isn't in use although one is chosen.
+    pub cheek_error: Option<String>,
+
     /// One row per axis of the registry.
     pub axes: Vec<AxisAvailabilityView>,
 
@@ -541,18 +547,23 @@ impl TrackingService {
         Ok(self.view_of(Some(&*store)))
     }
 
-    /// Forgets a model. A slot that ran it is emptied.
+    /// Forgets a model. A slot that ran it is emptied, and the face slot goes on without
+    /// it if it was the cheek puff model.
     pub fn remove(&self, id: &str) -> Result<TrackingStateView, String> {
         let mut guard = lock(&self.shared.store);
         let store = usable(&mut guard)?;
 
-        let selected_in = [TrackingSlot::Eye, TrackingSlot::Face]
+        let used_in = [TrackingSlot::Eye, TrackingSlot::Face]
             .into_iter()
-            .find(|slot| store.slot_settings(*slot).model_id.as_deref() == Some(id));
+            .find(|slot| store.slot_settings(*slot).model_id.as_deref() == Some(id))
+            .or_else(|| {
+                (store.settings().cheek_model_id.as_deref() == Some(id))
+                    .then_some(TrackingSlot::Face)
+            });
 
         store.remove(id).map_err(|error| error.to_string())?;
 
-        if let Some(slot) = selected_in {
+        if let Some(slot) = used_in {
             apply_slot(&self.shared.tracker, store, slot);
         }
 
@@ -576,6 +587,23 @@ impl TrackingService {
         if store.slot_settings(slot).model_id != before {
             apply_slot(&self.shared.tracker, store, slot);
             self.switch(store, slot, calibration)?;
+        }
+
+        Ok(self.view_of(Some(&*store)))
+    }
+
+    /// Chooses the face model that reads one-sided cheek puffs, or none with `None`,
+    /// and reloads the face slot when that changed. The calibration stays: the
+    /// values keep the face model's own scale.
+    pub fn select_cheek(&self, id: Option<&str>) -> Result<TrackingStateView, String> {
+        let mut guard = lock(&self.shared.store);
+        let store = usable(&mut guard)?;
+
+        let before = store.settings().cheek_model_id.clone();
+        store.select_cheek(id).map_err(|error| error.to_string())?;
+
+        if store.settings().cheek_model_id != before {
+            apply_slot(&self.shared.tracker, store, TrackingSlot::Face);
         }
 
         Ok(self.view_of(Some(&*store)))
@@ -864,11 +892,17 @@ fn apply_slot(tracker: &Tracker, store: &ModelStore, slot: TrackingSlot) {
         Some(Ok(bytes)) => {
             let settings = store.slot_settings(slot);
 
+            let cheek = match slot {
+                TrackingSlot::Eye => None,
+                TrackingSlot::Face => store.read_cheek(),
+            };
+
             tracker.load(LoadRequest {
                 kind: entry.kind,
                 bytes: Arc::from(bytes),
                 provider: settings.processor.provider(),
                 cpu_threads: usize::try_from(settings.cpu_threads).unwrap_or(1),
+                cheek: cheek.map(|file| file.map(Arc::from).map_err(|error| error.to_string())),
             });
         }
         Some(Err(error)) => tracker.report_failure(slot, entry.kind, error.to_string()),
@@ -891,6 +925,13 @@ fn view(
     let eye = slot_view(store, tracker, TrackingSlot::Eye);
     let face = slot_view(store, tracker, TrackingSlot::Face);
 
+    // The tracker's word is about the model that was loaded, so it counts only while
+    // one is chosen.
+    let cheek_model_id = settings.cheek_model_id.clone();
+    let cheek_error = cheek_model_id
+        .as_ref()
+        .and_then(|_| tracker.status(TrackingSlot::Face).cheek_error);
+
     let axes = adapter::axis_availability(
         running_model(store, tracker, TrackingSlot::Eye),
         running_model(store, tracker, TrackingSlot::Face),
@@ -909,6 +950,8 @@ fn view(
         models: settings.models.clone(),
         eye,
         face,
+        cheek_model_id,
+        cheek_error,
         axes,
         calibration_swap,
         output: settings.output.clone(),

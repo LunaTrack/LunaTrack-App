@@ -44,6 +44,10 @@ pub struct SlotStats {
     /// The share of eye frames whose gaze the quality gate dropped, 0 to 1. `None`
     /// when no frame in the window went through a gate (models without one).
     pub gaze_refused: Option<f32>,
+
+    /// The share of face frames the cheek puff model ran on too, 0 to 1. `None`
+    /// without that model.
+    pub cheek_runs: Option<f32>,
 }
 
 /// One processed run.
@@ -65,6 +69,20 @@ pub struct StatsWindow {
 
     /// Each gated frame and whether its gaze was dropped.
     gates: VecDeque<(Instant, bool)>,
+
+    /// Each face frame with a cheek puff model, and whether that model ran.
+    cheeks: VecDeque<(Instant, bool)>,
+}
+
+/// The share of marked frames, or `None` without any frame.
+fn share(frames: &VecDeque<(Instant, bool)>) -> Option<f32> {
+    if frames.is_empty() {
+        return None;
+    }
+
+    let marked = frames.iter().filter(|(_, marked)| *marked).count();
+
+    Some(marked as f32 / frames.len() as f32)
 }
 
 impl StatsWindow {
@@ -78,6 +96,12 @@ impl StatsWindow {
     /// Counts a frame that went through the quality gate.
     pub fn record_gate(&mut self, at: Instant, refused: bool) {
         self.gates.push_back((at, refused));
+        self.trim(at);
+    }
+
+    /// Counts a face frame, and whether the cheek puff model ran on it.
+    pub fn record_cheek(&mut self, at: Instant, ran: bool) {
+        self.cheeks.push_back((at, ran));
         self.trim(at);
     }
 
@@ -113,6 +137,9 @@ impl StatsWindow {
         while self.gates.front().is_some_and(|(at, _)| old(*at)) {
             self.gates.pop_front();
         }
+        while self.cheeks.front().is_some_and(|(at, _)| old(*at)) {
+            self.cheeks.pop_front();
+        }
     }
 
     /// The figures at time `now`.
@@ -147,11 +174,8 @@ impl StatsWindow {
             input_hz: per_second(self.inputs.len()),
             processed_hz: per_second(self.samples.len()),
             dropped: self.dropped,
-            gaze_refused: (!self.gates.is_empty()).then(|| {
-                let refused = self.gates.iter().filter(|(_, refused)| *refused).count();
-
-                refused as f32 / self.gates.len() as f32
-            }),
+            gaze_refused: share(&self.gates),
+            cheek_runs: share(&self.cheeks),
         }
     }
 }
@@ -208,6 +232,21 @@ mod tests {
         }
 
         assert_eq!(stats.snapshot(start).gaze_refused, Some(0.25));
+    }
+
+    // The cheek model's share counts face frames, and is absent without that model.
+    #[test]
+    fn cheek_share_counts_face_frames() {
+        let start = Instant::now();
+        let mut stats = StatsWindow::default();
+
+        assert_eq!(stats.snapshot(start).cheek_runs, None);
+
+        stats.record_cheek(start, true);
+        stats.record_cheek(start, false);
+
+        assert_eq!(stats.snapshot(start).cheek_runs, Some(0.5));
+        assert_eq!(stats.snapshot(start).gaze_refused, None);
     }
 
     // With nothing recorded the figures are zero, without dividing by zero.

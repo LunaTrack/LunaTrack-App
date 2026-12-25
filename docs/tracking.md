@@ -149,6 +149,32 @@ frame-forwarder ──tap──► FrameSlots ──► tracking-eye thread  ─
   one is reset when LEAP is the calibrated type, and the UI asks the user to set the flips and
   calibrate gaze again.
 
+### Puffs of one cheek
+
+Babble's 240 px face model reads a puff of both cheeks, but takes a puff of one for the mouth
+pulled to the other side: `mouth_x` goes to 0.6–0.8 and the cheek stays near 0. The 224 px model
+before it does read one cheek. So the face slot can take a second face model just for that
+(`cheekModelId` in `tracking.json`, off by default). The user imports it like any other model.
+
+- **When it runs:** only while the first model's mouth looks pulled to one side
+  (`|mouth_x| > 0.25`) and for 9 frames after. On recordings of one user that was up to 2% of
+  the frames at rest, none with both cheeks puffed, and 1% of a recording with speech. A puff
+  of one cheek, a mouth pulled sideways and a strong one-sided smile keep it running.
+- **What it changes:** only the cheek away from the pull, which gets the higher of the two
+  models' values. The other cheek and every other axis stay the first model's.
+- **On the CPU** it runs on every third of those frames, and its last value holds in between,
+  because both models on one thread take longer than a frame.
+- **Cost**, with the 240 px and 224 px models: a frame where both run took 4.5 ms instead of
+  2.3 ms on the GPU, and 38 ms instead of 21 ms on one CPU thread. The slot's run time covers
+  both, and its developer stats show the share of frames over 2 s (`cheekRuns`).
+- **Known limit:** the mouth really pulled to the right, without a puff, still read up to 0.42
+  on the left cheek. A cheek puff range that starts near 0.4 hides that.
+- **Failures:** a second model that can't be read or opened, or fails 3 runs in a row, is left
+  out and the status says why (`cheekError`). The face slot keeps running.
+
+The numbers come from four recordings of one user, so other faces may need other limits. The
+rule is in `crates/tracking/src/cheek.rs`.
+
 ### LEAP lid and quality gate
 
 - **Lid:** the eye aspect ratio, `(|p1−p5| + |p2−p4|) / (2·|p0−p3|)`: the two lid openings
@@ -208,6 +234,13 @@ For tuning, developer mode can record the raw 224 frames before the crop (`recor
   eyelid sides' range (Simple mode) and their wide level (the third value; without one the
   engine's fallback), so stale saved levels don't skew the numbers; `--dead-zone` replaces the saved widen dead zone; `--csv`
   writes one row per eye frame.
+- **`face_eval`** does the same for a face model. It prints the run times and the highest
+  cheek puffs, and `--csv` writes both cheeks per frame, to check a cheek puff model:
+
+  ```text
+  cargo run --release -p tracking --example face_eval -- <recording.ltrec> <model.onnx>
+      [--cheek <model.onnx>] [--dml] [--threads 1] [--csv <out.csv>]
+  ```
 
 ### Timing and missing cameras
 
@@ -225,6 +258,7 @@ mask. No event marks a stream stopping, and age also covers faults, exclusion an
 | DirectML can't open a model | It opens on the CPU, and the status says why |
 | 3 DirectML runs in a row | The session moves to the CPU, and the status says why |
 | 3 CPU runs in a row, or a file the type refuses | The slot stops and shows the message |
+| The cheek puff model, in any way | The face slot runs without it, and the status says why |
 | A crash inside a GPU driver | The app ends. It can't be caught, and the CPU fallback only covers returned errors |
 
 Each load gets a new generation number, and results of an older one are dropped, because

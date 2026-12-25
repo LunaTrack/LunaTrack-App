@@ -43,6 +43,10 @@ pub struct LoadRequest {
     pub bytes: Arc<[u8]>,
     pub provider: Provider,
     pub cpu_threads: usize,
+
+    /// A second face model for one-sided cheek puffs, or why its file can't be read.
+    /// Only the face type uses it.
+    pub cheek: Option<Result<Arc<[u8]>, String>>,
 }
 
 /// What a slot is doing.
@@ -68,6 +72,9 @@ pub struct SlotStatus {
 
     /// Why the GPU isn't in use although it was asked for.
     pub gpu_error: Option<String>,
+
+    /// Why the chosen cheek puff model isn't in use. The slot runs without it.
+    pub cheek_error: Option<String>,
 }
 
 /// Values ready for the engine, stamped with the frame's arrival.
@@ -465,7 +472,13 @@ impl Body {
                 cpu_threads: request.cpu_threads,
             };
             let session = ModelSession::from_memory(&request.bytes, options)?;
-            let adapter = adapter::create(request.kind, &session)?;
+
+            let adapter = match &request.cheek {
+                Some(Ok(cheek)) if request.kind == ModelKind::BabbleFace => {
+                    adapter::create_face_with_cheek(&session, cheek, options)?
+                }
+                _ => adapter::create(request.kind, &session)?,
+            };
 
             Ok::<_, RuntimeError>((session, adapter))
         };
@@ -483,11 +496,19 @@ impl Body {
             opened = attempt(provider);
         }
 
+        // The slot runs without its cheek model, so this isn't a failure of the slot.
+        let cheek_error = match (&request.cheek, &mut opened) {
+            (Some(Err(message)), _) => Some(message.clone()),
+            (_, Ok((_, adapter))) => adapter.take_cheek_error(),
+            _ => None,
+        };
+
         let status = SlotStatus {
             kind: Some(request.kind),
             provider: Some(provider),
             gpu_error,
             state: SlotState::Running,
+            cheek_error,
         };
 
         // A load or unload that came meanwhile has a newer generation and its own status.
@@ -598,6 +619,7 @@ impl Body {
                     kind: Some(request.kind),
                     provider: None,
                     gpu_error: None,
+                    cheek_error: None,
                 },
                 Arc::new([]),
             );
@@ -665,6 +687,13 @@ impl Body {
         let arrived = active.arrived;
         let generation = active.generation;
 
+        let cheek_ran = self
+            .buffers
+            .values
+            .iter()
+            .find_map(|values| values.cheek_ran);
+        let cheek_error = active.adapter.take_cheek_error();
+
         self.shared
             .keep_landmarks(generation, &self.buffers.values, &arrived);
         self.shared
@@ -683,6 +712,16 @@ impl Body {
             .min();
 
         let mut outbox = self.shared.lock();
+
+        // A newer load has a status of its own, which this error isn't about.
+        if cheek_error.is_some() && self.shared.generation() == generation {
+            outbox.status.cheek_error = cheek_error;
+        }
+
+        if let Some(ran) = cheek_ran {
+            outbox.stats.record_cheek(done, ran);
+        }
+
         outbox.stats.record_input(prepared, skipped);
         outbox.stats.record_run(
             done,

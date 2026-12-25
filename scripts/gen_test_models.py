@@ -61,14 +61,18 @@ def save(
 
 
 def first_pixels(
-    name: str, shape: list[int], outputs: int, metadata: dict[str, str] | None = None
+    name: str,
+    shape: list[int],
+    outputs: int,
+    metadata: dict[str, str] | None = None,
+    start: int = 0,
 ) -> None:
-    """Writes a graph whose output `i` is pixel `i` of the input, in row-major order."""
+    """Writes a graph whose output `i` is pixel `start + i` of the input, in row-major order."""
     nodes = [
         helper.make_node("Flatten", ["input"], ["flat"], axis=1),
         helper.make_node("Gather", ["flat", "indices"], ["output"], axis=1),
     ]
-    indices = helper.make_tensor("indices", TensorProto.INT64, [outputs], list(range(outputs)))
+    indices = helper.make_tensor("indices", TensorProto.INT64, [outputs], list(range(start, start + outputs)))
 
     save(
         name,
@@ -143,8 +147,8 @@ def face_nan() -> None:
     )
 
 
-def leap_short_output() -> None:
-    """Writes a LEAP-shaped graph that returns too few values on every run.
+def short_output(name: str, shape: list[int]) -> None:
+    """Writes a graph that returns too few values on every run.
 
     It keeps the first N values, with N read from the first pixel, so no tool can work out
     the output size from the file. It passes the shape check and fails when it runs, as a
@@ -165,11 +169,11 @@ def leap_short_output() -> None:
     ]
 
     save(
-        "leap_short_output",
+        name,
         helper.make_graph(
             nodes,
-            "leap_short_output",
-            [helper.make_tensor_value_info("input", TensorProto.FLOAT, [1, 1, 112, 112])],
+            name,
+            [helper.make_tensor_value_info("input", TensorProto.FLOAT, shape)],
             [helper.make_tensor_value_info("output", TensorProto.FLOAT, [1, "free"])],
             initializers,
         ),
@@ -240,6 +244,8 @@ def custom_operator() -> None:
 def main() -> None:
     first_pixels("face", [1, 1, 224, 224], 45)
     first_pixels("face_240", [1, 1, 240, 240], 45)
+    # Reads the second row, so a test can tell its cheeks from those of "face".
+    first_pixels("face_second_row", [1, 1, 224, 224], 45, start=224)
     first_pixels("face_wrong_side", [1, 1, 256, 256], 45)
     first_pixels("leap", [1, 1, 112, 112], 14)
     first_pixels(
@@ -255,7 +261,8 @@ def main() -> None:
     )
     next_stereo()
     face_nan()
-    leap_short_output()
+    short_output("leap_short_output", [1, 1, 112, 112])
+    short_output("face_short_output", [1, 1, 224, 224])
     external_weights()
     external_in_subgraph()
     custom_operator()

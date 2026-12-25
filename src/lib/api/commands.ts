@@ -407,6 +407,9 @@ export const removeModel = (id: string) => call<TrackingState>('remove_model', {
 /** Choose the model of a slot; null leaves it without one. Loading is asynchronous. */
 export const selectModel = (slot: TrackingSlot, id: string | null) => call<TrackingState>('select_model', { slot, id })
 
+/** Choose the second face model that reads puffs of one cheek; null does without. Loading is asynchronous. */
+export const selectCheekModel = (id: string | null) => call<TrackingState>('select_cheek_model', { id })
+
 /** Set how a slot's model is processed. */
 export const setSlotOptions = (slot: TrackingSlot, processor: Processor, cpuThreads: number) =>
     call<TrackingState>('set_slot_options', { slot, processor, cpuThreads })

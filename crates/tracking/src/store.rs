@@ -62,6 +62,9 @@ pub enum StoreError {
 
     #[error("this model can't run in that slot")]
     WrongSlot,
+
+    #[error("the cheek puff model can't be the face model itself")]
+    SameModel,
 }
 
 /// A model the user imported.
@@ -159,6 +162,10 @@ pub struct TrackingSettings {
     pub models: Vec<ModelEntry>,
     pub eye: SlotSettings,
     pub face: SlotSettings,
+
+    /// A second face model that reads one-sided cheek puffs for the face slot's
+    /// model, or `None` to do without.
+    pub cheek_model_id: Option<String>,
 
     /// The model type `calibration.json`'s items of each slot belong to.
     pub calibrated: CalibratedKinds,
@@ -305,6 +312,10 @@ impl ModelStore {
             }
         }
 
+        if next.cheek_model_id.as_deref() == Some(id) {
+            next.cheek_model_id = None;
+        }
+
         self.commit(next)?;
 
         // The settings no longer name the file, so a missing file is fine.
@@ -315,7 +326,8 @@ impl ModelStore {
         }
     }
 
-    /// Selects a model for a slot, or empties the slot with `None`.
+    /// Selects a model for a slot, or empties the slot with `None`. The cheek puff model
+    /// is cleared when it becomes the face slot's own.
     pub fn select(&mut self, slot: TrackingSlot, id: Option<&str>) -> Result<(), StoreError> {
         let model_id = match id {
             Some(id) => {
@@ -330,7 +342,29 @@ impl ModelStore {
         };
 
         let mut next = self.settings.clone();
+        if slot == TrackingSlot::Face && next.cheek_model_id == model_id {
+            next.cheek_model_id = None;
+        }
         slot_mut(&mut next, slot).model_id = model_id;
+
+        self.commit(next)
+    }
+
+    /// Chooses the face model that reads one-sided cheek puffs, or none with `None`.
+    pub fn select_cheek(&mut self, id: Option<&str>) -> Result<(), StoreError> {
+        if let Some(id) = id {
+            let entry = find(&self.settings.models, id).ok_or(StoreError::UnknownModel)?;
+
+            if entry.kind != ModelKind::BabbleFace {
+                return Err(StoreError::WrongSlot);
+            }
+            if self.settings.face.model_id.as_deref() == Some(id) {
+                return Err(StoreError::SameModel);
+            }
+        }
+
+        let mut next = self.settings.clone();
+        next.cheek_model_id = id.map(str::to_owned);
 
         self.commit(next)
     }
@@ -479,15 +513,25 @@ impl ModelStore {
     /// Reads the stored file of a slot's model, without checking it again. `None`
     /// when the slot has no model.
     pub fn read_selected(&self, slot: TrackingSlot) -> Option<Result<Vec<u8>, StoreError>> {
-        let entry = self.selected(slot)?;
-        let path = self.model_path(&entry.id);
+        Some(self.read_stored(self.selected(slot)?))
+    }
 
-        Some(fs::read(&path).map_err(|error| {
+    /// Reads the stored file of the cheek puff model, without checking it again. `None`
+    /// when there is none.
+    pub fn read_cheek(&self) -> Option<Result<Vec<u8>, StoreError>> {
+        let id = self.settings.cheek_model_id.as_deref()?;
+
+        Some(self.read_stored(find(&self.settings.models, id)?))
+    }
+
+    /// Reads a model's stored file.
+    fn read_stored(&self, entry: &ModelEntry) -> Result<Vec<u8>, StoreError> {
+        fs::read(self.model_path(&entry.id)).map_err(|error| {
             io_error(
                 &format!("the stored file of {} can't be read", entry.name),
                 &error,
             )
-        }))
+        })
     }
 
     /// Where a model's file is.
@@ -537,7 +581,7 @@ fn move_aside(path: &Path) {
 }
 
 /// Drops what can't be used: entries whose id can't name a file, selections that
-/// name no model or a model of another slot, thread counts out of range, and output
+/// name no model or a model of another slot, a cheek puff model that can't be one, thread counts out of range, and output
 /// settings that fail their checks.
 fn sanitize(settings: &mut TrackingSettings) {
     // An id is removed from the file's path, so only the ids this module makes are kept.
@@ -558,6 +602,19 @@ fn sanitize(settings: &mut TrackingSettings) {
             settings_of_slot.model_id = None;
         }
         settings_of_slot.cpu_threads = clamp_threads(settings_of_slot.cpu_threads);
+    }
+
+    let cheek_usable = settings
+        .cheek_model_id
+        .as_deref()
+        .and_then(|id| find(&settings.models, id))
+        .is_some_and(|entry| {
+            entry.kind == ModelKind::BabbleFace
+                && settings.face.model_id.as_deref() != Some(&*entry.id)
+        });
+
+    if !cheek_usable {
+        settings.cheek_model_id = None;
     }
 }
 

@@ -247,6 +247,7 @@ impl Adapter for LeapAdapter {
                 frame,
                 landmarks: finite.then_some(landmarks),
                 gaze_refused: finite && !accepted,
+                cheek_ran: None,
             });
         }
 

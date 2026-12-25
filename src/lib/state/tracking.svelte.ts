@@ -3,6 +3,7 @@ import {
     getTrackingStats,
     importModel,
     removeModel,
+    selectCheekModel,
     selectModel,
     setOutputSettings,
     setSlotOptions,
@@ -172,6 +173,15 @@ export class TrackingStore {
      */
     selectModel(slot: TrackingSlot, id: string | null): Promise<void> {
         return this.#run(slot, () => selectModel(slot, id))
+    }
+
+    /**
+     * Choose the second face model that reads puffs of one cheek.
+     *
+     * @param id The model's id, or null for none.
+     */
+    selectCheekModel(id: string | null): Promise<void> {
+        return this.#run('face', () => selectCheekModel(id))
     }
 
     /**
