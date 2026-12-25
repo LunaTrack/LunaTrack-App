@@ -8,7 +8,7 @@ use crate::face::FaceAdapter;
 use crate::frames::{CameraRole, Pixels};
 use crate::leap::LeapAdapter;
 use crate::next::NextAdapter;
-use crate::runtime::{ModelSession, RuntimeError};
+use crate::runtime::{ModelSession, RuntimeError, SessionOptions};
 
 /// The model types the app can run. The user says which one a file is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -169,6 +169,9 @@ pub struct CameraValues {
 
     /// The quality gate dropped this frame's gaze. Only LEAP has a gate.
     pub gaze_refused: bool,
+
+    /// Whether the cheek puff model ran on this frame too. `None` without one.
+    pub cheek_ran: Option<bool>,
 }
 
 impl CameraValues {
@@ -179,6 +182,7 @@ impl CameraValues {
             frame,
             landmarks: None,
             gaze_refused: false,
+            cheek_ran: None,
         }
     }
 }
@@ -194,6 +198,12 @@ pub trait Adapter: Send {
         input: &Input<'_>,
         out: &mut Vec<CameraValues>,
     ) -> Result<(), RuntimeError>;
+
+    /// Why the cheek puff model isn't in use, once after it failed to open or stopped
+    /// working. Only the face type has such a model.
+    fn take_cheek_error(&mut self) -> Option<String> {
+        None
+    }
 }
 
 /// Checks that a session has the shape its type needs, and makes its adapter.
@@ -203,6 +213,19 @@ pub fn create(kind: ModelKind, session: &ModelSession) -> Result<Box<dyn Adapter
         ModelKind::EtvrLeap => Box::new(LeapAdapter::new(session)?),
         ModelKind::EtvrNext => Box::new(NextAdapter::new(session)?),
     })
+}
+
+/// Makes the adapter of the face type with `cheek`, a second face model's file, for
+/// puffs of one cheek. A file that can't be used isn't an error here: the adapter works
+/// without it and says why in [`Adapter::take_cheek_error`].
+pub fn create_face_with_cheek(
+    session: &ModelSession,
+    cheek: &[u8],
+    options: SessionOptions,
+) -> Result<Box<dyn Adapter>, RuntimeError> {
+    let face = FaceAdapter::new(session)?;
+
+    Ok(Box::new(face.with_cheek_model(cheek, options)))
 }
 
 /// Checks `[1, channels, side, side]`, with a batch size the file may leave free.

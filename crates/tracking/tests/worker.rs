@@ -36,6 +36,7 @@ fn request(kind: ModelKind, name: &str) -> LoadRequest {
         bytes: Arc::from(fixture(name)),
         provider: Provider::Cpu,
         cpu_threads: 1,
+        cheek: None,
     }
 }
 
@@ -340,6 +341,123 @@ fn stale_eye_leaves_active_axes() {
         },
         LIMIT,
     ));
+
+    assert!(tracker.shutdown(Duration::from_secs(2)));
+}
+
+/// The face fixture with a cheek puff model beside it, loaded and running.
+fn with_cheek_model(cheek: Result<Arc<[u8]>, String>) -> Tracker {
+    let tracker = spawned();
+    tracker.load(LoadRequest {
+        cheek: Some(cheek),
+        ..request(ModelKind::BabbleFace, "face")
+    });
+    assert!(wait_until(
+        || tracker.status(TrackingSlot::Face).state == SlotState::Running,
+        LIMIT
+    ));
+
+    tracker
+}
+
+/// Publishes `frame` until both cheeks were read from it, and returns them.
+fn cheeks_of(tracker: &Tracker, frame: &Pixels) -> [f32; 2] {
+    let mut source = tracker.source(Instant::now());
+    let mut cheeks = None;
+
+    let arrived = wait_until(
+        || {
+            tracker.publish_frame(2, frame);
+
+            for (_, values) in source.drain(0.0) {
+                let read = |side| values.get(&AxisKey::new("cheek_puff", side, "amount"));
+                cheeks = read("left").zip(read("right"));
+            }
+
+            cheeks.is_some()
+        },
+        LIMIT,
+    );
+    assert!(arrived, "no face result within 5 s");
+
+    let (left, right) = cheeks.expect("both cheeks");
+
+    [left, right]
+}
+
+// The second model's cheeks count only while the mouth looks pulled to one side, and then
+// only for the cheek away from it. Until then that model doesn't even run.
+#[test]
+fn cheek_model_fills_only_the_far_cheek() {
+    let tracker = with_cheek_model(Ok(Arc::from(fixture("face_second_row"))));
+
+    // "face" reads the first row and the cheek model the second: both of its cheeks are 0.8.
+    let mut frame = uniform(0);
+    frame[224] = 204;
+    frame[225] = 204;
+
+    assert_eq!(cheeks_of(&tracker, &frame), [0.0, 0.0]);
+    assert_eq!(tracker.stats(TrackingSlot::Face).cheek_runs, Some(0.0));
+
+    // Output 13 is the mouth to the right, so the left cheek may be puffed.
+    frame[13] = 204;
+
+    let [left, right] = cheeks_of(&tracker, &frame);
+    assert!((left - 0.8).abs() < 1e-3, "left was {left}");
+    assert_eq!(right, 0.0);
+    assert!(
+        tracker
+            .stats(TrackingSlot::Face)
+            .cheek_runs
+            .is_some_and(|share| share > 0.0)
+    );
+    assert_eq!(tracker.status(TrackingSlot::Face).cheek_error, None);
+
+    assert!(tracker.shutdown(Duration::from_secs(2)));
+}
+
+// A cheek model that can't be read or opened is reported, and the face runs without it.
+#[test]
+fn unusable_cheek_model_leaves_the_face_running() {
+    let wrong_side = with_cheek_model(Ok(Arc::from(fixture("face_wrong_side"))));
+    let status = wrong_side.status(TrackingSlot::Face);
+
+    assert!(
+        status
+            .cheek_error
+            .is_some_and(|message| message.contains("256"))
+    );
+    assert_eq!(cheeks_of(&wrong_side, &with_pixel(13, 204)), [0.0, 0.0]);
+    assert_eq!(wrong_side.stats(TrackingSlot::Face).cheek_runs, None);
+    assert!(wrong_side.shutdown(Duration::from_secs(2)));
+
+    let unread = with_cheek_model(Err("no such file".to_owned()));
+
+    assert_eq!(
+        unread.status(TrackingSlot::Face).cheek_error.as_deref(),
+        Some("no such file")
+    );
+    assert!(unread.shutdown(Duration::from_secs(2)));
+}
+
+// A cheek model that fails on every run is given up and reported, and the face goes on.
+#[test]
+fn breaking_cheek_model_is_given_up() {
+    let tracker = with_cheek_model(Ok(Arc::from(fixture("face_short_output"))));
+    let pulled = with_pixel(13, 204);
+
+    let given_up = wait_until(
+        || {
+            tracker.publish_frame(2, &pulled);
+
+            tracker.status(TrackingSlot::Face).cheek_error.is_some()
+        },
+        LIMIT,
+    );
+
+    assert!(given_up, "the cheek model was never given up");
+    assert_eq!(cheeks_of(&tracker, &pulled), [0.0, 0.0]);
+    assert_eq!(tracker.status(TrackingSlot::Face).state, SlotState::Running);
 
     assert!(tracker.shutdown(Duration::from_secs(2)));
 }

@@ -5,6 +5,7 @@
 
 pub mod adapter;
 pub mod axes;
+mod cheek;
 mod face;
 pub mod frames;
 mod leap;

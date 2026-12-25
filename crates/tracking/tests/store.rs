@@ -236,6 +236,96 @@ fn select_refuses_wrong_slot_and_unknown_id() {
     assert_eq!(store.selected(TrackingSlot::Face), Some(&face));
 }
 
+/// A store with two face models: the first in the face slot, the second free.
+fn store_with_two_faces(dir: &TempDir) -> (ModelStore, String, String) {
+    let mut store = store_in(dir);
+    let mut add = |name: &str| {
+        store
+            .add(&fixture("face.onnx"), ModelKind::BabbleFace, name)
+            .expect("add")
+            .id
+    };
+
+    let face = add("new.onnx");
+    let cheek = add("previous.onnx");
+
+    (store, face, cheek)
+}
+
+// The cheek puff model is another face model than the slot's own, and is kept on disk.
+#[test]
+fn cheek_model_is_another_face_model() {
+    let dir = TempDir::new();
+    let (mut store, face, cheek) = store_with_two_faces(&dir);
+    let leap = store
+        .add(&fixture("leap.onnx"), ModelKind::EtvrLeap, "leap.onnx")
+        .expect("add");
+
+    assert!(store.read_cheek().is_none());
+    assert!(matches!(
+        store.select_cheek(Some(&face)),
+        Err(StoreError::SameModel)
+    ));
+    assert!(matches!(
+        store.select_cheek(Some(&leap.id)),
+        Err(StoreError::WrongSlot)
+    ));
+    assert!(matches!(
+        store.select_cheek(Some("no-such-model")),
+        Err(StoreError::UnknownModel)
+    ));
+
+    store.select_cheek(Some(&cheek)).expect("select");
+
+    let (state, models) = dir.folders();
+    let mut reloaded = ModelStore::load(&state, &models);
+
+    assert_eq!(reloaded.settings().cheek_model_id.as_deref(), Some(&*cheek));
+    assert_eq!(
+        reloaded.read_cheek().expect("a file").expect("its bytes"),
+        fixture("face.onnx")
+    );
+
+    reloaded.select_cheek(None).expect("clear");
+    assert_eq!(reloaded.settings().cheek_model_id, None);
+}
+
+// The cheek puff model is cleared when it is removed, or becomes the face slot's own.
+#[test]
+fn cheek_model_is_cleared_when_it_can_no_longer_be_one() {
+    let dir = TempDir::new();
+    let (mut store, face, cheek) = store_with_two_faces(&dir);
+
+    store.select_cheek(Some(&cheek)).expect("select");
+    store
+        .select(TrackingSlot::Face, Some(&cheek))
+        .expect("select");
+    assert_eq!(store.settings().cheek_model_id, None);
+
+    store.select_cheek(Some(&face)).expect("select");
+    store.remove(&face).expect("remove");
+    assert_eq!(store.settings().cheek_model_id, None);
+}
+
+// A cheek puff model on disk that is the face slot's own is dropped on load.
+#[test]
+fn invalid_stored_cheek_model_is_cleared_on_load() {
+    let dir = TempDir::new();
+    let (_, face, _) = store_with_two_faces(&dir);
+    let (state, models) = dir.folders();
+
+    let path = state.join("tracking.json");
+    let mut json: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&path).expect("read")).expect("JSON");
+    json["cheekModelId"] = face.into();
+    fs::write(&path, json.to_string()).expect("write");
+
+    assert_eq!(
+        ModelStore::load(&state, &models).settings().cheek_model_id,
+        None
+    );
+}
+
 // Processor and threads are kept across a reload, so the app starts as the user left it.
 #[test]
 fn settings_survive_a_reload() {

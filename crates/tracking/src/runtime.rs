@@ -238,6 +238,11 @@ impl ModelSession {
         std::mem::take(&mut self.run_time)
     }
 
+    /// Counts time a second model spent on the same frame as this session's own.
+    pub(crate) fn add_run_time(&mut self, time: Duration) {
+        self.run_time += time;
+    }
+
     /// A metadata value from the file, if it has that key.
     pub fn metadata(&self, key: &str) -> Result<Option<String>, RuntimeError> {
         Ok(self.session.metadata()?.custom(key))

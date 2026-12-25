@@ -840,6 +840,10 @@ export interface TrackingState {
     models: ModelInfo[]
     eye: SlotView
     face: SlotView
+    /** The second face model that reads puffs of one cheek, or null without one. */
+    cheekModelId: string | null
+    /** Why the cheek puff model isn't in use although one is chosen. */
+    cheekError: string | null
     /** One row per axis of the registry. */
     axes: AxisAvailabilityView[]
     calibrationSwap: CalibrationSwap
@@ -889,6 +893,8 @@ export interface SlotStats {
     dropped: number
     /** Share of eye frames whose gaze the quality gate dropped, 0 to 1; null without a gate (models other than LEAP). */
     gazeRefused: number | null
+    /** Share of face frames the cheek puff model ran on too, 0 to 1; null without that model. */
+    cheekRuns: number | null
 }
 
 /** Statistics of both slots. */

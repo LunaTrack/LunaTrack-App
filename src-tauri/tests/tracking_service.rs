@@ -587,6 +587,8 @@ fn state_json_has_the_contract_names() {
             "outputStatus",
             "eyelidReset",
             "gazeReset",
+            "cheekModelId",
+            "cheekError",
         ])
     );
     assert_eq!(
@@ -627,6 +629,47 @@ fn state_json_has_the_contract_names() {
     assert_eq!(state["face"]["cpuThreads"], 1);
 
     service.shutdown();
+}
+
+// Choosing a cheek puff model reloads the face slot with it. Its file missing at the next
+// start is reported beside a face slot that runs, and removing the model clears both.
+#[test]
+fn cheek_model_is_chosen_reported_and_removed() {
+    let folders = Folders::new();
+    let calibration = calibration_at(&folders);
+    let first = started(&folders);
+
+    for file in ["face.onnx", "face_240.onnx"] {
+        first
+            .import(&fixture(file), ModelKind::BabbleFace, &calibration)
+            .expect("import");
+    }
+    let state = wait_for(&first, |state| state["face"]["state"] == "running");
+    let cheek = id_of_file(&state, "face_240.onnx");
+    assert!(state["cheekModelId"].is_null());
+
+    first.select_cheek(Some(&cheek)).expect("select");
+    let state = wait_for(&first, |state| state["face"]["state"] == "running");
+    assert_eq!(state["cheekModelId"], cheek.as_str());
+    assert!(state["cheekError"].is_null());
+    first.shutdown();
+
+    fs::remove_file(folders.models().join(format!("{cheek}.onnx"))).expect("delete the file");
+
+    let second = started(&folders);
+    let state = wait_for(&second, |state| state["face"]["state"] == "running");
+    assert!(
+        state["cheekError"]
+            .as_str()
+            .is_some_and(|message| message.contains("face_240"))
+    );
+
+    second.remove(&cheek).expect("remove");
+    let state = wait_for(&second, |state| state["face"]["state"] == "running");
+    assert!(state["cheekModelId"].is_null());
+    assert!(state["cheekError"].is_null());
+
+    second.shutdown();
 }
 
 // Selecting a model for the wrong slot is refused, and the slot keeps what it had.

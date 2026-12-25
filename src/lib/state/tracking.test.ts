@@ -22,6 +22,8 @@ function stateWith(rows: [string, string, string, AxisAvailability][]): Tracking
         eye: slot,
         face: slot,
         calibrationSwap: { count: 0, slot: null, restored: false },
+        cheekModelId: null,
+        cheekError: null,
         eyelidReset: false,
         gazeReset: false,
         output: { enabled: false, host: '127.0.0.1', port: 8888, prefix: '' },

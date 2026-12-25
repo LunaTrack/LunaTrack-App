@@ -987,6 +987,15 @@ pub async fn select_model(
     .await
 }
 
+/// Chooses the second face model that reads one-sided cheek puffs, or none with `null`.
+#[tauri::command]
+pub async fn select_cheek_model(
+    app: AppHandle,
+    id: Option<String>,
+) -> CommandResult<TrackingStateView> {
+    tracking_task(app, move |tracking, _| tracking.select_cheek(id.as_deref())).await
+}
+
 /// Sets where a slot's model runs and how many CPU threads it uses.
 #[tauri::command]
 pub async fn set_slot_options(

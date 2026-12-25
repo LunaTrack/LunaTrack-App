@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { getTrackingState, getTrackingStats, importModel, setOutputSettings } from '../api/commands'
+import { getTrackingState, getTrackingStats, importModel, selectCheekModel, setOutputSettings } from '../api/commands'
 import type { OutputSettings, SlotStats, TrackingSlot, TrackingState, TrackingStats } from '../api/types'
 import { m } from '$lib/paraglide/messages'
 import { calibration } from './calibration.svelte'
@@ -11,6 +11,7 @@ vi.mock('../api/commands', async importActual => ({
     getTrackingState: vi.fn(),
     getTrackingStats: vi.fn(),
     importModel: vi.fn(),
+    selectCheekModel: vi.fn(),
     setOutputSettings: vi.fn()
 }))
 
@@ -29,6 +30,8 @@ const state: TrackingState = {
     models: [],
     eye: slot,
     face: slot,
+    cheekModelId: null,
+    cheekError: null,
     axes: [],
     calibrationSwap: { count: 0, slot: null, restored: false },
     eyelidReset: false,
@@ -46,7 +49,8 @@ const slotStats: SlotStats = {
     inputHz: 30,
     processedHz: 24,
     dropped: 0,
-    gazeRefused: null
+    gazeRefused: null,
+    cheekRuns: null
 }
 const stats: TrackingStats = { eye: slotStats, face: slotStats }
 
@@ -164,6 +168,35 @@ describe('TrackingStore actions', () => {
         expect(store.state).toBe(state)
         expect(store.error).toBeNull()
         expect(store.errorSlot).toBeNull()
+    })
+})
+
+describe('TrackingStore.selectCheekModel', () => {
+    beforeEach(() => {
+        vi.mocked(selectCheekModel).mockReset()
+    })
+
+    // Property: the choice reaches the backend, and its new state is kept.
+    it('sends the choice and takes the returned state', async () => {
+        const store = new TrackingStore()
+        const chosen = { ...state, cheekModelId: 'model2' }
+
+        vi.mocked(selectCheekModel).mockResolvedValueOnce(chosen)
+        await store.selectCheekModel('model2')
+
+        expect(selectCheekModel).toHaveBeenCalledWith('model2')
+        expect(store.state).toBe(chosen)
+    })
+
+    // Property: a refused choice shows in the face group, since that is where it is made.
+    it('shows a refused choice in the face group', async () => {
+        const store = new TrackingStore()
+
+        vi.mocked(selectCheekModel).mockRejectedValueOnce("the cheek puff model can't be the face model itself")
+        await store.selectCheekModel('model1')
+
+        expect(store.error).toBe("the cheek puff model can't be the face model itself")
+        expect(store.errorSlot).toBe('face')
     })
 })
 

@@ -252,6 +252,7 @@ fn face_model() -> LoadRequest {
         bytes: Arc::from(fs::read(path).unwrap()),
         provider: Provider::Cpu,
         cpu_threads: 1,
+        cheek: None,
     }
 }
 

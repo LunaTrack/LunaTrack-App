@@ -65,6 +65,7 @@ const freshSlot = (): SlotView => ({
 export function createTrackingHandlers(): Record<string, (args: Args) => unknown> {
     let models: ModelInfo[] = []
     let slots: Record<TrackingSlot, SlotView> = { eye: freshSlot(), face: freshSlot() }
+    let cheekModelId: string | null = null
     let counter = 0
     let swap: CalibrationSwap = { count: 0, slot: null, restored: false }
     let output: OutputSettings = { enabled: false, host: '127.0.0.1', port: 8888, prefix: '' }
@@ -122,6 +123,8 @@ export function createTrackingHandlers(): Record<string, (args: Args) => unknown
         models: [...models],
         eye: { ...slots.eye },
         face: { ...slots.face },
+        cheekModelId,
+        cheekError: null,
         axes: axesRows(),
         calibrationSwap: { ...swap },
         eyelidReset: false,
@@ -176,6 +179,9 @@ export function createTrackingHandlers(): Record<string, (args: Args) => unknown
         }
         usedKinds[slot].add(model.kind)
 
+        // The face slot's own model can't be its cheek puff model too
+        if (id === cheekModelId) cheekModelId = null
+
         slots[slot] = { ...slots[slot], modelId: id }
         load(slot)
     }
@@ -192,10 +198,12 @@ export function createTrackingHandlers(): Record<string, (args: Args) => unknown
                 inputHz: 30,
                 processedHz: 24.6,
                 dropped: 3,
-                gazeRefused: 0.04
+                gazeRefused: 0.04,
+                cheekRuns: null
             }
+            const cheekRuns = cheekModelId === null ? null : 0.02
 
-            return { eye: slotStats, face: { ...slotStats, processedHz: 18.2, dropped: 0, gazeRefused: null } }
+            return { eye: slotStats, face: { ...slotStats, processedHz: 18.2, dropped: 0, gazeRefused: null, cheekRuns } }
         },
         import_model: args => {
             const kind = args.kind as ModelKind
@@ -225,11 +233,27 @@ export function createTrackingHandlers(): Record<string, (args: Args) => unknown
             for (const slot of ['eye', 'face'] as TrackingSlot[]) {
                 if (slots[slot].modelId === id) select(slot, null)
             }
+            if (cheekModelId === id) cheekModelId = null
 
             return view()
         },
         select_model: args => {
             select(args.slot as TrackingSlot, (args.id as string | null) ?? null)
+
+            return view()
+        },
+        select_cheek_model: args => {
+            const id = (args.id as string | null) ?? null
+            const model = models.find(candidate => candidate.id === id)
+
+            if (id !== null) {
+                if (!model) throw 'this model no longer exists'
+                if (slotOfKind(model.kind) !== 'face') throw "this model can't run in that slot"
+                if (slots.face.modelId === id) throw "the cheek puff model can't be the face model itself"
+            }
+
+            cheekModelId = id
+            if (slots.face.modelId !== null) load('face')
 
             return view()
         },
