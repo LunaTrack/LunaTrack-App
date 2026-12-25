@@ -151,26 +151,31 @@ Same recordings and same splits, with a penalty of 1e-5 to 1e-4 (on the 1280 fea
   again from rest and the full pose alone, without the model's own weights. While talking it followed the model's
   own value only loosely (correlation 0.57). So a half-strength pose should be recorded too.
 
-**One fix for everyone doesn't follow from this.** Could the two cheek puff rows be changed once, in the model file, for all
-users? Changing only those rows leaves the other 43 outputs exactly as they were, and two-sided puffs still read 0.93 on
-the user. But the new weights are tied to the face they were fitted on. Test: 24 rendered people (random heads, close
-LED light, the camera's view), each with a one-sided puff in two styles (cheek only, as in the VRCFaceTracking manual,
-and with the mouth pushed away, as in the recordings), and with other poses. Penalties 1e-5 and 1e-4:
+**Why the model misses one cheek.** The last layer is linear, so its score can be split exactly by where in the picture it
+comes from. From rest (-9) to a two-sided puff (+2.5), `CheekPuffLeft` gains about 11.5: +6 from its own half of the
+picture and +5.5 from the **other** half. The same holds for `CheekPuffRight`. With one cheek puffed, its own half still
+gives about +3, the other half mostly takes some away, and the score stays far below zero. So the features do hold each
+side, and the last layer adds both sides up for each output. It can't do otherwise: the features are averaged over
+the whole picture before it, which drops the place.
 
-| Weights fitted on | Tested on | Puffed cheek over 0.5 | Mouth sideways, no puff, read as a puff (over 0.2) |
-|---|---|---|---|
-| The user | 24 rendered people | 6 to 38% | 25 to 46% |
-| The user, plus other poses of 12 rendered people | the other 12 | 0% | 0% |
-| 12 rendered people | the other 12 | 67 to 88% | 42 to 67% |
-| 24 rendered people | the user | wrong cheek, or nothing | not recorded |
+**A fix without fitting: each cheek looks at its own half.** For the two cheek puff outputs only, the features are averaged
+over the picture's half with that cheek. Babble's weights stay as they are, and one number is added to both scores
+(+5.4, chosen on wearing 1). The other 43 outputs are identical. It fits in the ONNX file, so the app needs no change.
 
-- **Likely reason:** the new model reads a one-sided puff as "mouth to the other side" (0.65 to 0.80 on the user). Its
-  features hardly separate the two, so the last layer alone can't. That has to be trained into the whole model.
-- **The pictures aren't to blame alone:** the previous model ranks the puffed side above the other poses 96% of the time on
-  the same pictures.
-- **Limits:** rendered faces, and the new model reads even their two-sided puffs weakly (0.06). It shows that a general fix
-  can't be assumed, not that it's impossible.
-- **For a personal fit too:** record the mouth moved to each side without a puff. The user's recordings don't have it.
+| | Left puffed | Right puffed | Both puffed | Other poses and talking, over 0.2 |
+|---|---|---|---|---|
+| Wearing 2, not used for the number | 0.92 / 0.00 | 0.00 / 0.82 | 1.00 / 1.00 | 0 to 0.6%, pout 4.8% |
+
+- **It holds** for mirrored pictures, brightness from 50 to 130%, 8° of roll and 15 px up or down.
+- **The face has to be centred.** 15 px sideways gives 10 to 23% false puffs, 30 px nearly always one.
+- **Open: the mouth moved sideways without a puff.** On rendered people it reads as a puff of the other cheek (0.9). There is no
+  real recording of it yet, and this decides whether the fix is usable.
+- **The number's margin is small.** Chosen on wearing 2 instead (+6.2), 36% of the pout frames read as a puff.
+
+**Weights fitted on one person don't show anything about others.** The user's weights found 6 to 38% of the puffs of 24
+rendered people. But those pictures are a poor test: the unchanged model hardly reads even their two-sided puffs (0.06),
+and skin, light and angle differ from the real camera. The own-half fix does read them (0.94 to 0.99 for one cheek), but a
+rendered face at rest already gives 0.15. Only recordings of other people can settle this.
 
 **What the second model costs,** measured with the `bench` example on a file that holds both models:
 
