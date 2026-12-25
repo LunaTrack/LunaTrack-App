@@ -158,9 +158,10 @@ gives about +3, the other half mostly takes some away, and the score stays far b
 side, and the last layer adds both sides up for each output. It can't do otherwise: the features are averaged over
 the whole picture before it, which drops the place.
 
-**Tried and dropped: each cheek looks at its own half.** No fitting is needed for this one. For the two cheek puff outputs only, the features are averaged
-over the picture's half with that cheek. Babble's weights stay as they are, and one number is added to both scores
-(+5.4, chosen on wearing 1). The other 43 outputs are identical. It fits in the ONNX file, so the app needs no change.
+**Tried and dropped: each cheek looks at its own half.** No fitting is needed for this one. For the two cheek puff outputs
+only, the features are averaged over the picture's half with that cheek. Babble's weights stay as they are, and one
+number is added to both scores (+5.4, chosen on wearing 1). The other 43 outputs are identical. It fits in the ONNX
+file, so the app needs no change.
 
 | | Left puffed | Right puffed | Both puffed | Other poses and talking, over 0.2 |
 |---|---|---|---|---|
@@ -191,8 +192,10 @@ time). Medians of the wrongly read cheek, and of the puffed cheek in the same re
 
 - **The features do tell the two apart** on this face; the model's own cheek weights don't. So a personal fit works, but only
   with the sideways mouth among its counterexamples.
-- **The puffs in the last two rows are from a wearing the fit didn't see.** The sideways mouth in the last row isn't: it's the
-  second half of the same hold, which is kind to the fit. A sideways mouth from another wearing is still untested.
+- **How far this was unseen:** no fit in the table saw a puff of wearing 3. The last row's fit did see its sideways mouth, and is
+  scored on the second half of the same hold, which is kind to it. A sideways mouth from an unseen wearing is untested.
+- **The other way round,** fitted on wearing 3 and the third recording, the puffed cheek reads 0.76 to 0.99 on wearings 1 and 2, the
+  other cheek at most 0.09, and 0 to 0.2% of the talking is over 0.2.
 - **Jaw to one side and one-sided smiles** stay at 0.18 or below with the own-half fix, and at 0.11 or below in the last row.
 
 **What the second model costs,** measured with the `bench` example on a file that holds both models:
