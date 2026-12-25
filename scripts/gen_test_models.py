@@ -239,6 +239,8 @@ def custom_operator() -> None:
 
 def main() -> None:
     first_pixels("face", [1, 1, 224, 224], 45)
+    first_pixels("face_240", [1, 1, 240, 240], 45)
+    first_pixels("face_wrong_side", [1, 1, 256, 256], 45)
     first_pixels("leap", [1, 1, 112, 112], 14)
     first_pixels(
         "next",

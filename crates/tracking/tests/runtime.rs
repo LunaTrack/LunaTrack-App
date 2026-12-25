@@ -33,6 +33,7 @@ fn ramp(len: usize) -> Vec<f32> {
 fn cpu_runs_every_model_shape() {
     for (name, shape, outputs) in [
         ("face", [1, 1, 224, 224], 45),
+        ("face_240", [1, 1, 240, 240], 45),
         ("leap", [1, 1, 112, 112], 14),
         ("next", [1, 6, 64, 64], 12),
     ] {
