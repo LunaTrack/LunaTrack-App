@@ -308,12 +308,12 @@ mod tests {
         assert_eq!(out.iter().filter(|value| **value != 0.0).count(), 1);
     }
 
-    // The sizes NEXT uses don't divide 224 evenly, and must stay inside the frame.
+    // The models' other sizes, smaller or larger than 224, must stay inside the frame.
     #[test]
     fn other_sizes_stay_in_range() {
         let src = Box::new([255; FRAME_PIXELS]);
 
-        for side in [160, 128, 96, 64] {
+        for side in [240, 160, 128, 96, 64] {
             let resizer = Resizer::new(side);
             let mut out = vec![0.0; side * side];
             resizer.resize(&src, 1.0, &mut out);

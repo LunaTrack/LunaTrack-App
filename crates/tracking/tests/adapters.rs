@@ -155,6 +155,55 @@ fn every_face_row_maps_to_its_output() {
     assert_eq!(face.len(), face_rows);
 }
 
+// The newer face model reads 240 x 240, so the frame is enlarged to that before it runs.
+#[test]
+fn face_240_model_gets_an_enlarged_frame() {
+    let frame = ramp();
+    let values = run(ModelKind::BabbleFace, "face_240", &face_input(&frame));
+    let face = frame_of(&values, CameraRole::Face).expect("face values");
+
+    // The ramp rises by 5 a pixel, so an enlarged pixel is 5 times its place in the frame.
+    let output = |index: usize| {
+        let position = ((index as f32 + 0.5) * 224.0 / 240.0 - 0.5).max(0.0);
+
+        position * 5.0 / 255.0
+    };
+
+    let mut face_rows = 0;
+    for def in AXES {
+        let AxisSource::Face(source) = def.source else {
+            continue;
+        };
+
+        let expected = match source {
+            FaceValue::Output(index) => output(index),
+            FaceValue::Difference { positive, negative } => output(positive) - output(negative),
+        };
+
+        assert_close(
+            face.get(&AxisKey::new(def.item, def.side, def.axis)),
+            expected,
+            1e-4,
+            def.item,
+        );
+        face_rows += 1;
+    }
+
+    assert_eq!(face.len(), face_rows);
+}
+
+// Another input size means another model, even with the right number of outputs.
+#[test]
+fn face_model_of_another_size_is_refused() {
+    let session = ModelSession::from_memory(&fixture("face_wrong_side"), CPU).unwrap();
+
+    let Err(RuntimeError::Unsupported(message)) = create(ModelKind::BabbleFace, &session) else {
+        panic!("a 256 x 256 face model was accepted");
+    };
+
+    assert!(message.contains("256 x 256"), "{message}");
+}
+
 // A face camera with no new frame gives no values, so the engine keeps the old ones.
 #[test]
 fn face_without_new_frame_reports_nothing() {

@@ -35,8 +35,8 @@ fn find(dirs: &[PathBuf], name: &str) -> Option<PathBuf> {
         .find(|path| path.is_file())
 }
 
-/// Every `NEXT*.onnx` directly in the folders, sorted.
-fn find_next(dirs: &[PathBuf]) -> Vec<PathBuf> {
+/// Every `<prefix>*.onnx` directly in the folders, sorted.
+fn find_all(dirs: &[PathBuf], prefix: &str) -> Vec<PathBuf> {
     let mut found = Vec::new();
 
     for dir in dirs {
@@ -48,7 +48,7 @@ fn find_next(dirs: &[PathBuf]) -> Vec<PathBuf> {
             let name = entry.file_name();
             let name = name.to_string_lossy();
 
-            if name.starts_with("NEXT") && name.ends_with(".onnx") {
+            if name.starts_with(prefix) && name.ends_with(".onnx") {
                 found.push(entry.path());
             }
         }
@@ -135,9 +135,10 @@ fn check_values(kind: ModelKind, out: &[CameraValues]) -> (f32, f32) {
     (min, max)
 }
 
-// The face model runs on a noise frame and every value it reports is finite and in range.
+// Every face model, of either input size, runs on a noise frame and every value it
+// reports is finite and in range.
 #[test]
-fn babble_face_model_runs() {
+fn babble_face_models_run() {
     init();
 
     let Some(dirs) = model_dirs() else {
@@ -145,15 +146,21 @@ fn babble_face_model_runs() {
         return;
     };
 
-    let path = find(&dirs, "faceModel.onnx")
-        .unwrap_or_else(|| panic!("faceModel.onnx is not in LUNATRACK_MODEL_DIR"));
-    println!("faceModel.onnx: {}", path.display());
+    let files = find_all(&dirs, "faceModel");
+    assert!(
+        !files.is_empty(),
+        "no faceModel*.onnx is in LUNATRACK_MODEL_DIR"
+    );
 
-    let out = run_model(ModelKind::BabbleFace, &path)
-        .unwrap_or_else(|error| panic!("faceModel.onnx refused: {error}"));
-    let (min, max) = check_values(ModelKind::BabbleFace, &out);
+    for path in &files {
+        println!("{}", path.display());
 
-    println!("faceModel.onnx: min {min:.4}, max {max:.4}");
+        let out = run_model(ModelKind::BabbleFace, path)
+            .unwrap_or_else(|error| panic!("{} refused: {error}", path.display()));
+        let (min, max) = check_values(ModelKind::BabbleFace, &out);
+
+        println!("{}: min {min:.4}, max {max:.4}", path.display());
+    }
 }
 
 // The LEAP model runs on both eyes and every value it reports is finite and in range.
@@ -198,7 +205,7 @@ fn next_models_run() {
         return;
     };
 
-    let files = find_next(&dirs);
+    let files = find_all(&dirs, "NEXT");
     assert!(!files.is_empty(), "no NEXT*.onnx is in LUNATRACK_MODEL_DIR");
 
     let mut loaded = 0;
