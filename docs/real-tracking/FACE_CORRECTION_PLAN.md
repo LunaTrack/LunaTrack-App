@@ -151,6 +151,27 @@ Same recordings and same splits, with a penalty of 1e-5 to 1e-4 (on the 1280 fea
   again from rest and the full pose alone, without the model's own weights. While talking it followed the model's
   own value only loosely (correlation 0.57). So a half-strength pose should be recorded too.
 
+**One fix for everyone doesn't follow from this.** Could the two cheek puff rows be changed once, in the model file, for all
+users? Changing only those rows leaves the other 43 outputs exactly as they were, and two-sided puffs still read 0.93 on
+the user. But the new weights are tied to the face they were fitted on. Test: 24 rendered people (random heads, close
+LED light, the camera's view), each with a one-sided puff in two styles (cheek only, as in the VRCFaceTracking manual,
+and with the mouth pushed away, as in the recordings), and with other poses. Penalties 1e-5 and 1e-4:
+
+| Weights fitted on | Tested on | Puffed cheek over 0.5 | Mouth sideways, no puff, read as a puff (over 0.2) |
+|---|---|---|---|
+| The user | 24 rendered people | 6 to 38% | 25 to 46% |
+| The user, plus other poses of 12 rendered people | the other 12 | 0% | 0% |
+| 12 rendered people | the other 12 | 67 to 88% | 42 to 67% |
+| 24 rendered people | the user | wrong cheek, or nothing | not recorded |
+
+- **Likely reason:** the new model reads a one-sided puff as "mouth to the other side" (0.65 to 0.80 on the user). Its
+  features hardly separate the two, so the last layer alone can't. That has to be trained into the whole model.
+- **The pictures aren't to blame alone:** the previous model ranks the puffed side above the other poses 96% of the time on
+  the same pictures.
+- **Limits:** rendered faces, and the new model reads even their two-sided puffs weakly (0.06). It shows that a general fix
+  can't be assumed, not that it's impossible.
+- **For a personal fit too:** record the mouth moved to each side without a puff. The user's recordings don't have it.
+
 **What the second model costs,** measured with the `bench` example on a file that holds both models:
 
 | | New model alone | Both |
@@ -194,7 +215,8 @@ Same recordings and same splits, with a penalty of 1e-5 to 1e-4 (on the 1280 fea
 
 ### F4. Capture and storage
 - **Guided capture:** per pose a 2 s lead-in that isn't used, then a 3 s hold. Poses for cheek puff: rest, then
-  left, right and both at half and full strength; then smile, pucker, open jaw and a little talking as counterexamples,
+  left, right and both at half and full strength; then the mouth moved to each side, smile, pucker, open jaw and a little
+  talking as counterexamples,
   where the model's own value is the target.
 - **Storage:** one file per take in the state folder, with the model's SHA-256, the camera's crop and capture settings,
   the features, the outputs and the labels, and pictures if the user decides so. The fit's weights go in a file of their own.
