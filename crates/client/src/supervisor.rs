@@ -507,6 +507,9 @@ fn note_takeover(inner: &Inner) {
 
         session.takeover_noted = true;
 
+        // Whoever uses the device now decides about its capture.
+        session.resume.cancel();
+
         id
     };
 

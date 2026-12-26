@@ -660,7 +660,7 @@ impl CaptureProfiles {
         round: u64,
     ) -> bool {
         if self.sync(client, device).await {
-            self.save_after_push(client);
+            self.after_push(client).await;
 
             return true;
         }
@@ -680,7 +680,7 @@ impl CaptureProfiles {
                 }
 
                 if profiles.sync(&client, &device).await {
-                    profiles.save_after_push(&client);
+                    profiles.after_push(&client).await;
 
                     return;
                 }
@@ -700,6 +700,17 @@ impl CaptureProfiles {
         let state = lock(&self.state);
 
         (state.device.as_deref() == Some(device)).then_some(state.round)
+    }
+
+    /// What follows a push that worked. The device has its settings and its
+    /// AG32 is up, so capture that a short loss of power ended can go on.
+    async fn after_push(self: &Arc<Self>, client: &Arc<Client>) {
+        self.save_after_push(client);
+
+        let _gate = self.gate.read().await;
+        if let Err(error) = client.resume_capture().await {
+            tracing::warn!(%error, "capture did not go on after the loss of power");
+        }
     }
 
     /// A push may change what the device should keep: with automatic saving on,

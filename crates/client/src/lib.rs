@@ -28,6 +28,7 @@ mod encryption;
 mod firmware;
 mod packets;
 mod receiver;
+mod resume;
 mod stored_logs;
 mod supervisor;
 mod update;

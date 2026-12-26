@@ -40,6 +40,11 @@ pub struct Timing {
 
     /// Interval of the INFO capture summary in the log while capturing.
     pub summary_interval_ms: u64,
+
+    /// Longest time a device may be without power for capture to go on by
+    /// itself afterwards. Plugging in a charger takes a second or two; a
+    /// device that was off for longer was switched off.
+    pub resume_max_off_ms: u64,
 }
 
 impl Default for Timing {
@@ -52,6 +57,7 @@ impl Default for Timing {
             discovery_wait_ms: 3000,
             stats_interval_ms: 100,
             summary_interval_ms: 10_000,
+            resume_max_off_ms: 10_000,
         }
     }
 }

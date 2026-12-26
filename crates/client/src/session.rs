@@ -48,6 +48,7 @@ use crate::events::{
 use crate::firmware;
 use crate::receiver::DataReceiver;
 use crate::registry::{KnownDevice, Registry, format_device_id};
+use crate::resume::{CaptureResume, LossCheck};
 use crate::stored_logs::{self, AreaKey, JoinedLine, LineJoiner, PushCollector, PushedArea};
 use crate::supervisor;
 use crate::util::{Shutdown, ShutdownTrigger, lock, truncate_utf8, unix_ms};
@@ -148,6 +149,9 @@ pub(crate) struct SessionData {
     /// When an event last told about each camera. A `STATUS` answer can be
     /// older than that, so it is not believed for a while.
     pub camera_events: [Option<Instant>; CAMERAS],
+
+    /// Whether capture goes on after the device lost its power during it.
+    pub resume: CaptureResume,
 }
 
 /// How a `PONG` compares with the epoch the client follows.
@@ -294,6 +298,7 @@ impl Client {
                 auto_connect_held: false,
                 cameras_out: [None; CAMERAS],
                 camera_events: [None; CAMERAS],
+                resume: CaptureResume::default(),
             }),
             events: broadcast::channel(EVENT_CAPACITY).0,
             published: Mutex::new(Published::default()),
@@ -521,12 +526,28 @@ impl Client {
         self.inner.change_capture(RequestKind::Start).await
     }
 
-    /// Stops capture.
+    /// Stops capture. It does not go on by itself afterwards, even when the
+    /// device is lost before it answers.
     pub async fn stop_capture(&self) -> Result<(), ClientError> {
-        self.inner
-            .change_capture(RequestKind::Stop)
-            .await
-            .map(|_| ())
+        lock(&self.inner.session).resume.cancel();
+        let result = self.inner.change_capture(RequestKind::Stop).await;
+
+        // An automatic restart may have started an epoch in the meantime.
+        lock(&self.inner.session).resume.cancel();
+
+        result.map(|_| ())
+    }
+
+    /// Starts capture again if the device lost its power for a moment during
+    /// it, and returns the new epoch. `None` when capture stays as it is: there
+    /// was no such loss, or the device was off for longer than
+    /// [`Timing::resume_max_off_ms`](crate::config::Timing::resume_max_off_ms),
+    /// did not restart, or loses its power again and again.
+    ///
+    /// Call it after a reconnect, once the device has its settings. A loss is
+    /// decided about once.
+    pub async fn resume_capture(&self) -> Result<Option<u16>, ClientError> {
+        self.inner.resume_capture().await
     }
 
     /// Restarts capture and returns the new epoch.
@@ -1220,6 +1241,9 @@ impl Inner {
             let applied = live && session.generation == generation;
             if applied {
                 session.state = SessionState::Connected { capture, epoch };
+                if epoch.is_some() {
+                    session.resume.capturing(Instant::now());
+                }
             }
             applied
         };
@@ -1313,6 +1337,9 @@ impl Inner {
                     active.conn = None;
                     lost = Some(active.device_id);
                 }
+                if let Some(device_id) = lost {
+                    session.resume.lost(device_id);
+                }
             }
             lost
         };
@@ -1361,6 +1388,7 @@ impl Inner {
             }
             if let Some(rtt) = rtt {
                 session.rtt_ms = Some(rtt.as_secs_f32() * 1000.0);
+                session.resume.heard(Instant::now());
             }
 
             match &mut session.state {
@@ -1456,6 +1484,7 @@ impl Inner {
             );
             self.receiver.stop();
             self.set_connected(generation, CaptureView::Stopped, None);
+            lock(&self.session).resume.cancel();
         }
     }
 
@@ -1674,6 +1703,7 @@ impl Inner {
                 epoch: None,
             };
             session.takeover_noted = false;
+            session.resume.connected(device_id, Instant::now());
 
             (session.generation, back_online)
         };
@@ -1813,6 +1843,7 @@ impl Inner {
             session.active = None;
             session.rtt_ms = None;
             session.state = self.idle_state();
+            session.resume.cancel();
         }
 
         match device_id {
@@ -1911,6 +1942,7 @@ impl Inner {
             // boot repeats its epochs under the connection's data key.
             DeviceAction::RebootAg32 => {
                 self.receiver.stop();
+                lock(&self.session).resume.cancel();
 
                 let encrypted = lock(&self.session)
                     .active
@@ -2471,6 +2503,78 @@ impl Inner {
 
             (_, other) => Err(request_error(other)),
         }
+    }
+
+    /// Starts capture again after the device lost its power for a moment.
+    async fn resume_capture(&self) -> Result<Option<u16>, ClientError> {
+        if !lock(&self.session).resume.is_pending() {
+            return Ok(None);
+        }
+
+        let acked = self.request_ack(RequestKind::DeviceInfo).await?;
+        let info = decoded("DEVICE_INFO", DeviceInfo::decode(&acked.bytes))?;
+
+        let check = {
+            let mut session = lock(&self.session);
+            if session.generation != acked.generation {
+                return Err(ClientError::Disconnected);
+            }
+
+            session.resume.check(
+                Duration::from_secs(info.uptime_s.into()),
+                ms(self.config.timing.resume_max_off_ms),
+                Instant::now(),
+            )
+        };
+        let off = match check {
+            Some(LossCheck::Interrupted(off)) => off,
+
+            Some(LossCheck::SwitchedOff(off)) => {
+                self.log(
+                    LogLevel::Info,
+                    format!(
+                        "device was off for about {} s; capture stays stopped",
+                        off.as_secs()
+                    ),
+                );
+                return Ok(None);
+            }
+            Some(LossCheck::TooOften) => {
+                self.log(
+                    LogLevel::Warn,
+                    "device keeps losing power during capture; capture stays stopped",
+                );
+                return Ok(None);
+            }
+            Some(LossCheck::NotRestarted) | None => return Ok(None),
+        };
+
+        self.refresh_cameras().await;
+        let guard = self.control.lock_state().await;
+
+        // The user may have started capture while we waited for the lock.
+        let still_stopped = {
+            let session = lock(&self.session);
+            session.generation == acked.generation
+                && matches!(session.state, SessionState::Connected { epoch: None, .. })
+        };
+        if !still_stopped {
+            return Ok(None);
+        }
+
+        let epoch = self
+            .change_capture_locked(&guard, &acked.conn, acked.generation, RequestKind::Start)
+            .await?;
+        lock(&self.session).resume.resumed(Instant::now());
+        self.log(
+            LogLevel::Info,
+            format!(
+                "device lost power for about {} s; capture goes on",
+                off.as_secs()
+            ),
+        );
+
+        Ok(Some(epoch))
     }
 
     /// Runs a capture `SET` between a `STOP` and a `START`, holding the state

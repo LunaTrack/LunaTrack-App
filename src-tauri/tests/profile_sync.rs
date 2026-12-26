@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use client::{Client, ClientConfig, SessionState, Timing, format_device_id};
-use lunatrack_lib::profile::{CaptureProfiles, DeviceCopy, ProfileBook, SyncPhase, read_all};
+use lunatrack_lib::profile::{self, CaptureProfiles, DeviceCopy, ProfileBook, SyncPhase, read_all};
 use lunatrack_lib::settings::CameraCrop;
 use protocol::{ConfigEntry, ConfigOp, Configure, TARGET_GLOBAL, capture_param as cp};
 use sim::{FaultConfig, SimConfig, SimHandle, Simulator};
@@ -43,19 +43,33 @@ fn free_port() -> u16 {
     socket.local_addr().expect("addr").port()
 }
 
-/// A simulator and a client paired and connected to it.
-async fn connected_pair(dir: &TempDir) -> (SimHandle, Client) {
-    let port = free_port();
-    let sim = Simulator::spawn(SimConfig {
-        control_bind: "127.0.0.1:0".parse().expect("address"),
+/// A simulator at `control` that announces itself to `port`. It keeps its
+/// sessions in `dir`, so a second one there is the same device after a restart.
+fn start_sim(dir: &TempDir, port: u16, control: SocketAddr) -> SimHandle {
+    Simulator::spawn(SimConfig {
+        control_bind: control,
         discovery_target: SocketAddr::from(([127, 0, 0, 1], port)),
         discovery_interval_ms: 200,
+        session_store: Some(dir.0.join("sim-sessions.json")),
         command_delay_ms: 5,
         idle_timeout_ms: 1500,
         fps: Some(20.0),
         ..SimConfig::default()
     })
-    .expect("spawn simulator");
+    .expect("spawn simulator")
+}
+
+/// A simulator and a client paired and connected to it.
+async fn connected_pair(dir: &TempDir) -> (SimHandle, Client) {
+    let (sim, client, _) = connected_on_port(dir).await;
+
+    (sim, client)
+}
+
+/// [`connected_pair`] with the discovery port, for starting the device again.
+async fn connected_on_port(dir: &TempDir) -> (SimHandle, Client, u16) {
+    let port = free_port();
+    let sim = start_sim(dir, port, "127.0.0.1:0".parse().expect("address"));
 
     let client = Client::start(ClientConfig {
         discovery_bind: SocketAddr::from(([127, 0, 0, 1], port)),
@@ -97,7 +111,7 @@ async fn connected_pair(dir: &TempDir) -> (SimHandle, Client) {
         SessionState::Connected { .. }
     ));
 
-    (sim, client)
+    (sim, client, port)
 }
 
 async fn set(client: &Client, entries: Vec<ConfigEntry>) -> Configure {
@@ -421,4 +435,47 @@ async fn a_test_pattern_is_neither_saved_nor_kept_on_the_next_connection() {
     profiles.begin(&device);
     assert!(profiles.sync(&client, &device).await);
     assert_eq!(read_all(&client).await.expect("read")[&pattern], 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn capture_goes_on_with_the_profile_after_a_short_loss_of_power() {
+    // Property: after a moment without power the app pushes the profile first
+    // and then starts capture, once, without anybody asking for it.
+    let dir = TempDir::new("profile-resume");
+    let (sim, client, port) = connected_on_port(&dir).await;
+    let addr = sim.control_addr();
+    let client = Arc::new(client);
+    let device = client.session().device_id.expect("device id");
+    let profiles = Arc::new(CaptureProfiles::new(&dir.0));
+
+    let round = profiles.begin(&device);
+    assert!(profiles.push_begun(&client, &device, round).await);
+    let reply = set(&client, vec![ConfigEntry::numeric(cp::ROI_SCALE, 2, 1)]).await;
+    assert!(profiles.adopt_reply(&reply.entries));
+
+    profile::watch(Arc::clone(&client), Arc::clone(&profiles));
+    client.start_capture().await.expect("start capture");
+
+    // The new simulator has lost the setting, which needs capture stopped.
+    sim.shutdown();
+    wait_for("the loss", LIMIT, || {
+        client.session().state == SessionState::Offline
+    })
+    .await;
+    let again = start_sim(&dir, port, addr);
+
+    wait_for("capture going on", Duration::from_secs(20), || {
+        matches!(
+            client.session().state,
+            SessionState::Connected { epoch: Some(_), .. }
+        )
+    })
+    .await;
+
+    assert_eq!(profiles.view().sync, SyncPhase::Synced);
+    assert_eq!(
+        read_all(&client).await.expect("read")[&(cp::ROI_SCALE, 2)],
+        1
+    );
+    assert_eq!(again.stats().epoch, 1, "one START, after the push");
 }
