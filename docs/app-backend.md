@@ -85,6 +85,7 @@ Ports are the only addresses that come from configuration. The spec ports are th
 | `discovery_wait_ms` | `3000` | How long a handshake waits for a usable `DISCOVERY`. |
 | `stats_interval_ms` | `100` | Interval of `Stats` events. The loop clamps it to at least 10 ms. |
 | `summary_interval_ms` | `10000` | Interval of the INFO capture summary in the log while capturing (section 11.6). Clamped to at least 10 ms. |
+| `resume_max_off_ms` | `10000` | Longest time without power after which capture goes on by itself (section 7.4). |
 
 ### 3.3 What is configurable
 
@@ -473,6 +474,24 @@ TakenOver --connect() succeeds--> Connected
 4. `recover` retries `RESTART` under the state lock. On `EPOCH_STARTED` it sets `Connected { Running, new epoch }` and starts the receiver on that epoch. Failures are logged and retried after a pause of 250 ms, doubling up to 5 s. The loop ends when the state is no longer `Recovering`, the generation changed, the connection is gone, or the reply is `Disconnected`.
 
 A user's `start`, `stop` or `restart` while recovering is serialized behind the same state lock. It is not rejected (section 14). A successful answer ends the recovery.
+
+#### After a loss of power (`resume.rs`)
+
+Plugging a charger in or out can take the device's power away for a moment. It restarts with capture stopped, and the client reconnects by itself. `Client::resume_capture()` then decides whether capture goes on. A device switched off by hand looks the same to the PC, so the time without power decides:
+
+`time without power = now - last answer before the loss - uptime (DEVICE_INFO)`
+
+The boot, the Wi-Fi and the reconnect are part of the uptime, so a slow reconnect does not count. The result is up to about 2 s too long, because the uptime comes in whole seconds and the device is heard once a second.
+
+Capture starts again when all of this holds:
+
+- The connection was lost while this client followed an epoch or was recovering one.
+- The device restarted: its uptime does not reach back to the last answer. A lost connection alone does not count.
+- It was without power for at most `resume_max_off_ms`.
+- Since then nobody called `stop_capture` or `disconnect`, also while offline, and no other PC held the device.
+- Capture went on by itself fewer than 3 times in the last 5 minutes. A supply that cannot carry capture would otherwise restart the device for ever.
+
+A loss is decided about once. Power that goes away again before the decision keeps the wish, and the time counts from the last answer. The client only decides when asked: the app calls `resume_capture` after the profile push (section 11.7), because the device has lost its unsaved settings and refuses requests until its AG32 is up. A restart by `reboot()` during capture follows the same rules. Nothing is stored, so a restart of the app forgets the loss.
 
 ### 7.5 The early-record stash
 
@@ -868,6 +887,7 @@ The PC owns the capture domain (`profile.rs`). `capture_profiles.json` in the st
 - **Push.** `profile::watch` follows the client's events. A session that becomes connected to a device, and `AG32_REBOOTED` (the AG32 is back on the device's saved values), start a push: four wildcard `GET`s, then one `SET` per target that differs, globals first. The crop window goes as its triple and `FPS_UNLOCK` with `FPS_TARGET`, in the order the device checks them. Values that need capture stopped, or the window, go through `set_capture_restarting` if capture runs. A value refused with `INVALID_PARAM` or `DENIED` is dropped and the rest sent again; `FAILED`, `INVALID_STATE`, a timeout or a lost connection end the push as `failed`. The profile keeps what this PC wants even where the device runs another value: the device limits a manual exposure to the frame length, and taking the limited value would lose the user's once turbo mode is off. Only refused values and parameters the profile lacks are taken from the device, so a device without a profile gives all its values to a new one, and nothing is sent. A test pattern left on is switched off.
 - **Gate.** A `tokio::sync::RwLock` is held for writing by a push and a save, and for reading by `start_capture`, `restart_capture`, capture `set_config` and `set_capture_restarting`. Capture cannot start before the push, and no change lands in its middle. A `GET` between the push's read and its `SET`s from another connection is not covered; another connection would also raise `CONFIG_CHANGED`.
 - **Retries.** A failed push is tried again after 2, 4 and 8 s, then every 15 s, until it works, the device disconnects or another push begins (`push_begun`). The device refuses settings while its AG32 starts, which no event ends on the first start, and for about a minute after a firmware update. The phase stays `failed` during a retry, so the UI does not flicker.
+- **Capture after a loss of power.** A push that worked is followed by `Client::resume_capture` (section 7.4), under the gate like any start. The device then runs the profile from the first frame.
 - **Changes.** Every capture `SET` reply of this PC goes into the profile while a device is connected, also before the push and after a failed one: the user changed the value, and the next push then sends it instead of undoing it.
 - **Saving on the device.** `save_capture_profile` pushes what differs, `SAVE`s the domain and records the profile as the device's copy. While a camera shows its test pattern, it names the profile's values in the `SAVE` instead, so the pattern does not become a boot default. The protocol cannot read the saved profile, so `deviceCopy` is what this PC knows: another PC's save or a factory reset elsewhere are not seen, and the UI therefore offers the save even when the copy counts as the same. With `autoSave` the save follows 3 s after the last change and after a push that left the copy different.
 - **Crops.** Once a push has ended, whether it worked or not, and before the UI hears of it, the crops kept for the device replace the current ones (`set_ui_settings`); a device without any takes the current ones. Later crop changes go into the connected device's profile.
@@ -969,6 +989,8 @@ Counted from the sources (`#[test]` and `#[tokio::test]`).
 | `crates/client/tests/liveness.rs` | 12 | A silent device goes offline and reconnects by itself. A second client takes over with `takeover`, and the first ends in `TakenOver` naming it and does not steal it back. A second instance sharing the discovery port and state directory is not taken over by auto-connect, and a manual connect with the shared session reclaims the device (the first instance ends in `TakenOver { by: null }`). Without `takeover` a second PC gets `InUse` naming the holder, and the device list shows it. `disconnect` and `shutdown` free the device within a second, and `disconnect` is not held up by a slow pending `START`. A taken-over client keeps the device listed, is refused naming the new holder, and takes it back with `takeover`. After `REBOOT` (`RESTART` notice) the client goes `Offline` and reconnects. Resting clients send no probe the C5 would drop, and none while the device broadcasts. Simultaneous state changes never meet `BUSY`. Junk datagrams on the control socket are ignored. |
 | `crates/client/tests/capture.rs` | 13 | Statistics are kept after a disconnect and reset by the next connection. Frames of all streams equal the reference reconstruction, and stop with capture. Sustained loss causes a restart, and frames resume. Isolated loss does not restart. Foreign datagrams are counted and ignored. A running device without a known epoch gets a restart. A stopped device ends the followed epoch. A camera the device reports out (`CAMERA_FAULT`) or shows faulted in `STATUS` is warned about once and causes no stall restart, and the client forgets it after an AG32 reboot. A camera that comes back delivers frames in the same epoch, also when the event about it was lost. |
 | `crates/client/tests/e2e.rs` | 6 | M7 gaps, through a recording relay between client and simulator: replayed genuine replies change nothing, a replayed handshake accept does not hijack a new handshake, wrong-tag replies are ignored, mixed isolated faults cost no restart, a restarted simulator is reconnected with the stored session (capture needs an explicit start), repeated sustained loss restarts at a bounded rate. See [e2e.md](e2e.md). |
+| `crates/client/src/resume.rs` (unit) | 6 | The time without power decides, not the time to reconnect. A device that kept running is not interrupted. A loss is decided about once. A stop, an idle device and another device leave nothing to go on with. The fourth loss within five minutes stays stopped. |
+| `crates/client/tests/resume.rs` | 5 | The simulator loses its power during capture: after a moment frames of a new epoch arrive; after a longer time, a stop or a disconnect while offline, a lost connection alone, or another PC's use, no `START` is sent. |
 | `crates/client/tests/soak.rs` | 1 (ignored) | Long run with low isolated faults; run on demand (`SOAK_SECS`). |
 | **client total** | **55** (+1 ignored) | |
 | `src-tauri/tests/commands.rs` | 4 | Device id validation. Errors serialize as bare strings. Commands answer through a mock app. A failed startup is reported. |

@@ -131,6 +131,7 @@ pub fn client_config(state_dir: &Path, discovery_port: u16, sim_addr: SocketAddr
             discovery_wait_ms: 2000,
             stats_interval_ms: 50,
             summary_interval_ms: 10_000,
+            ..Timing::default()
         },
         ..ClientConfig::default()
     }
