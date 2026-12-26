@@ -179,6 +179,7 @@ Rates are clamped to `0.0..=1.0`, and NaN becomes 0.
 | `set_faults(FaultConfig)` | Replaces the faults (sanitized). Applies to the next packet or record. |
 | `set_camera(usize, CameraBehavior)` | Changes how a camera behaves, like pulling its cable or plugging it back in. |
 | `send_event(Event)` | Sends an `EVENT` to the connected PC on the next tick, for notices the simulator has no other reason to send. |
+| `push_log_chunk(LogChunk)` | Sends a stored-log chunk (`LOG_DATA`) to the connected PC on the next tick, as a C5 with an unconfirmed log would. |
 | `stats()` | Clones the current `SimStats`. |
 | `shutdown(self)` | Same as dropping the handle. |
 | `Drop` | Sets the shutdown flag and joins both threads. A panicked thread is ignored. |

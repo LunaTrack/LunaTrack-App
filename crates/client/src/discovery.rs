@@ -24,7 +24,7 @@ use tokio::time::timeout;
 
 use crate::error::ClientError;
 use crate::packets;
-use crate::util::{Shutdown, lock};
+use crate::util::{MAX_DATAGRAM_BYTES, Shutdown, lock};
 
 /// How often the table is checked for expired entries.
 const PRUNE_INTERVAL: Duration = Duration::from_millis(500);
@@ -303,8 +303,8 @@ async fn run(
     expiry: Duration,
     mut shutdown: Shutdown,
 ) {
-    let mut buf = vec![0u8; 2048];
-    let mut probe_buf = vec![0u8; 2048];
+    let mut buf = vec![0u8; MAX_DATAGRAM_BYTES];
+    let mut probe_buf = vec![0u8; MAX_DATAGRAM_BYTES];
     let mut prune = tokio::time::interval(PRUNE_INTERVAL);
     prune.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 

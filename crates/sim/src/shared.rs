@@ -4,7 +4,7 @@ use std::net::SocketAddr;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use protocol::{CaptureState, DataKey, Event};
+use protocol::{CaptureState, DataKey, Event, LogChunk};
 
 use crate::config::{CameraBehavior, FaultConfig, LogSink};
 
@@ -146,6 +146,9 @@ pub(crate) struct Shared {
 
     /// Events a test asked for, sent on the next tick to the connected PC.
     pub events: Mutex<Vec<Event>>,
+
+    /// Stored-log chunks to push to the connected PC.
+    pub log_chunks: Mutex<Vec<LogChunk>>,
 }
 
 /// Locks a mutex, ignoring poisoning: the guarded data are plain counters and
@@ -166,6 +169,7 @@ impl Shared {
             cameras: Mutex::new(cameras),
             left_out: Mutex::new([false; 3]),
             events: Mutex::new(Vec::new()),
+            log_chunks: Mutex::new(Vec::new()),
         }
     }
 

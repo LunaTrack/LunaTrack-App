@@ -7,6 +7,13 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use rand::Rng;
 use tokio::sync::watch;
 
+/// Receive buffer that holds any UDP datagram.
+///
+/// Windows fails a receive into a buffer smaller than the datagram, and any host
+/// on the network can send one. With this size such a datagram arrives whole and
+/// is dropped by the usual checks.
+pub(crate) const MAX_DATAGRAM_BYTES: usize = 65_536;
+
 /// Lowercase hex of `bytes`.
 pub(crate) fn to_hex(bytes: &[u8]) -> String {
     const DIGITS: &[u8; 16] = b"0123456789abcdef";

@@ -1503,7 +1503,10 @@ impl Inner {
         quiet: bool,
         takeover: bool,
     ) -> Result<(), ClientError> {
-        // Only one device is active; leave the current one first.
+        // Only one device is active; leave the current one first. DISCONNECT
+        // stops its capture and frees it at once, also for the handshake below
+        // when the same device is paired again.
+        self.send_disconnect().await;
         self.teardown();
 
         let known = lock(&self.registry).get(&device_id).cloned();
@@ -1870,7 +1873,8 @@ impl Inner {
         );
     }
 
-    /// Ends a live connection with `DISCONNECT` when the client shuts down.
+    /// Ends a live connection with `DISCONNECT`, before the client connects to
+    /// another device or shuts down.
     pub(crate) async fn send_disconnect(&self) {
         let conn = {
             let session = lock(&self.session);
@@ -1900,24 +1904,27 @@ impl Inner {
     /// `BUSY`; the request is dropped if the connection changed while waiting.
     async fn request_ack(&self, kind: RequestKind) -> Result<Acked, ClientError> {
         let (conn, generation) = self.require_connection(true)?;
+        let bytes = self.request_ack_on(&conn, kind).await?;
 
-        let result = if kind.is_state_changing() {
-            let guard = self.control.lock_state().await;
-            if lock(&self.session).generation != generation {
-                return Err(ClientError::Disconnected);
-            }
+        Ok(Acked {
+            bytes,
+            conn,
+            generation,
+        })
+    }
 
-            self.control.request_locked(&guard, &conn, kind).await
-        } else {
-            self.control.request(&conn, kind).await
-        };
-
-        match result {
-            RequestResult::Ack(bytes) => Ok(Acked {
-                bytes,
-                conn,
-                generation,
-            }),
+    /// Like [`request_ack`](Self::request_ack), but only on `conn`: once that
+    /// connection has ended this fails with [`ClientError::Disconnected`], and
+    /// the device connected by then is not asked instead.
+    async fn request_ack_on(
+        &self,
+        conn: &Arc<Connection>,
+        kind: RequestKind,
+    ) -> Result<Vec<u8>, ClientError> {
+        // The control client takes the state lock where the kind needs it, and
+        // refuses a connection that is no longer the current one.
+        match self.control.request(conn, kind).await {
+            RequestResult::Ack(bytes) => Ok(bytes),
             other => Err(request_error(other)),
         }
     }
@@ -1999,6 +2006,12 @@ impl Inner {
     /// Collects a pushed stored-log chunk; an area whose last chunk arrived is
     /// completed, saved and confirmed by a task of its own.
     fn on_log_data(self: &Arc<Self>, conn_id: u32, chunk: LogChunk) {
+        // The connection has ended since; the device pushes the area again.
+        let current = self.control.connection();
+        let Some(conn) = current.filter(|conn| conn.conn_id() == conn_id) else {
+            return;
+        };
+
         let (area, generation) = (chunk.area, chunk.generation);
         let (finished, first) = lock(&self.device_logs)
             .for_connection(conn_id)
@@ -2010,7 +2023,8 @@ impl Inner {
         }
         if let Some((key, pushed)) = finished {
             let inner = Arc::clone(self);
-            let task = tokio::spawn(async move { inner.complete_pushed_area(key, pushed).await });
+            let task =
+                tokio::spawn(async move { inner.complete_pushed_area(&conn, key, pushed).await });
             lock(&self.tasks).push(task);
         }
     }
@@ -2018,7 +2032,15 @@ impl Inner {
     /// Reads the chunks of a pushed area that got lost, saves the area as a
     /// `.bin` record stream and a `.txt` rendering, and confirms it with
     /// `LOG_DELIVERED` once it is whole.
-    async fn complete_pushed_area(&self, key: AreaKey, mut pushed: PushedArea) {
+    ///
+    /// Everything happens on `conn`, which pushed the area: the user may switch
+    /// to another device meanwhile, and that one has logs of its own.
+    async fn complete_pushed_area(
+        &self,
+        conn: &Arc<Connection>,
+        key: AreaKey,
+        mut pushed: PushedArea,
+    ) {
         let (area, generation) = key;
         let mut stream = Vec::new();
         let mut reread = 0u32;
@@ -2035,8 +2057,8 @@ impl Inner {
                 generation,
                 offset,
             });
-            let chunk = match self.request_ack(read).await {
-                Ok(acked) => decoded("LOG_READ", LogChunk::decode(&acked.bytes)),
+            let chunk = match self.request_ack_on(conn, read).await {
+                Ok(bytes) => decoded("LOG_READ", LogChunk::decode(&bytes)),
                 Err(error) => Err(error),
             };
             match chunk {
@@ -2053,12 +2075,8 @@ impl Inner {
             }
         };
 
-        let Some(device_id) = lock(&self.session).active.as_ref().map(|a| a.device_id) else {
-            return;
-        };
-
         // Small files, written off the async threads.
-        let dir = stored_logs::device_dir(&self.config.state_dir, device_id);
+        let dir = stored_logs::device_dir(&self.config.state_dir, conn.device_id());
         let stem = stored_logs::file_stem(area, generation);
         let text = stored_logs::render(&stream, stored_logs::boot_of(area, generation));
         let bytes = stream.len();
@@ -2095,7 +2113,10 @@ impl Inner {
             return;
         }
         let delivered = DeviceAction::LogDelivered { area, generation };
-        if let Err(error) = self.request_ack(RequestKind::DeviceAction(delivered)).await {
+        if let Err(error) = self
+            .request_ack_on(conn, RequestKind::DeviceAction(delivered))
+            .await
+        {
             tracing::warn!(target: "device", area = area.name(), generation, %error, "LOG_DELIVERED failed");
         }
 

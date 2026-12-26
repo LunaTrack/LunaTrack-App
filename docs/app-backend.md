@@ -275,7 +275,7 @@ The control and session state use `std::sync::Mutex` values that are never held 
 2. `teardown` aborts the ping task, stops the receiver, clears the receiver's peer, and closes the control connection.
 3. The device goes into `suppressed` (no automatic reconnect). The active device is cleared. The state becomes `idle_state()`, which is `Discovered` or `Idle` depending on the discovery table.
 
-`Client::shutdown` sends the same `DISCONNECT` (best effort) before it stops the tasks, so closing the app frees the device at once. Without `DISCONNECT` the C5 would end the connection only after 5 s without a verified packet.
+`Client::shutdown` sends the same `DISCONNECT` (best effort) before it stops the tasks, so closing the app frees the device at once. So does `establish` before it leaves the current connection for a new one, whether to another device or to the same one again: the device left stops capturing and is free at once. Without `DISCONNECT` the C5 would end the connection only after 5 s without a verified packet.
 
 ### 6.6 Data encryption
 
@@ -339,7 +339,10 @@ nothing.
   `state_dir/device-logs/<device id>/`, and, once the area is whole, confirms
   it with `DEVICE_ACTION` `LOG_DELIVERED`, so the C5 stops pushing it. The UI
   log names the saved file. An area cut short by the end of the connection is
-  pushed again on the next one.
+  pushed again on the next one. The task stays with the connection that pushed
+  the area (`request_ack_on`, `Connection::device_id`): after a switch to
+  another device it neither asks that one nor saves into its folder. A chunk
+  that arrives after its connection has ended is dropped.
 - **`EVENT`.** Every event is traced first. Only events of the current connection
   act, and a late event from an older connection is ignored.
   - `CaptureState` updates the capture view as a `PONG` would. The ping loop then
@@ -553,6 +556,7 @@ one can be the cause.
 - The data socket is non-blocking. A datagram is accepted only if its source IP (in canonical form, so an IPv4-mapped address matches) equals the connected C5's IP. The port is not checked. Other datagrams are counted in `foreign_datagrams` and dropped. `set_peer(None)` (on teardown) drops everything.
 - Camera data carries no authentication. The IP check is the only gate, as the receiver's module doc says.
 - A datagram that does not parse as a record is counted in `bad_datagrams` and changes no state. The front reports the parse error.
+- The buffers of the discovery, control and data sockets hold the largest UDP datagram (`MAX_DATAGRAM_BYTES`). Windows reports a datagram that does not fit as a receive error, and the loops wait a moment after an error, so with a smaller buffer any host on the network could slow the client down.
 
 ### 8.2 `ReceiveFront` and `StreamPipeline`
 
@@ -991,6 +995,7 @@ Counted from the sources (`#[test]` and `#[tokio::test]`).
 | `crates/client/tests/e2e.rs` | 6 | M7 gaps, through a recording relay between client and simulator: replayed genuine replies change nothing, a replayed handshake accept does not hijack a new handshake, wrong-tag replies are ignored, mixed isolated faults cost no restart, a restarted simulator is reconnected with the stored session (capture needs an explicit start), repeated sustained loss restarts at a bounded rate. See [e2e.md](e2e.md). |
 | `crates/client/src/resume.rs` (unit) | 6 | The time without power decides, not the time to reconnect. A device that kept running is not interrupted. A loss is decided about once. A stop, an idle device and another device leave nothing to go on with. The fourth loss within five minutes stays stopped. |
 | `crates/client/tests/resume.rs` | 5 | The simulator loses its power during capture: after a moment frames of a new epoch arrive; after a longer time, a stop or a disconnect while offline, a lost connection alone, or another PC's use, no `START` is sent. |
+| `crates/client/tests/switching.rs` | 4 | Connecting to another device frees the one left at once, and the connected device can be paired again. A pushed log is saved for the device it came from. Oversized datagrams do not slow the client down. |
 | `crates/client/tests/soak.rs` | 1 (ignored) | Long run with low isolated faults; run on demand (`SOAK_SECS`). |
 | **client total** | **55** (+1 ignored) | |
 | `src-tauri/tests/commands.rs` | 4 | Device id validation. Errors serialize as bare strings. Commands answer through a mock app. A failed startup is reported. |
