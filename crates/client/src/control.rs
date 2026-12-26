@@ -37,7 +37,7 @@ use tokio::time::timeout;
 
 use crate::error::ClientError;
 use crate::packets;
-use crate::util::{Shutdown, lock, random_bytes, truncate_utf8};
+use crate::util::{MAX_DATAGRAM_BYTES, Shutdown, lock, random_bytes, truncate_utf8};
 
 /// The txid of a handshake; session requests continue from 2.
 const HANDSHAKE_TXID: u32 = 1;
@@ -114,6 +114,7 @@ pub struct Established {
 /// An established connection: id, key and txid counter.
 pub struct Connection {
     server: SocketAddr,
+    device_id: DeviceId,
     conn_id: u32,
     key: ConnKey,
     next_txid: AtomicU32,
@@ -130,6 +131,11 @@ impl Connection {
     /// The C5 control endpoint.
     pub fn server(&self) -> SocketAddr {
         self.server
+    }
+
+    /// The device at the other end.
+    pub fn device_id(&self) -> DeviceId {
+        self.device_id
     }
 
     /// The connection id chosen by the C5.
@@ -749,6 +755,7 @@ impl ControlClient {
 
         let connection = Arc::new(Connection {
             server: params.server,
+            device_id: params.device_id,
             conn_id: response.conn_id,
             key: conn_key,
             next_txid: AtomicU32::new(HANDSHAKE_TXID + 1),
@@ -909,7 +916,7 @@ fn credential_key(params: &HandshakeParams) -> KeySource<'_> {
 
 /// Receives every datagram of the control socket until shutdown.
 async fn read_loop(socket: Arc<UdpSocket>, shared: Arc<Shared>, mut shutdown: Shutdown) {
-    let mut buf = vec![0u8; 2048];
+    let mut buf = vec![0u8; MAX_DATAGRAM_BYTES];
 
     loop {
         let received = tokio::select! {
@@ -960,6 +967,7 @@ mod tests {
         };
         let connection = Arc::new(Connection {
             server: server(),
+            device_id: DeviceId([1; 8]),
             conn_id: CONN_ID,
             key: ConnKey::from_bytes([7; 32]),
             next_txid: AtomicU32::new(HANDSHAKE_TXID + 1),

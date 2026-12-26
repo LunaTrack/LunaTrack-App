@@ -9,6 +9,7 @@ use lunatrack_lib::commands::{
     CommandError, get_build_info, get_network_info, list_devices, parse_id,
 };
 use lunatrack_lib::frames::FrameHub;
+use lunatrack_lib::settings::UiSettings;
 use lunatrack_lib::state::AppState;
 use tauri::Manager;
 use tauri::test::{MockRuntime, mock_app};
@@ -78,4 +79,38 @@ fn failed_startup_is_reported_by_commands() {
 
     assert_eq!(list.expect_err("no client").to_string(), "port in use");
     assert_eq!(build.startup_error.as_deref(), Some("port in use"));
+}
+
+#[test]
+fn settings_saved_at_the_same_time_do_not_mix() {
+    // Property: whatever number of saves run at once, each succeeds, the file stays
+    // whole, and it ends up as the settings in memory.
+    let dir = std::env::temp_dir().join(format!("lunatrack_saves_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let app = app_with_client(&dir);
+    let state = app.state::<AppState>();
+
+    std::thread::scope(|scope| {
+        for writer in 0..8_u32 {
+            let state = &state;
+
+            scope.spawn(move || {
+                for round in 0..20_u32 {
+                    // Different lengths, so that a mix of two would not parse.
+                    let name = "x".repeat((writer * 97 + round) as usize);
+                    let settings = UiSettings {
+                        collapsed_groups: vec![name],
+                        ..UiSettings::default()
+                    };
+
+                    state.set_ui_settings(settings).expect("saves");
+                }
+            });
+        }
+    });
+
+    assert_eq!(UiSettings::load(&dir), state.ui_settings());
+    assert_eq!(state.ui_settings().collapsed_groups.len(), 1);
+
+    let _ = std::fs::remove_dir_all(&dir);
 }

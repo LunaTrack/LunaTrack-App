@@ -785,3 +785,97 @@ fn default_layout_actions_are_the_expected_ones() {
         assert_eq!(item.actions, expression, "{}", item.id);
     }
 }
+
+#[test]
+fn a_result_replaces_only_what_the_job_measured() {
+    // Property: merging a look-around into an item that was edited meanwhile takes the
+    // center and range from the job, and the filter, clamp, curve, mode and sync from
+    // the edits. Merging into the unchanged item gives the job's result itself.
+    let mut rig = Rig::new();
+    let item = rig.layout.item("gaze").expect("item").clone();
+    let base = rig.calibration.items["gaze"].clone();
+    let job = Job::start(
+        JobKind::LookAround,
+        &item,
+        &base,
+        &rig.calibration.global,
+        0.0,
+    )
+    .expect("start");
+    let (step, _) = rig.run(JobKind::LookAround, |t| 0.1 + 0.5 * (t as f32).sin());
+    let result = done(step);
+
+    assert_eq!(job.merge_into(base.clone(), &result), result);
+
+    let mut edited = base;
+    edited.lr_sync = 0.4;
+    let side = edited.sides.get_mut("left").expect("side");
+    side.mode = calib::MapMode::Graph;
+    let x = side.axes.get_mut("x").expect("axis");
+    x.clamp = [-0.5, 0.5];
+    x.range = [-0.2, 0.2];
+    x.curve = vec![calib::Point::new(-1.0, -0.7), calib::Point::new(1.0, 0.7)];
+    x.filter.mode = FilterMode::None;
+    let kept = x.clone();
+
+    let merged = job.merge_into(edited, &result);
+
+    let measured = &result.sides["left"].axes["x"];
+    assert_eq!(
+        merged.sides["left"].axes["x"],
+        calib::AxisParams {
+            center: measured.center,
+            range: measured.range,
+            ..kept
+        }
+    );
+    assert_eq!(merged.sides["left"].mode, calib::MapMode::Graph);
+    assert_eq!(merged.lr_sync, 0.4);
+    assert_eq!(merged.sides["right"], result.sides["right"]);
+}
+
+#[test]
+fn a_new_dot_fit_brings_its_whole_map() {
+    // Property: a result with a new gaze fit replaces the mode, center, range and
+    // curve together, also where the job wrote the value that was there before, since
+    // the fit is wrong with anything else. The filter stays with the edit.
+    let rig = Rig::new();
+    let item = rig.layout.item("gaze").expect("item").clone();
+    let base = rig.calibration.items["gaze"].clone();
+    let job = Job::start(
+        JobKind::LookAround,
+        &item,
+        &base,
+        &rig.calibration.global,
+        0.0,
+    )
+    .expect("start");
+
+    let mut result = base.clone();
+    let side = result.sides.get_mut("left").expect("side");
+    side.mode = calib::MapMode::Graph;
+    side.gaze_fit = Some(calib::GazeFit::default());
+
+    let mut edited = base;
+    let x = edited
+        .sides
+        .get_mut("left")
+        .and_then(|side| side.axes.get_mut("x"))
+        .expect("axis");
+    x.center = 0.3;
+    x.range = [-0.2, 0.2];
+    x.curve = vec![calib::Point::new(-1.0, -0.7), calib::Point::new(1.0, 0.7)];
+    x.filter.mode = FilterMode::None;
+
+    let merged = job.merge_into(edited, &result);
+
+    let mut expected = result;
+    expected
+        .sides
+        .get_mut("left")
+        .and_then(|side| side.axes.get_mut("x"))
+        .expect("axis")
+        .filter
+        .mode = FilterMode::None;
+    assert_eq!(merged, expected);
+}

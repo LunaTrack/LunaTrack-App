@@ -294,7 +294,14 @@ The Workbench redesign adds these, also pure:
 | `src/lib/avatar/{mapping,rig,orbit}.test.ts` | Values become shapes and eye angles, with a missing value at rest, and ease; eye bones turn the right way and shapes are found ignoring case; the mouse view turns, shifts and zooms within limits. |
 | `src/lib/components/calibration/first-item.test.ts` | The bare calibration address opens the first item of the first group that has one. |
 
-`pnpm test` runs 381 test cases in 44 files.
+The stores that talk to the backend are tested with the commands mocked:
+
+| File | Properties checked |
+| --- | --- |
+| `src/lib/state/settings.store.test.ts` | Settings are saved one after another with the newest values, a late answer never takes back a newer change, and a failed save does not stop the next. |
+| `src/lib/state/tracking.store.test.ts` | A failed action or poll shows its error, a calibration swap is announced once, and a poll that an action overtook is dropped. |
+
+`pnpm test` runs 407 test cases in 47 files.
 
 ### 8.2 Commands
 

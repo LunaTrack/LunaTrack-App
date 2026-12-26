@@ -165,12 +165,13 @@ fn watch_profiles(app: &AppHandle, state: &AppState) {
 
         match state.profiles.crops(device) {
             Some(crops) if crops != settings.camera_crops => {
-                let changed = settings::UiSettings {
+                // Only the crops: the user may be changing another setting now.
+                let changed = state.change_ui_settings(|current| settings::UiSettings {
                     camera_crops: crops,
-                    ..settings
-                };
+                    ..current
+                });
 
-                if let Err(error) = state.set_ui_settings(changed) {
+                if let Err(error) = changed {
                     tracing::warn!(%error, "cannot apply the device's crops");
                 }
             }

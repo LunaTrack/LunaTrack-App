@@ -51,6 +51,10 @@ export class TrackingStore {
     #watchers = 0
     #timer: ReturnType<typeof setInterval> | null = null
     #pollFailed = false
+    #polling = false
+
+    // Counts the states that actions brought, to tell whether a poll began before the newest one
+    #actionStates = 0
 
     // The swap count of the last state; null until the first one, so the first read announces nothing
     #swapCount: number | null = null
@@ -83,12 +87,21 @@ export class TrackingStore {
         }
     }
 
-    /** Read the state and the statistics once. A failure shows as the store's error, until a read works again. */
+    /**
+     * Read the state and the statistics once, unless a read is still under way. A failure shows as the store's error,
+     * until a read works again.
+     */
     async #poll(): Promise<void> {
+        if (this.#polling) return
+        this.#polling = true
+
+        const actionStates = this.#actionStates
+
         try {
             const [state, stats] = await Promise.all([getTrackingState(), getTrackingStats()])
 
-            this.#setState(state)
+            // An action finished meanwhile, and this read may be from before it; the next poll catches up
+            if (actionStates === this.#actionStates) this.#setState(state)
             this.stats = stats
 
             // Only a failure of the poll itself is cleared here; an action's error stays until the next action
@@ -100,6 +113,8 @@ export class TrackingStore {
             this.error = toError(reason).message
             this.errorSlot = null
             this.#pollFailed = true
+        } finally {
+            this.#polling = false
         }
     }
 
@@ -113,10 +128,13 @@ export class TrackingStore {
         const { count, slot, restored } = next.calibrationSwap
         const previous = this.#swapCount
 
-        this.#swapCount = count
         this.state = next
 
-        if (previous === null || count === previous) return
+        // The count only grows; an older one is from before a swap that was already announced
+        if (previous !== null && count <= previous) return
+        this.#swapCount = count
+
+        if (previous === null) return
 
         void calibration.reload()
         toasts.info(swapMessage(slot, restored))
@@ -135,6 +153,7 @@ export class TrackingStore {
             // A cancelled dialog changes nothing, not even the error
             if (next === null) return
 
+            this.#actionStates += 1
             this.#setState(next)
             this.error = null
             this.errorSlot = null

@@ -300,6 +300,11 @@ impl Server {
             self.send_event(event);
         }
 
+        let chunks = std::mem::take(&mut *lock(&self.shared.log_chunks));
+        for chunk in chunks {
+            self.send_unsolicited(|conn_id| S2C::LogData { conn_id, chunk });
+        }
+
         if self.restart.as_ref().is_some_and(|r| now >= r.at)
             && let Some(restart) = self.restart.take()
         {

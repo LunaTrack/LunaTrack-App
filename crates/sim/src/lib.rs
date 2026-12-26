@@ -142,6 +142,13 @@ impl SimHandle {
         lock(&self.shared.events).push(event);
     }
 
+    /// Pushes `chunk` to the connected PC with `LOG_DATA`, as the C5 does with
+    /// its stored logs. The simulator keeps none, so `LOG_READ` and
+    /// `LOG_DELIVERED` still answer as if there were nothing.
+    pub fn push_log_chunk(&self, chunk: protocol::LogChunk) {
+        lock(&self.shared.log_chunks).push(chunk);
+    }
+
     /// Snapshot of the counters and live state.
     pub fn stats(&self) -> SimStats {
         lock(&self.shared.stats).clone()

@@ -377,6 +377,16 @@ struct Inner {
     gaze: [Option<[f32; 2]>; 2],
 }
 
+impl Inner {
+    /// Ends the job running on `item`, if any: the calibration it started from is
+    /// gone, so what it measures would no longer fit.
+    fn end_job_on(&mut self, item: &str) {
+        if self.job.as_ref().is_some_and(|active| active.item == item) {
+            self.job = None;
+        }
+    }
+}
+
 /// State shared by the service handle and the runtime thread.
 struct Shared {
     layout: Layout,
@@ -509,6 +519,9 @@ impl CalibrationService {
     /// Applies, normalises, stores and persists one edit; returns the whole
     /// calibration. Editing an item drops its undo snapshot.
     ///
+    /// A job running on the item goes on and later changes only what it measured
+    /// (see [`Job::merge_into`]). Resetting the item or a side ends the job.
+    ///
     /// Like the UI settings, the edit stays in memory even if saving fails.
     ///
     /// With `persist` false the change applies at once but is not written to
@@ -574,6 +587,7 @@ impl CalibrationService {
             }
             CalibrationEdit::ResetSide { item, side } => {
                 inner.undo.remove(&item);
+                inner.end_job_on(&item);
 
                 // `resolve` refills the removed side with defaults.
                 if let Some(entry) = inner.calibration.items.get_mut(&item) {
@@ -582,6 +596,7 @@ impl CalibrationService {
             }
             CalibrationEdit::ResetItem { item } => {
                 inner.undo.remove(&item);
+                inner.end_job_on(&item);
                 inner.calibration.items.remove(&item);
             }
             CalibrationEdit::ResetAxis { item, side, axis } => {
@@ -799,6 +814,7 @@ impl CalibrationService {
             .remove(item)
             .ok_or_else(|| format!("nothing to undo for item {item:?}"))?;
 
+        inner.end_job_on(item);
         inner.calibration.items.insert(item.to_owned(), previous);
         inner.calibration = std::mem::take(&mut inner.calibration).resolve(&self.shared.layout);
 
@@ -1226,8 +1242,14 @@ fn advance_job(shared: &Shared, inner: &mut Inner, t: f64, outputs: &Outputs) {
             return;
         }
         JobStep::Done(result) => {
+            // The item as it is now, with the edits made while the job ran.
+            let old = inner.calibration.items.get(&item).cloned();
+            let calib = active
+                .job
+                .merge_into(old.clone().unwrap_or_default(), &result.calib);
+
             // The old calibration is the undo snapshot of exactly this item.
-            if let Some(old) = inner.calibration.items.get(&item).cloned() {
+            if let Some(old) = old {
                 inner.undo.insert(item.clone(), old);
             }
 
@@ -1238,7 +1260,7 @@ fn advance_job(shared: &Shared, inner: &mut Inner, t: f64, outputs: &Outputs) {
             }
 
             let notes = result.notes.join("; ");
-            inner.calibration.items.insert(item.clone(), result.calib);
+            inner.calibration.items.insert(item.clone(), calib);
             inner.calibration = std::mem::take(&mut inner.calibration).resolve(&shared.layout);
 
             if let Err(error) = shared.persist(&inner.calibration) {

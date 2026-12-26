@@ -341,12 +341,13 @@ One job runs at a time. A job is started on an item for a kind, and the item mus
 
 When a job succeeds:
 
-- The item's old calibration is kept as its undo snapshot.
+- The item's old calibration is kept as its undo snapshot, with the edits made while the job ran.
+- What the job changed goes into the item as it is now (`Job::merge_into`), so edits made while it ran stay. Where an edit and the job changed the same value, the job wins. A new range brings its center along, and a new dot fit brings the mode, center, range and curves of its side.
 - The new calibration is normalised and saved.
 - The outcome (`ok`, `message`) stays in the snapshots of that item for 1 s, so a UI cannot miss it.
 - The frontend fetches the calibration once per successful result.
 
-A failed job changes nothing. `cancel_calibration_job` drops the running job without changing anything. `undo_calibration_job` restores the item to its calibration before the last job. Any edit of the item (axis, mode, sync, reset) drops its undo snapshot.
+A failed job changes nothing. `cancel_calibration_job` drops the running job without changing anything. Resetting the item or one of its sides, or undoing its last job, also ends the job running on it. `undo_calibration_job` restores the item to its calibration before the last job. Any edit of the item (axis, mode, sync, reset) drops its undo snapshot.
 
 The look-around job is the one full-window moment of the UI: `AutoCalibrateOverlay` covers the window while it runs, with a countdown and Cancel (Escape also cancels). In the eyelid job a beep marks the start of `closeEyes` and of `openWide`, since closed eyes can't read the screen, and another the end. With SteamVR connected, the eyelids' Auto calibrate runs in the headset (`docs/vr.md`): the page keeps the eyelid steps and their own countdowns, and its countdown says to read the steps in the headset. A success with a note shows "Calibrated, but" and the note under the item's actions.
 

@@ -280,6 +280,62 @@ describe('TrackingStore calibration swaps', () => {
         expect(info).toHaveBeenCalledTimes(1)
         expect(info).toHaveBeenLastCalledWith(m.track_face_swap_defaults())
     })
+
+    // Property: a poll that began before an action finished neither puts the old state back nor announces the swap again.
+    it('drops a poll that an action overtook', async () => {
+        const reload = vi.spyOn(calibration, 'reload').mockResolvedValue()
+        const info = vi.spyOn(toasts, 'info').mockImplementation(() => {})
+        vi.mocked(getTrackingState).mockResolvedValue(swapped(0, null))
+
+        const store = new TrackingStore()
+        const stop = store.watch()
+        await settle()
+
+        let answerPoll = (_: TrackingState): void => {}
+        vi.mocked(getTrackingState).mockReturnValueOnce(new Promise(resolve => (answerPoll = resolve)))
+        vi.advanceTimersByTime(POLL_MS)
+
+        const chosen = swapped(1, 'eye')
+        vi.mocked(importModel).mockResolvedValueOnce(chosen)
+        await store.importModel('etvrLeap')
+        answerPoll(swapped(0, null))
+        await settle()
+
+        expect(store.state).toBe(chosen)
+
+        vi.mocked(getTrackingState).mockResolvedValue(swapped(1, 'eye'))
+        vi.advanceTimersByTime(POLL_MS)
+        await settle()
+
+        expect(info).toHaveBeenCalledTimes(1)
+        expect(reload).toHaveBeenCalledTimes(1)
+
+        stop()
+    })
+
+    // Property: a slow read holds the next ones back instead of piling up, and polling goes on after it, also when it fails.
+    it('reads one at a time', async () => {
+        let failPoll = (_: Error): void => {}
+        vi.mocked(getTrackingState).mockReturnValueOnce(new Promise((_, reject) => (failPoll = reject)))
+
+        const store = new TrackingStore()
+        const stop = store.watch()
+        vi.advanceTimersByTime(POLL_MS * 3)
+        await settle()
+        expect(getTrackingState).toHaveBeenCalledTimes(1)
+
+        vi.mocked(getTrackingState).mockResolvedValue(swapped(0, null))
+        failPoll(new Error('no answer'))
+        await settle()
+        expect(store.error).toBe('no answer')
+
+        vi.advanceTimersByTime(POLL_MS)
+        await settle()
+        expect(getTrackingState).toHaveBeenCalledTimes(2)
+        expect(store.error).toBeNull()
+
+        stop()
+    })
 })
 
 describe('TrackingStore.setOutput', () => {

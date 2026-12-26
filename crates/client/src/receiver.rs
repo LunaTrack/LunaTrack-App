@@ -46,7 +46,7 @@ use protocol::{
 use crate::config::ClientConfig;
 use crate::error::ClientError;
 use crate::events::{FrameTap, FrameUpdate};
-use crate::util::{LogThrottle, lock};
+use crate::util::{LogThrottle, MAX_DATAGRAM_BYTES, lock};
 
 /// Number of camera streams.
 const STREAMS: usize = 3;
@@ -514,7 +514,7 @@ struct ReceiverThread {
 impl ReceiverThread {
     /// The thread body.
     fn run(mut self, commands: &mpsc::Receiver<Command>) {
-        let mut buf = vec![0u8; 2048];
+        let mut buf = vec![0u8; MAX_DATAGRAM_BYTES];
         let mut last_tick = Instant::now();
 
         loop {

@@ -1060,3 +1060,96 @@ fn a_check_leaves_a_gaze_run_file() {
     );
     assert!(!run.eyes.is_empty());
 }
+
+#[test]
+fn edits_during_a_job_stay() {
+    // Property: a finished job changes only what it measured. Edits of the same item
+    // made while it ran stay, also a curve the job doesn't touch, and undo goes back
+    // to the item with those edits.
+    let service = in_memory();
+    let mut runtime = service.runtime(7);
+    service.edit(short_recenter(), true).expect("edits");
+    service
+        .start_job_at("gaze", JobKind::Recenter, 0.0)
+        .expect("starts");
+    drive(&mut runtime, 0.0, 0.5);
+
+    let curve = vec![
+        calib::Point::new(-1.0, -1.0),
+        calib::Point::new(0.0, 0.0),
+        calib::Point::new(0.5, 0.8),
+        calib::Point::new(1.0, 1.0),
+    ];
+    let edited = AxisParams {
+        range: [-0.6, 0.6],
+        curve,
+        symmetric: false,
+        ..service.calibration().items["gaze"].sides["left"].axes["x"].clone()
+    };
+    service
+        .edit(
+            CalibrationEdit::Axis {
+                item: "gaze".to_owned(),
+                side: "left".to_owned(),
+                axis: "x".to_owned(),
+                params: edited,
+            },
+            true,
+        )
+        .expect("edits");
+    service
+        .edit(
+            CalibrationEdit::Mode {
+                item: "gaze".to_owned(),
+                side: "right".to_owned(),
+                mode: MapMode::Graph,
+            },
+            true,
+        )
+        .expect("edits");
+    let before = service.calibration().items["gaze"].clone();
+    drive(&mut runtime, 0.5, 1.5);
+
+    let after = service.calibration().items["gaze"].clone();
+    assert_ne!(
+        after.sides["left"].axes["x"].center, before.sides["left"].axes["x"].center,
+        "the job moved the center"
+    );
+    assert_eq!(
+        AxisParams {
+            center: before.sides["left"].axes["x"].center,
+            ..after.sides["left"].axes["x"].clone()
+        },
+        before.sides["left"].axes["x"]
+    );
+    assert_eq!(after.sides["right"].mode, MapMode::Graph);
+
+    service.undo_job("gaze").expect("undoes");
+    assert_eq!(service.calibration().items["gaze"], before);
+}
+
+#[test]
+fn a_reset_ends_the_job_of_its_item() {
+    // Property: resetting the item a job runs on ends the job, so the reset is not
+    // undone when the job would finish; a job on another item goes on.
+    let service = in_memory();
+    let mut runtime = service.runtime(7);
+    service.edit(short_recenter(), true).expect("edits");
+    let reset = |item: &str| CalibrationEdit::ResetItem {
+        item: item.to_owned(),
+    };
+
+    service
+        .start_job_at("gaze", JobKind::Recenter, 0.0)
+        .expect("starts");
+    service.edit(reset("gaze"), true).expect("resets");
+    let t = drive(&mut runtime, 0.0, 2.0);
+    assert_eq!(center_of(&service), 0.0);
+
+    service
+        .start_job_at("gaze", JobKind::Recenter, t)
+        .expect("the earlier job has ended");
+    service.edit(reset("eyelid"), true).expect("resets");
+    drive(&mut runtime, t, 2.0);
+    assert_ne!(center_of(&service), 0.0);
+}

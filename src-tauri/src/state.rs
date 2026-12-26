@@ -32,6 +32,10 @@ pub struct AppState {
     /// Display preferences, persisted as `ui_settings.json` in `state_dir`.
     settings: Mutex<UiSettings>,
 
+    /// Held while the settings change and are written, so that two changes can
+    /// neither mix in the file nor leave it behind the settings in memory.
+    settings_save: Mutex<()>,
+
     /// Calibration files, engine and jobs; memory-only without a state dir.
     calibration: CalibrationService,
 
@@ -92,6 +96,7 @@ impl AppState {
             frames,
             state_dir,
             settings: Mutex::new(settings),
+            settings_save: Mutex::new(()),
             calibration,
             tracking,
             update: Arc::default(),
@@ -134,7 +139,18 @@ impl AppState {
     ///
     /// The new value stays in memory even if saving fails, like the registry.
     pub fn set_ui_settings(&self, settings: UiSettings) -> Result<UiSettings, String> {
-        let settings = settings.normalized();
+        self.change_ui_settings(|_| settings)
+    }
+
+    /// [`set_ui_settings`](Self::set_ui_settings) with what `change` makes of the
+    /// current settings; no other change comes in between.
+    pub fn change_ui_settings(
+        &self,
+        change: impl FnOnce(UiSettings) -> UiSettings,
+    ) -> Result<UiSettings, String> {
+        let _saving = lock(&self.settings_save);
+
+        let settings = change(self.ui_settings()).normalized();
         *lock(&self.settings) = settings.clone();
 
         // Models read each camera the way the Tracking page shows it, and the

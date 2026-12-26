@@ -131,11 +131,12 @@ pub async fn get_ui_settings(state: State<'_, AppState>) -> CommandResult<UiSett
 /// Stores the display preferences and returns them as normalized (clamped
 /// scale, supported locale).
 #[tauri::command]
-pub async fn set_ui_settings(
-    state: State<'_, AppState>,
-    settings: UiSettings,
-) -> CommandResult<UiSettings> {
-    Ok(state.set_ui_settings(settings)?)
+pub async fn set_ui_settings(app: AppHandle, settings: UiSettings) -> CommandResult<UiSettings> {
+    // It writes a file, and waits for a save already under way.
+    tauri::async_runtime::spawn_blocking(move || app.state::<AppState>().set_ui_settings(settings))
+        .await
+        .map_err(|error| CommandError(error.to_string()))?
+        .map_err(CommandError)
 }
 
 /// Discovered and paired devices.
