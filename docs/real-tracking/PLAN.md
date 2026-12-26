@@ -149,7 +149,7 @@ Work on `feature/real-tracking` in the PC repo only; no firmware change. Stop af
 - **Tests:** preprocessing golden vectors from the formula, channel order and output mapping through fixtures, NaN dropped, generation counter, staleness marks one eye inactive, NEXT black-frame path.
 - Optional real-model tests run when `LUNATRACK_MODEL_DIR` is set, and otherwise skip.
 
-### T4: Model store, commands, Settings > Tracking (done; first-run notice and About links wait for the final terms)
+### T4: Model store, commands, Settings > Tracking (done; first-run notice and About links wait for the safety notice)
 - `store.rs` copies imports to the models folder. `tracking.json` holds models (id, type, display name, source file name, size, date), slot choices, per-slot processor and threads, flips, benchmarks and output settings. Same temp-then-rename pattern and `.corrupt` handling as `calibration.json`; `#[serde(default)]` throughout.
 - **Commands,** in **both** handler lists in `lib.rs`: `get_tracking_state`, `import_model`, `remove_model`, `select_model`, `set_slot_options`, `get_tracking_stats`. Use the Rust-side dialog as in `choose_firmware` (`commands.rs:434`), so no capability change. Mirror types in `src/lib/api/types.ts` and `commands.ts`, and add mock handlers.
 - **UI:** new `tracking` section: entry in `SECTIONS`, and an explicit branch in `settings/[section]/+page.svelte`, because its `{:else}` renders Developer. Update `sections.test.ts:25`.
@@ -232,12 +232,12 @@ The sim's frames are synthetic patterns, so these prove plumbing, timing and lif
 - Tune stale time, default filters, percentiles and bilinear vs area resampling against real data.
 - End-to-end acceptance in VRChat.
 
-## Licences, Terms of Use and safety notice
+## Licences and safety notice
 
-User's decisions: a permissive project licence, Terms of Use and a Safety Notice rather than a "EULA", and 3D parts redrawn from measurements. Nothing here is legal advice. This work is separate from T1–T8 except where noted, and doesn't need the 3D prints.
+User's decisions: a permissive project licence, a Safety Notice but no Terms of Use or "EULA", and 3D parts redrawn from measurements. Nothing here is legal advice. This work is separate from T1–T8 except where noted, and doesn't need the 3D prints.
 
 ### Positioning
-LunaTrack is described as an open DIY design, not a product, in the README, guides, Terms and app text. People build it themselves from the published files, including ordering their own assembled boards. There are no sales, no finished-unit offers and no certification claims.
+LunaTrack is described as an open DIY design, not a product, in the README, guides and app text. People build it themselves from the published files, including ordering their own assembled boards. There are no sales, no finished-unit offers and no certification claims.
 
 Publish an assembly guide and a safety page with the LED calculation, modelled on how ETVR documents theirs, in our own words and with our own drive current, duty and eye distance.
 
@@ -267,23 +267,17 @@ The hdl repo holds both kinds, so its root licence file states which folders use
 - Record the source of each key dimension in `docs/DESIGN_DECISIONS.md` in the 3D repo.
 - Review existing parts, such as `parts/test_bracket.py`, for any template-derived geometry.
 
-### Terms of Use and Safety Notice
-`TERMS.md` and `SAFETY.md` in the PC repo, with safety also linked from the other repos. The opening clause: this agreement doesn't replace, override or modify the application's open-source licence, and that licence prevails on any conflict.
-
-Terms cover:
-- As is, no warranty, use at your own risk, not a medical device.
-- Independence: not affiliated with, endorsed by or supported by Project Babble or EyeTrackVR. Compatibility statements describe technical compatibility only.
-- No third-party models included. The user chooses, obtains and imports models, and is responsible for following their licences.
-- Privacy: only what the code really does, checked against the code before publishing.
+### Safety Notice
+`SAFETY.md` in the PC repo, also linked from the other repos.
 
 Safety covers IR LEDs near the eyes, stopping on warmth or irritation, and not modifying the LED hardware or the firmware's `LED_DUTY` cap.
 
 - **No compliance claim yet:** the user will redo and record the IEC 62471 and ICNIRP calculation later. Until then no public text says "compliant", and afterwards "calculated against" unless it was tested.
 
 ### App changes (added to T4)
-- First-run screen with the notices and an "I understand" button, stored in `UiSettings` with the terms version, shown again when that version changes. It restricts no licence rights, and self-built copies may remove it, which is why the files exist too.
+- First-run screen with the safety notice and an "I understand" button, stored in `UiSettings` with the notice's version, shown again when that version changes. It restricts no licence rights, and self-built copies may remove it, which is why the file exists too.
 - Import dialog notice: the model has its own licence and the user is responsible for following it.
-- About section linking the licence, terms, safety notice and third-party notices.
+- About section linking the licence, safety notice and third-party notices.
 
 ## Out of scope
 OpenVINO, CUDA, a separate LunaTrack VRCFT module, native VRChat eye OSC, 3D preview, Korean strings, the "Pause tracking" button.
