@@ -643,6 +643,75 @@ impl Job {
         }
     }
 
+    /// `current` with what this job changed in `result`.
+    ///
+    /// The item can be edited while the job runs, and the result holds the values
+    /// from before those edits. So only what the job changed against its base goes
+    /// into `current`. Where an edit and the job changed the same value, the job
+    /// wins, since the user asked it to measure that value.
+    pub fn merge_into(&self, mut current: ItemCalib, result: &ItemCalib) -> ItemCalib {
+        let empty = SideCalib::default();
+
+        for (id, done) in &result.sides {
+            let before = self.base.sides.get(id).unwrap_or(&empty);
+            if done == before {
+                continue;
+            }
+
+            let side = current.sides.entry(id.clone()).or_default();
+
+            // A fit and the map mode go together, whether the fit is new or dropped.
+            let fit_changed = done.gaze_fit != before.gaze_fit;
+            if fit_changed || done.mode != before.mode {
+                side.gaze_fit = done.gaze_fit;
+                side.mode = done.mode;
+            }
+
+            if done.gaze_check != before.gaze_check {
+                side.gaze_check = done.gaze_check.clone();
+            }
+            if done.lid_by_gaze != before.lid_by_gaze {
+                side.lid_by_gaze = done.lid_by_gaze;
+            }
+            if done.wide != before.wide {
+                side.wide = done.wide;
+            }
+            if done.open_ceiling != before.open_ceiling {
+                side.open_ceiling = done.open_ceiling;
+            }
+
+            // A new fit is only right with its own center, range and curves, also
+            // where they happen to equal the old ones.
+            let new_fit = fit_changed && done.gaze_fit.is_some();
+
+            for (axis, done) in &done.axes {
+                let Some(before) = before.axes.get(axis) else {
+                    side.axes.insert(axis.clone(), done.clone());
+                    continue;
+                };
+                let params = side
+                    .axes
+                    .entry(axis.clone())
+                    .or_insert_with(|| before.clone());
+
+                // A range counts from its center, so it brings the center along.
+                let new_range = new_fit || done.range != before.range;
+                if new_range {
+                    params.range = done.range;
+                }
+                if new_range || done.center != before.center {
+                    params.center = done.center;
+                }
+                if new_fit || done.curve != before.curve {
+                    params.curve = done.curve.clone();
+                    params.symmetric = done.symmetric;
+                }
+            }
+        }
+
+        current
+    }
+
     /// A gaze axis' raw value through the gaze fit of the job's base, with the other
     /// axis of that eye from the same tick; any other axis' raw value. The fit is the
     /// base's rather than the engine's, so a recenter in a sequence works under the
