@@ -4,8 +4,19 @@ import { applyLocale } from '../i18n'
 import { clampFontScale, DEFAULT_SETTINGS, normalizeLocale, withMember } from './settings'
 
 /** Display preferences, mirrored from the backend. */
-class SettingsStore {
+export class SettingsStore {
     value = $state.raw<UiSettings>(DEFAULT_SETTINGS)
+
+    // Plain fields: nothing renders from these.
+
+    // Counts the changes made here, to tell whether an answer of the backend is older than the newest one
+    #changes = 0
+
+    // The newest save, done or not; the next one starts after it, so the backend gets the changes in order
+    #lastSave: Promise<string | null> = Promise.resolve(null)
+
+    // A save that has not started yet; it sends the settings of the moment it starts
+    #waitingSave: Promise<string | null> | null = null
 
     /**
      * Load the stored settings and apply them to the document.
@@ -14,8 +25,17 @@ class SettingsStore {
      */
     async load(): Promise<string | null> {
         try {
-            this.value = await getUiSettings()
-            this.apply()
+            // What is being saved must be in the answer
+            await this.#lastSave
+
+            const changes = this.#changes
+            const stored = await getUiSettings()
+
+            // A change made meanwhile is newer than the answer
+            if (changes === this.#changes) {
+                this.value = stored
+                this.apply()
+            }
 
             return null
         } catch (error) {
@@ -24,20 +44,42 @@ class SettingsStore {
     }
 
     /**
-     * Change some settings, apply them at once and persist them.
+     * Change some settings, apply them at once and persist them. Saves run one after another, and changes made
+     * while one runs share the next.
      *
      * @param patch Fields to change.
      * @returns An error message if saving failed; the change stays applied for this session.
      */
-    async update(patch: Partial<UiSettings>): Promise<string | null> {
+    update(patch: Partial<UiSettings>): Promise<string | null> {
         // Apply the request first so the UI reacts without waiting for the disk.
         this.value = { ...this.value, ...patch }
         this.apply()
+        this.#changes += 1
+
+        if (this.#waitingSave) return this.#waitingSave
+
+        const save = this.#lastSave.then(() => this.#save())
+
+        this.#waitingSave = save
+        this.#lastSave = save
+
+        return save
+    }
+
+    /** Send the settings of this moment. It never throws, so the save after it always runs. */
+    async #save(): Promise<string | null> {
+        this.#waitingSave = null
+
+        const changes = this.#changes
 
         try {
-            // The backend answers with the normalized value, which is the one to keep.
-            this.value = await setUiSettings(this.value)
-            this.apply()
+            const stored = await setUiSettings(this.value)
+
+            // The backend answers with the normalized value, which is the one to keep unless it has changed since.
+            if (changes === this.#changes) {
+                this.value = stored
+                this.apply()
+            }
 
             return null
         } catch (error) {

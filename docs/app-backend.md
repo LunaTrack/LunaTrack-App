@@ -894,7 +894,7 @@ The PC owns the capture domain (`profile.rs`). `capture_profiles.json` in the st
 - **Capture after a loss of power.** A push that worked is followed by `Client::resume_capture` (section 7.4), under the gate like any start. The device then runs the profile from the first frame.
 - **Changes.** Every capture `SET` reply of this PC goes into the profile while a device is connected, also before the push and after a failed one: the user changed the value, and the next push then sends it instead of undoing it.
 - **Saving on the device.** `save_capture_profile` pushes what differs, `SAVE`s the domain and records the profile as the device's copy. While a camera shows its test pattern, it names the profile's values in the `SAVE` instead, so the pattern does not become a boot default. The protocol cannot read the saved profile, so `deviceCopy` is what this PC knows: another PC's save or a factory reset elsewhere are not seen, and the UI therefore offers the save even when the copy counts as the same. With `autoSave` the save follows 3 s after the last change and after a push that left the copy different.
-- **Crops.** Once a push has ended, whether it worked or not, and before the UI hears of it, the crops kept for the device replace the current ones (`set_ui_settings`); a device without any takes the current ones. Later crop changes go into the connected device's profile.
+- **Crops.** Once a push has ended, whether it worked or not, and before the UI hears of it, the crops kept for the device replace the current ones (`change_ui_settings`, which leaves a setting the user changes at that moment alone); a device without any takes the current ones. Later crop changes go into the connected device's profile.
 - **Event.** `capture-profile` (`PROFILE_EVENT`) carries the `ProfileView` on every change.
 
 ### 11.3 Shutdown
@@ -998,7 +998,7 @@ Counted from the sources (`#[test]` and `#[tokio::test]`).
 | `crates/client/tests/switching.rs` | 4 | Connecting to another device frees the one left at once, and the connected device can be paired again. A pushed log is saved for the device it came from. Oversized datagrams do not slow the client down. |
 | `crates/client/tests/soak.rs` | 1 (ignored) | Long run with low isolated faults; run on demand (`SOAK_SECS`). |
 | **client total** | **55** (+1 ignored) | |
-| `src-tauri/tests/commands.rs` | 4 | Device id validation. Errors serialize as bare strings. Commands answer through a mock app. A failed startup is reported. |
+| `src-tauri/tests/commands.rs` | 5 | Device id validation. Errors serialize as bare strings. Commands answer through a mock app. A failed startup is reported. UI settings saved at the same time all succeed, and the file ends up as the settings in memory. |
 | `src-tauri/tests/frames.rs` | 3 | Packed frame layout and offsets. Header size keeps pixels word-aligned. Frames stop after `unsubscribe` and resume after a new `subscribe`. |
 | `src-tauri/tests/sim.rs` | 2 | Only with `--features embedded-sim` (`#![cfg(feature = "embedded-sim")]`). Loopback target for an unspecified address. Missing fault fields default to zero. |
 | `src-tauri/tests/full_path.rs` | 1 | Only with `--features embedded-sim`. Real commands in user order (embedded sim, pair, subscribe, start) deliver exact frames on the channel, and `client-event` order is devices, connected, stats. |

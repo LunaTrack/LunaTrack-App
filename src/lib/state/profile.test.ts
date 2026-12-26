@@ -21,6 +21,11 @@ const view = (change: Partial<ProfileView>): ProfileView => ({
     ...change
 })
 
+/** Let a load get past the save it waits for. */
+async function settle(): Promise<void> {
+    for (let i = 0; i < 5; i++) await Promise.resolve()
+}
+
 beforeEach(() => {
     vi.mocked(getUiSettings).mockReset().mockRejectedValue('not in this test')
     vi.mocked(saveCaptureProfile).mockReset()
@@ -68,13 +73,15 @@ describe('Save to the device automatically', () => {
 })
 
 describe('the end of a push', () => {
-    it('brings the crops of the device, once per outcome', () => {
+    it('brings the crops of the device, once per outcome', async () => {
         profile.adopt(view({ sync: 'syncing' }))
         profile.adopt(view({ sync: 'failed', error: 'no answer' }))
         profile.adopt(view({ sync: 'failed', error: 'no answer' }))
+        await settle()
         expect(getUiSettings).toHaveBeenCalledTimes(1)
 
         profile.adopt(view({ sync: 'synced' }))
+        await settle()
         expect(getUiSettings).toHaveBeenCalledTimes(2)
     })
 })
