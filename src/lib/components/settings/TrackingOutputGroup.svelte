@@ -4,6 +4,7 @@
     import { m } from '$lib/paraglide/messages'
     import { settings } from '$lib/state/settings.svelte'
     import { tracking } from '$lib/state/tracking.svelte'
+    import { tourTarget } from '$lib/tutorial/targets'
     import { NumberStepper, Switch, TextInput } from '$lib/ui'
     import SettingBlock from './SettingBlock.svelte'
     import SettingGroup from './SettingGroup.svelte'
@@ -75,7 +76,12 @@
 
         <SettingRow label={m.track_output_enable()} hint={m.track_output_enable_hint()}>
             {#snippet children({ labelId })}
-                <Switch checked={output.enabled} aria-labelledby={labelId} onCheckedChange={setEnabled} />
+                <Switch
+                    checked={output.enabled}
+                    aria-labelledby={labelId}
+                    onCheckedChange={setEnabled}
+                    {@attach tourTarget('output', '.setting')}
+                />
             {/snippet}
         </SettingRow>
 

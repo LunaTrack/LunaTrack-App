@@ -1,8 +1,24 @@
 import { describe, expect, it } from 'vitest'
 import type { CaptureView, SessionView, StatsView, TrackingState } from '../api/types'
-import { isAtStep, stepIndexOf, stepStates, TUTORIAL_STEPS, type TutorialContext } from './steps'
+import {
+    hasExtra,
+    isAtStep,
+    stepAfter,
+    stepIndexOf,
+    stepStates,
+    TUTORIAL_STEPS,
+    type StepId,
+    type TutorialContext
+} from './steps'
 
-const nothing: TutorialContext = { session: null, stats: null, tracking: null, calibrated: new Set() }
+const nothing: TutorialContext = {
+    session: null,
+    stats: null,
+    tracking: null,
+    cropped: new Set(),
+    ledOn: false,
+    calibrated: new Set()
+}
 
 const session = (capture: CaptureView): SessionView => ({
     state: { kind: 'connected', capture, epoch: 1 },
@@ -15,10 +31,10 @@ const session = (capture: CaptureView): SessionView => ({
 const stats = (decodeFps: number) => ({ streams: [{ decodeFps }, { decodeFps }, { decodeFps }] }) as StatsView
 
 /** A tracking state with the parts the steps read. */
-const tracking = (eye: 'off' | 'running', sending: boolean) =>
-    ({ eye: { state: eye }, outputStatus: { sending } }) as TrackingState
+const tracking = (eye: 'off' | 'running', output: boolean) =>
+    ({ eye: { state: eye }, output: { enabled: output }, outputStatus: { sending: false } }) as TrackingState
 
-const step = (id: string) => TUTORIAL_STEPS[stepIndexOf(id)]
+const step = (id: StepId) => TUTORIAL_STEPS[stepIndexOf(id)]
 
 describe('TUTORIAL_STEPS', () => {
     it('finds nothing finished before anything is known', () => {
@@ -44,16 +60,73 @@ describe('TUTORIAL_STEPS', () => {
         expect(step('capture').done?.({ ...nothing, session: session('running'), stats: stats(30) })).toBe(true)
     })
 
-    it('finishes the models with a running eye model, and the output once values go out', () => {
+    it('finishes the models with a running eye model, and the output with the switch', () => {
+        // Nothing goes out without a model, and someone who skipped the models must still get past the output.
         expect(step('models').done?.({ ...nothing, tracking: tracking('off', false) })).toBe(false)
         expect(step('models').done?.({ ...nothing, tracking: tracking('running', false) })).toBe(true)
         expect(step('output').done?.({ ...nothing, tracking: tracking('running', false) })).toBe(false)
-        expect(step('output').done?.({ ...nothing, tracking: tracking('running', true) })).toBe(true)
+        expect(step('output').done?.({ ...nothing, tracking: tracking('off', true) })).toBe(true)
     })
 
     it('finishes calibration only with both the gaze and the eyelids', () => {
         expect(step('calibrate').done?.({ ...nothing, calibrated: new Set(['gazeAuto']) })).toBe(false)
         expect(step('calibrate').done?.({ ...nothing, calibrated: new Set(['gazeAuto', 'eyelid']) })).toBe(true)
+    })
+
+    it('finishes the cameras with the crop of all three', () => {
+        expect(step('cameras').done?.({ ...nothing, cropped: new Set([0, 2]) })).toBe(false)
+        expect(step('cameras').done?.({ ...nothing, cropped: new Set([0, 1, 2]) })).toBe(true)
+    })
+
+    it('counts as many parts as it takes to finish', () => {
+        // The bar under the name would otherwise be full too early, or never.
+        const all = { ...nothing, cropped: new Set([0, 1, 2]), calibrated: new Set(['gazeAuto', 'eyelid'] as const) }
+
+        for (const each of TUTORIAL_STEPS) {
+            if (!each.parts) continue
+
+            expect(each.parts.done(nothing), each.id).toBe(0)
+            expect(each.parts.done(all), each.id).toBe(each.parts.count)
+        }
+    })
+
+    it('needs SteamVR for the cameras and the calibration, until they are finished', () => {
+        // A SteamVR that closes after the work is done must not hold the user back.
+        expect(TUTORIAL_STEPS.filter(each => each.vr).map(each => each.id)).toEqual(['cameras', 'calibrate'])
+
+        expect(step('cameras').vr?.needed({ ...nothing, cropped: new Set([0, 1]) })).toBe(true)
+        expect(step('cameras').vr?.needed({ ...nothing, cropped: new Set([0, 1, 2]) })).toBe(false)
+
+        expect(step('calibrate').vr?.needed({ ...nothing, calibrated: new Set(['gazeAuto']) })).toBe(true)
+        expect(step('calibrate').vr?.needed({ ...nothing, calibrated: new Set(['gazeAuto', 'eyelid']) })).toBe(false)
+    })
+})
+
+describe('hasExtra', () => {
+    it('is the face model, once the eyes are tracked without one', () => {
+        const state = (eye: 'off' | 'running', face: string | null) => ({
+            ...nothing,
+            tracking: { eye: { state: eye }, face: { modelId: face } } as TrackingState
+        })
+
+        expect(hasExtra(step('models'), state('off', null))).toBe(false)
+        expect(hasExtra(step('models'), state('running', null))).toBe(true)
+        expect(hasExtra(step('models'), state('running', 'face'))).toBe(false)
+        expect(hasExtra(step('capture'), nothing)).toBe(false)
+    })
+})
+
+describe('stepAfter', () => {
+    it('goes to the next step the user has not been at', () => {
+        expect(stepAfter(0, { connect: 'done' })).toBe(1)
+
+        // Back at the skipped cameras from the output, the user returns there.
+        expect(stepAfter(2, { connect: 'done', capture: 'done', cameras: 'done', models: 'done', calibrate: 'skipped' })).toBe(5)
+    })
+
+    it('ends at the last step', () => {
+        expect(stepAfter(5, { output: 'done' })).toBe(6)
+        expect(stepAfter(6, {})).toBe(6)
     })
 })
 

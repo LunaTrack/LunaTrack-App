@@ -324,7 +324,7 @@ The UI calls Tauri commands, so it must run inside the Tauri window. A plain bro
 - **With the embedded simulator:** `pnpm tauri:dev:sim`, which runs `tauri dev --features embedded-sim`. The controls appear, and the three `sim` commands are registered.
 
 - **Browser mock (dev only):** run `pnpm dev` and open http://localhost:1420/ in a browser. Outside Tauri the layout installs a fake backend from `src/lib/mock/` (three devices, live synthetic frames and stats, and a calibration backend that reads the default layout from `crates/calib/schema`; it is not part of production builds).
-- **Mock scenarios:** add `?mock=empty` (no devices), `?mock=fail` (the client did not start) or `?mock=slow` (every command delayed, to see the splash screen).
+- **Mock scenarios:** add `?mock=empty` (no devices), `?mock=fail` (the client did not start), `?mock=slow` (every command delayed, to see the splash screen), `?mock=first` (a new PC: no device until a search, LEDs off, SteamVR not running) or `?mock=first-novr` (the same without SteamVR).
 
 A typical simulator session, from [`app-backend.md` section 10.6](app-backend.md#106-embedded-simulator-embedded-sim-feature):
 

@@ -9,6 +9,7 @@
     import { settings } from '$lib/state/settings.svelte'
     import { toasts } from '$lib/state/toast.svelte'
     import { vr } from '$lib/state/vr.svelte'
+    import { tourTarget } from '$lib/tutorial/targets'
     import { Button, Switch, ValueSlider } from '$lib/ui'
     import SettingBlock from '$lib/components/settings/SettingBlock.svelte'
     import SettingGroup from '$lib/components/settings/SettingGroup.svelte'
@@ -221,6 +222,7 @@
                                         variant="primary"
                                         disabled={!vr.connected || !available(action) || busy || noData}
                                         onclick={startInVr}
+                                        {@attach tourTarget(`auto:${item.id}`)}
                                     >
                                         {m.calib_action_auto()}
                                     </Button>
@@ -230,6 +232,7 @@
                                         disabled={!simple || !available(action) || busy || noData}
                                         title={simple ? undefined : m.calib_auto_simple_only()}
                                         onclick={() => start(jobKindOf(action.method))}
+                                        {@attach tourTarget(`auto:${item.id}`)}
                                     >
                                         {m.calib_action_auto()}
                                     </Button>

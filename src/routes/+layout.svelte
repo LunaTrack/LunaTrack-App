@@ -8,8 +8,9 @@
     import TitleBar from '$lib/components/shell/TitleBar.svelte'
     import UpdateResultDialog from '$lib/components/shell/UpdateResultDialog.svelte'
     import DeviceSetup from '$lib/components/tutorial/DeviceSetup.svelte'
-    import StopDialog from '$lib/components/tutorial/StopDialog.svelte'
-    import TutorialWindow from '$lib/components/tutorial/TutorialWindow.svelte'
+    import StepRow from '$lib/components/tutorial/StepRow.svelte'
+    import StepScreen from '$lib/components/tutorial/StepScreen.svelte'
+    import TourHighlight from '$lib/components/tutorial/TourHighlight.svelte'
     import { installDevMock } from '$lib/mock'
     import { reducedMotion } from '$lib/motion'
     import { m } from '$lib/paraglide/messages'
@@ -21,14 +22,35 @@
 
     let { children } = $props()
 
+    // The newest crossfade; an older one that was cut short does not end the change
+    let current: ViewTransition | null = null
+
+    // A page change is being drawn
+    let turning = $state(false)
+
     // Tab changes crossfade through the View Transitions API
     onNavigate(navigation => {
         if (!document.startViewTransition || reducedMotion()) return
 
+        // Behind a screen of the tutorial nobody would see it
+        if (tutorial.settingUp || tutorial.opening !== null) return
+
+        // The tutorial's highlight waits until the new page stands, or the crossfade would move it there from the old one
+        turning = true
+
         return new Promise(resolve => {
-            document.startViewTransition(async () => {
+            const transition = document.startViewTransition(async () => {
                 resolve()
-                await navigation.complete
+
+                // Rejects when a newer navigation takes over, which has a transition of its own
+                await navigation.complete.catch(() => {})
+            })
+
+            current = transition
+
+            transition.ready.catch(() => {})
+            transition.finished.finally(() => {
+                if (current === transition) turning = false
             })
         })
     })
@@ -55,8 +77,8 @@
         <div class="shell" inert={calibration.job !== null && calibration.job.kind !== 'recenter'}>
             <TitleBar />
 
-            <!-- The setup guide covers everything but the title strip, so the window can still be moved -->
-            <div class="body" inert={tutorial.settingUp}>
+            <!-- The setup guide and the tutorial's screens cover everything but the title strip, so the window can still be moved -->
+            <div class="body" inert={tutorial.settingUp || tutorial.opening !== null}>
                 <SplitPane
                     id="rail"
                     defaultSize={184}
@@ -70,17 +92,13 @@
                         <Rail {collapsed} />
                     {/snippet}
 
-                    <!-- Positioned, so the toasts and the tutorial stay in their corner while the page scrolls -->
+                    <!-- Positioned, so the toasts stay in their corner while the page scrolls -->
                     <div class="content">
                         <main>
                             {@render children()}
                         </main>
 
-                        {#if tutorial.running && !tutorial.settingUp}
-                            <TutorialWindow />
-                        {/if}
-
-                        <Toaster above={tutorial.running && tutorial.corner === 'bottom-right' ? tutorial.height : 0} />
+                        <Toaster />
                     </div>
                 </SplitPane>
             </div>
@@ -94,7 +112,14 @@
 
         <UpdateResultDialog />
 
-        <StopDialog />
+        <!-- Outside the shell, which they make inert in part, and which a calibration makes inert as a whole -->
+        <TourHighlight {turning} />
+
+        {#if tutorial.running && !tutorial.settingUp}
+            <StepRow />
+        {/if}
+
+        <StepScreen />
     {/key}
 {/if}
 
@@ -119,6 +144,8 @@
     /* Pages scroll inside this region, so the title strip, the rail and the toasts never move */
     main {
         height: 100%;
+        /* The tutorial's row of icons floats over the bottom of the window */
+        padding-bottom: var(--tour-room);
         overflow-y: auto;
         view-transition-name: page;
     }

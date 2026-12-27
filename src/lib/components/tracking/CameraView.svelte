@@ -8,6 +8,7 @@
     import { client } from '$lib/state/client.svelte'
     import { FrameReader, viewHold } from '$lib/state/frames.svelte'
     import { settings } from '$lib/state/settings.svelte'
+    import { tourTarget } from '$lib/tutorial/targets'
     import LandmarkOverlay from './LandmarkOverlay.svelte'
 
     interface Props {
@@ -87,7 +88,7 @@
 </script>
 
 <!-- What is drawn over the picture is made for a dark one, so a light palette gives way to a dark one here -->
-<div class="view" data-palette={paletteOf(settings.value.palette).picture}>
+<div class="view" data-palette={paletteOf(settings.value.palette).picture} {@attach tourTarget(`picture${stream}`)}>
     <canvas bind:this={canvas} width={FRAME_SIDE} height={FRAME_SIDE} aria-label={label} class:hidden={!live}></canvas>
 
     <!-- The canvas shows the crop the model reads, so the points land on it as they are -->

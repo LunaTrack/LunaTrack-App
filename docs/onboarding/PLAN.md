@@ -13,8 +13,9 @@ licence of what ships can be read in the app.
 ## Decisions
 
 - **Setting up the device** (power, Wi-Fi from a phone) is a full-window guide to read, since it happens away from the app.
-- **Everything after it** is a small window in a corner that lists the steps, and bubbles on the real pages. The window
-  can be minimized, and moves to another corner when it covers what the step needs.
+- **Everything after it** happens on the real pages: large words on the darkened page say what to do, with an arrow to it and
+  a pointer that shows the movement. A row of icons at the bottom of the window shows the steps, and each step opens with a
+  screen that names it and says in one line what it is for.
 - The tutorial can be stopped at any time, after one question, and started again in Settings > General.
 - **The device key** is on the tracker's label; reading it from the USB console is a folded hint for people who flash
   their own.
@@ -25,32 +26,61 @@ licence of what ships can be read in the app.
 - The model guide stays short until the fine-tuned eye model is published, and is written out then.
 - There are no terms of use. The safety notice claims no compliance with a standard.
 - A PC that already has a paired device sees the safety notice, but the tutorial doesn't start by itself.
-- Bubbles never block the real controls, and the tutorial changes page only when the user presses a button.
+- The highlight blocks the rest of the page, but can be turned off at any time. A finished step shows its check and then
+  opens the next one by itself, but the page changes only when the user presses a button.
 
 ## Milestones
 
 Branch `feature/onboarding`. Each milestone stops for a look at the UI.
 
 **O1: steps and window.** `tutorial`, `tutorialStep` and `tutorialMarks` in the UI settings, so the tutorial goes on after
-a restart; the steps with what finishes them (`src/lib/tutorial/steps.ts`), the placement (`placement.ts`), the store
-(`state/tutorial.svelte.ts`), the window, the question before stopping, and the row in Settings > General.
+a restart; the steps with what finishes them (`src/lib/tutorial/steps.ts`), the store (`state/tutorial.svelte.ts`), the
+question before stopping, and the row in Settings > General. It listed the steps in a small window in a corner, which O3
+replaced.
 
 **O2: device setup.** The full-window guide: power, the status LED, joining the tracker's own Wi-Fi from a phone, the
 setup page, and a last page that watches for the device on the network. The tutorial starts with it, Back on the first
 step returns to it, and the Devices page offers it while no device is found. `?mock=first` starts without a device and
 finds one on the first search.
 
-**O3: bubbles.** Targets on the real pages, the SteamVR check, the LED brightness in the crop popup, and a `?mock=first`
-scenario that starts like a new PC.
+**O3: highlight.** The page is darkened around what to do next, with a dashed line around it, and large words on the dark
+say it in a short title. The dark part takes no presses, so what an instruction needs besides its target stays lit too, such
+as the pictures while the LED is adjusted. **Highlight off** (or Escape, outside a dialog) gives the whole page back until
+the next step, and the row of icons turns it on again.
+
+- Each step lists its instructions (`steps.ts`), and `bubbles.ts` picks the first whose target is on screen and still has
+  to be used. Elements register with `{@attach tourTarget('...')}` (`targets.ts`).
+- `TourHighlight.svelte` draws the veil, the line, the words and the arrow. The geometry is in `spotlight.ts`: the words go
+  near their target but, while there is room, not over anything lit, and the arrow gets as long as that takes.
+- The veil stays from one instruction to the next and under the screens in between, so the page never flashes up. Behind the
+  words the page is blurred instead of shaded, which fits light palettes as well as dark ones. The blur grows in layers towards
+  the words, so it has no visible edge, and stays off what is lit.
+- `PointerDemo.svelte` shows the press, the slide or the drag on the target. It has none for the flips, since nothing has to
+  be pressed when the picture is right, and none with reduced motion.
+- `StepRow.svelte` is the row of icons. The current one unfolds with its name and how far it is; pressing another one shows
+  what that step is about, and offers to go there. Pages, dialogs and toasts end above the row (`--tour-room`).
+- `StepScreen.svelte` is the screen that opens a step. It also asks before the tutorial is stopped, names the skipped steps at
+  the end, and checks SteamVR: until that is connected, the step can only be passed over.
+- The crop popup also has the LED brightness. On its last instruction the user may use the whole popup (**Edit more**), and
+  from the second camera on at any time (**Skip the details**).
+- After the last camera the settings panel turns to the left eye, only to say that the settings are at their defaults and can be
+  fine-tuned there. Next goes on without a change. The default values themselves are still to be chosen.
+- The app cannot see whether the cameras were adjusted before, so that step also offers **Already set up**, which marks it done.
+
+Finishing the setup guide goes on with the steps, also when it was opened from the Devices page, unless the tutorial has
+been finished before.
+
+In the browser, `?mock=first` starts like a new PC (no device, LEDs off, SteamVR not running) and `?mock=first-novr` has no
+SteamVR at all.
 
 | Step | Page | Leads to | Finished when |
 |---|---|---|---|
 | Connect | Devices | the device, Pair, the key | connected |
 | Capture | Tracking | Start | capture runs and pictures arrive |
-| Cameras | Tracking | SteamVR, Crop, then in the popup the LED, the flips, the crop and Save | the user says so |
-| Models | Settings > Tracking | Import | the eye model runs |
-| Calibrate | Calibration | SteamVR, Auto calibrate for the gaze, then the eyelids | both worked, or the user says so |
-| Output | Settings > Tracking | the output switch; the module and its eye setting | values go out |
+| Cameras | Tracking | SteamVR, Crop, then in the popup the LED, the flips, the crop and Save; then the settings panel at the left eye | the crop of all three is saved, and the user goes on from the settings |
+| Models | Settings > Tracking | Import | the eye model runs, and the face model too or the user goes on |
+| Calibrate | Calibration | SteamVR, Auto calibrate for the gaze, then the eyelids | both worked |
+| Output | Settings > Tracking | the output switch; the module and its eye setting | the switch is on, since nothing goes out without a model |
 | Finish | | the skipped steps, and where to start again | |
 
 **O4: first run.** Language, a short welcome and the safety notice with **I understand**, stored with the notice's version

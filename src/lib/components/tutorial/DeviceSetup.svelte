@@ -39,7 +39,16 @@
     }
 </script>
 
-<div class="guide" role="dialog" aria-modal="true" aria-label={m.setup_title()} tabindex="-1" onkeydown={onKeydown}>
+<!-- Behind the question whether to stop, it waits -->
+<div
+    class="guide"
+    role="dialog"
+    aria-modal="true"
+    aria-label={m.setup_title()}
+    tabindex="-1"
+    inert={tutorial.asking}
+    onkeydown={onKeydown}
+>
     <header>
         <h2>{m.setup_title()}</h2>
 
@@ -105,7 +114,7 @@
 <style>
     /*
      * Covers the app below the title strip, so the window can still be moved and closed. Above the toasts (30), and under
-     * the dialog (40) that asks whether to stop. The layout makes what it covers inert.
+     * the screen (54) that asks whether to stop. The layout makes what it covers inert.
      */
     .guide {
         position: fixed;
@@ -115,7 +124,7 @@
         grid-template-rows: auto minmax(0, 1fr) auto;
         background: var(--night);
         outline: none;
-        /* It and the window are never there together, and share the layer that stays over a page change */
+        /* It and the row of icons are never there together, and share the layer that stays over a page change */
         view-transition-name: tutorial;
     }
 

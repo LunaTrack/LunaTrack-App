@@ -17,6 +17,7 @@
     import { cameraWarning, leftOutLabel } from '$lib/state/status'
     import { CROP_SIDE_RANGE, FULL_CROP } from '$lib/state/settings'
     import { settings } from '$lib/state/settings.svelte'
+    import { tourTarget } from '$lib/tutorial/targets'
     import { Button, Dialog, Segmented, Separator } from '$lib/ui'
     import CropField from './CropField.svelte'
     import {
@@ -33,9 +34,19 @@
     } from './cropEdit'
     import FlipButtons from './FlipButtons.svelte'
     import LandmarkOverlay from './LandmarkOverlay.svelte'
+    import LedRow from './LedRow.svelte'
     import { frameRateKeys, roiItems } from './panelParams'
 
-    let { camera, title, open = $bindable() }: { camera: number; title: string; open: boolean } = $props()
+    interface Props {
+        /** Camera 0 to 2. */
+        camera: number
+        title: string
+        open: boolean
+        /** The popup closed with Save. */
+        onsaved?: () => void
+    }
+
+    let { camera, title, open = $bindable(), onsaved }: Props = $props()
 
     // What is drawn over the pictures is made for dark ones, so a light palette gives way to a dark one there.
     const picturePalette = $derived(paletteOf(settings.value.palette).picture)
@@ -564,6 +575,8 @@
         openingCrop = settings.value.cameraCrops[camera]
 
         await leave()
+
+        if (!open) onsaved?.()
     }
 
     /**
@@ -610,7 +623,7 @@
     <div class="form">
         <div class="columns">
             <div class="stage-column">
-                <div class="stage" data-palette={picturePalette} bind:clientWidth={stageWidth}>
+                <div class="stage" data-palette={picturePalette} bind:clientWidth={stageWidth} {@attach tourTarget('cropStage')}>
                     <!-- The live picture: the raw frame the device sends, drawn at the window's place -->
                     <div
                         class="frame"
@@ -736,7 +749,7 @@
                     </div>
                 </div>
 
-                <div class="controls">
+                <div class="controls" {@attach tourTarget('cropTools')}>
                     <Segmented
                         bind:value={() => String(scale), next => void changeScale(Number(next))}
                         disabled={busy || opening === null || (capture !== 'stopped' && capture !== 'running')}
@@ -778,7 +791,7 @@
             <div class="side-column">
                 <h3>{m.config_crop_model_input()}</h3>
 
-                <div class="model" data-palette={picturePalette}>
+                <div class="model" data-palette={picturePalette} {@attach tourTarget('cropModel')}>
                     <canvas
                         bind:this={modelCanvas}
                         width={FRAME_SIDE}
@@ -793,14 +806,22 @@
 
                 <p class="hint">{m.config_crop_model_hint()}</p>
 
-                {#if camera === 0}
-                    <p class="hint">{m.config_crop_orientation_left()}</p>
-                {:else if camera === 1}
-                    <p class="hint">{m.config_crop_orientation_right()}</p>
-                {/if}
+                <!-- Here too, since nothing shows in the pictures before the LED is on. Like the flips, it acts at once and
+                     Discard leaves it. -->
+                <div {@attach tourTarget('cropLed')}>
+                    <LedRow {camera} />
+                </div>
 
-                <div class="flips">
-                    <FlipButtons {camera} disabled={capture === null} />
+                <div class="orientation" {@attach tourTarget('cropFlips')}>
+                    {#if camera === 0}
+                        <p class="hint">{m.config_crop_orientation_left()}</p>
+                    {:else if camera === 1}
+                        <p class="hint">{m.config_crop_orientation_right()}</p>
+                    {/if}
+
+                    <div class="flips">
+                        <FlipButtons {camera} disabled={capture === null} />
+                    </div>
                 </div>
 
                 <Separator />
@@ -861,7 +882,9 @@
 
     {#snippet actions()}
         <Button variant="secondary" disabled={busy} onclick={discard}>{m.config_roi_discard()}</Button>
-        <Button variant="primary" disabled={busy || opening === null} onclick={save}>{m.config_roi_save()}</Button>
+        <Button variant="primary" disabled={busy || opening === null} onclick={save} {@attach tourTarget('cropSave')}>
+            {m.config_roi_save()}
+        </Button>
     {/snippet}
 </Dialog>
 
@@ -883,14 +906,14 @@
     /*
      * The stage takes the room the window has, both ways: across, what is left beside the side column (the dialog's
      * margins and padding, 2 x 24 px each, the 300 px column and the 24 px gap: 420 px, and some for a scrollbar), and
-     * down, what is left under the title, the controls, the hints and the buttons. The dialog fits around it, so a wide
+     * down, what is left under the title, the controls, the hints, the buttons and the tutorial's row of icons. The dialog fits around it, so a wide
      * window leaves no gap between the columns.
      */
     .stage-column {
         flex: 0 0 auto;
         /* No percentage here: the dialog sizes itself from this width, and a percentage of it would leave the column
            its content's width, too narrow for the side column to fit */
-        width: max(500px, min(calc(100vw - 440px), calc((100vh - 340px) * 4 / 3)));
+        width: max(500px, min(calc(100vw - 440px), calc((100vh - var(--tour-room) - 340px) * 4 / 3)));
         display: grid;
         gap: var(--s-3);
         align-content: start;
@@ -1093,6 +1116,11 @@
         overflow: hidden;
         border-radius: var(--r-control);
         background: var(--void);
+    }
+
+    .orientation {
+        display: grid;
+        gap: var(--s-3);
     }
 
     .flips {

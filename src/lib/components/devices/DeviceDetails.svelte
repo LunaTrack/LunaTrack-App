@@ -16,6 +16,7 @@
     import { statusLabel, type DeviceStatus } from '$lib/state/status'
     import { toasts } from '$lib/state/toast.svelte'
     import { update } from '$lib/state/update.svelte'
+    import { tourTarget } from '$lib/tutorial/targets'
     import { Badge, Button, ConfirmButton, Tabs } from '$lib/ui'
     import ConfigurationTab from './ConfigurationTab.svelte'
     import type { DeviceForm } from './deviceForm'
@@ -126,7 +127,9 @@
                     {m.devices_disconnect()}
                 </Button>
             {:else if primary === 'pair'}
-                <Button variant="primary" onclick={() => (pairOpen = true)}>{m.devices_pair()}</Button>
+                <Button variant="primary" onclick={() => (pairOpen = true)} {@attach tourTarget('devicePair')}>
+                    {m.devices_pair()}
+                </Button>
             {:else}
                 {#if device.encryptionRefused}
                     <ConfirmButton
@@ -137,7 +140,13 @@
                     />
                 {/if}
 
-                <Button variant="primary" busy={action.pending} disabled={!device.discovered} onclick={() => connectDevice()}>
+                <Button
+                    variant="primary"
+                    busy={action.pending}
+                    disabled={!device.discovered}
+                    onclick={() => connectDevice()}
+                    {@attach tourTarget('deviceConnect')}
+                >
                     {m.devices_connect()}
                 </Button>
             {/if}

@@ -4,6 +4,7 @@
     import { kindsOfSlot } from '$lib/state/tracking'
     import { tracking } from '$lib/state/tracking.svelte'
     import { settings } from '$lib/state/settings.svelte'
+    import { tourTarget } from '$lib/tutorial/targets'
     import { Button, ConfirmButton, Dialog, NumberStepper, Segmented, Select } from '$lib/ui'
     import SettingBlock from './SettingBlock.svelte'
     import SettingGroup from './SettingGroup.svelte'
@@ -106,6 +107,7 @@
                         options={modelOptions}
                         aria-label={m.track_model()}
                         onValueChange={selectModel}
+                        {@attach slot === 'eye' && tourTarget('eyeModel')}
                     />
 
                     <ConfirmButton
@@ -125,7 +127,13 @@
 
         <SettingRow label={m.track_import_row()}>
             {#snippet children()}
-                <Button disabled={!tracking.state?.usable} onclick={openImport}>{m.track_import()}</Button>
+                <Button
+                    disabled={!tracking.state?.usable}
+                    onclick={openImport}
+                    {@attach tourTarget(slot === 'eye' ? 'eyeImport' : 'faceImport')}
+                >
+                    {m.track_import()}
+                </Button>
             {/snippet}
         </SettingRow>
 
@@ -268,7 +276,7 @@
 
 <Dialog bind:open={importing} title={m.track_import_title()}>
     {#if slot === 'eye'}
-        <div class="kind">
+        <div class="kind" {@attach tourTarget('eyeKind')}>
             <span>{m.track_import_kind()}</span>
 
             <Segmented
@@ -286,7 +294,9 @@
 
     {#snippet actions()}
         <Button onclick={() => (importing = false)}>{m.common_cancel()}</Button>
-        <Button variant="primary" onclick={chooseFile}>{m.track_import_choose()}</Button>
+        <Button variant="primary" onclick={chooseFile} {@attach slot === 'eye' && tourTarget('eyeFile')}>
+            {m.track_import_choose()}
+        </Button>
     {/snippet}
 </Dialog>
 

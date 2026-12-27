@@ -1,13 +1,17 @@
 <script lang="ts">
     import Crop from '@lucide/svelte/icons/crop'
     import ScanEye from '@lucide/svelte/icons/scan-eye'
+    import { CP } from '$lib/components/settings/params'
     import { m } from '$lib/paraglide/messages'
     import { client } from '$lib/state/client.svelte'
     import { cameraTiming } from '$lib/state/cameraTiming.svelte'
     import { captureOf } from '$lib/state/config'
+    import { config } from '$lib/state/config.svelte'
     import { FACE_STREAM } from '$lib/state/frames.svelte'
     import { settings } from '$lib/state/settings.svelte'
     import { cameraWarning, leftOutHint, leftOutLabel } from '$lib/state/status'
+    import { tutorial } from '$lib/state/tutorial.svelte'
+    import { tourTarget } from '$lib/tutorial/targets'
     import { Badge, IconButton } from '$lib/ui'
     import CameraView from './CameraView.svelte'
     import CropPopup from './CropPopup.svelte'
@@ -35,6 +39,11 @@
     // Only the eye cameras have a model that places points.
     const hasLandmarks = $derived(stream !== FACE_STREAM)
     const showLandmarks = $derived(settings.value.showLandmarks)
+
+    // The tutorial goes on from the brightness once the LED is on
+    $effect(() => {
+        if (roiOpen) tutorial.noteLed(Number(config.capture.value(CP.LED_DUTY, stream) ?? 0) > 0)
+    })
 </script>
 
 <!--
@@ -78,7 +87,14 @@
     </dl>
 
     <div class="toolbar">
-        <IconButton size="md" variant="quiet" aria-label={m.config_crop()} disabled={!connected} onclick={() => (roiOpen = true)}>
+        <IconButton
+            size="md"
+            variant="quiet"
+            aria-label={m.config_crop()}
+            disabled={!connected}
+            onclick={() => (roiOpen = true)}
+            {@attach tourTarget(`crop${stream}`)}
+        >
             {#snippet children()}
                 <Crop size="1em" aria-hidden="true" />
             {/snippet}
@@ -104,7 +120,7 @@
     </div>
 
     {#if roiOpen}
-        <CropPopup camera={stream} {title} bind:open={roiOpen} />
+        <CropPopup camera={stream} {title} bind:open={roiOpen} onsaved={() => tutorial.noteCrop(stream)} />
     {/if}
 </article>
 

@@ -2,13 +2,11 @@
     import Lightbulb from '@lucide/svelte/icons/lightbulb'
     import LightbulbOff from '@lucide/svelte/icons/lightbulb-off'
     import { Popover } from 'bits-ui'
-    import ParamRows from '$lib/components/settings/ParamRows.svelte'
     import { CP } from '$lib/components/settings/params'
     import { m } from '$lib/paraglide/messages'
-    import { client } from '$lib/state/client.svelte'
-    import { captureOf } from '$lib/state/config'
     import { config } from '$lib/state/config.svelte'
     import { IconButton } from '$lib/ui'
+    import LedRow from './LedRow.svelte'
 
     interface Props {
         /** Camera 0 to 2. */
@@ -19,7 +17,6 @@
     let { camera, disabled }: Props = $props()
 
     const store = config.capture
-    const capture = $derived(captureOf(client.session))
     const duty = $derived(store.numeric(CP.LED_DUTY, camera))
 
     let open = $state(false)
@@ -30,18 +27,9 @@
 
         return store.acquire()
     })
-
-    /**
-     * Open or close the popover. The duty acts while it is dragged, and this PC keeps it for the device.
-     *
-     * @param next Whether the popover is open now.
-     */
-    function openChange(next: boolean) {
-        open = next
-    }
 </script>
 
-<Popover.Root {open} onOpenChange={openChange}>
+<Popover.Root bind:open>
     <Popover.Trigger>
         {#snippet child({ props })}
             <IconButton {...props} size="md" aria-label={m.config_led_duty()} variant={duty !== 0 ? 'soft' : 'quiet'} {disabled}>
@@ -59,15 +47,7 @@
     <Popover.Portal>
         <Popover.Content class="lt-popover" align="end" sideOffset={6}>
             <div class="rows">
-                <ParamRows
-                    domain="capture"
-                    {store}
-                    params={[CP.LED_DUTY]}
-                    target={() => camera}
-                    read={(param, target) => store.value(param, target)}
-                    write={(param, target, value) => store.setLive(target, [{ param, target, value }])}
-                    {capture}
-                />
+                <LedRow {camera} />
             </div>
         </Popover.Content>
     </Popover.Portal>

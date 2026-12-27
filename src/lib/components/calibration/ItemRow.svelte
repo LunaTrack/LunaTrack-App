@@ -4,6 +4,7 @@
     import { layoutLabel } from '$lib/calibration/labels'
     import { m } from '$lib/paraglide/messages'
     import { settings } from '$lib/state/settings.svelte'
+    import { tourTarget } from '$lib/tutorial/targets'
 
     interface Props {
         item: Item
@@ -22,7 +23,12 @@
     const advanced = $derived(settings.isAdvanced(item.id))
 </script>
 
-<a href="/calibration/{item.id}" class:unprovided={notProvided} aria-current={selected ? 'page' : undefined}>
+<a
+    href="/calibration/{item.id}"
+    class:unprovided={notProvided}
+    aria-current={selected ? 'page' : undefined}
+    {@attach tourTarget(`item:${item.id}`)}
+>
     <span class="label">{layoutLabel(item.label)}</span>
 
     {#if advanced || sync > 0}

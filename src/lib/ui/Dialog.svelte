@@ -72,7 +72,8 @@
     :global(.lt-dialog) {
         position: fixed;
         z-index: 41;
-        top: 50%;
+        /* In the middle of what the tutorial's row of icons leaves of the window */
+        top: calc((100vh - var(--tour-room)) / 2);
         left: 50%;
         translate: -50% -50%;
         width: min(32rem, calc(100vw - 2 * var(--s-6)));
@@ -95,7 +96,7 @@
     /* Wide enough for the largest crop area at normal text size */
     :global(.lt-dialog-wide) {
         width: min(46rem, calc(100vw - 2 * var(--s-6)));
-        max-height: calc(100vh - 2 * var(--s-6));
+        max-height: calc(100vh - var(--tour-room) - 2 * var(--s-6));
         grid-template-rows: auto minmax(0, 1fr);
         grid-template-columns: minmax(0, 1fr);
 
