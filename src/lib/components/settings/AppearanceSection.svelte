@@ -57,7 +57,7 @@
                 aria-label={m.settings_language()}
                 options={[
                     { value: 'en', label: m.settings_language_en() },
-                    { value: 'ko', label: m.settings_language_ko(), disabled: true }
+                    { value: 'ko', label: m.settings_language_ko() }
                 ]}
             />
         {/snippet}
