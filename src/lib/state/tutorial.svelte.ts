@@ -3,6 +3,7 @@ import { page } from '$app/state'
 import type { JobKind, JobResultView, TutorialMark } from '../api/types'
 import { m } from '$lib/paraglide/messages'
 import type { Corner } from '../tutorial/placement'
+import { SETUP_PAGES, SETUP_STEP } from '../tutorial/setup'
 import { isAtStep, stepIndexOf, stepStates, TUTORIAL_STEPS, type TutorialContext, type TutorialStep } from '../tutorial/steps'
 import { client } from './client.svelte'
 import { settings } from './settings.svelte'
@@ -10,7 +11,7 @@ import { toasts } from './toast.svelte'
 import { tracking } from './tracking.svelte'
 
 /**
- * The tutorial: which step it is at and how the others ended. The progress lives in the settings, so it goes on after a
+ * The tutorial: first the guide that sets up the tracker, then the window with its steps. It holds which step it is at and how the others ended. The progress lives in the settings, so it goes on after a
  * restart. The rest lives here and not in the window, which a language change rebuilds.
  */
 export class TutorialStore {
@@ -19,6 +20,12 @@ export class TutorialStore {
 
     /** The question whether to stop is open. */
     asking = $state(false)
+
+    /** The page of the setup guide. */
+    setupPage = $state(0)
+
+    /** The setup guide was opened once more, from the Devices page or with Back, so closing it ends nothing. */
+    setupAgain = $state(false)
 
     /** The corner of the page the window is in. */
     corner = $state<Corner>('bottom-right')
@@ -30,6 +37,9 @@ export class TutorialStore {
     #calibrated = $state.raw<ReadonlySet<JobKind>>(new Set())
 
     running = $derived(settings.value.tutorial === 'running')
+
+    /** The setup guide covers the app. */
+    settingUp = $derived(this.setupAgain || (this.running && settings.value.tutorialStep === SETUP_STEP))
 
     index = $derived(stepIndexOf(settings.value.tutorialStep))
 
@@ -58,14 +68,40 @@ export class TutorialStore {
         return this.index === TUTORIAL_STEPS.length - 1
     }
 
-    /** Start from the first step, forgetting an earlier run. */
+    /** Start with the setup guide, forgetting an earlier run. */
     start(): void {
         this.minimized = false
         this.asking = false
+        this.setupPage = 0
+        this.setupAgain = false
         this.#calibrated = new Set()
 
-        void settings.update({ tutorial: 'running', tutorialMarks: {} })
-        this.select(0)
+        void settings.update({ tutorial: 'running', tutorialMarks: {}, tutorialStep: SETUP_STEP })
+
+        // Already behind the guide, so that the page does not change in view when the guide closes
+        this.openPage()
+    }
+
+    /**
+     * Open the setup guide once more, without changing the step the tutorial is at.
+     *
+     * @param page The page to start at.
+     */
+    openSetup(page = 0): void {
+        this.setupPage = page
+        this.setupAgain = true
+    }
+
+    /** The tracker is set up: go back to where the guide was opened, or on to the first step. */
+    finishSetup(): void {
+        if (this.setupAgain) this.setupAgain = false
+        else this.select(0)
+    }
+
+    /** Close the setup guide before its end. As a part of the tutorial, that asks whether to stop. */
+    closeSetup(): void {
+        if (this.setupAgain) this.setupAgain = false
+        else this.asking = true
     }
 
     /** The current step is finished: go on to the next one, or end after the last. */
@@ -82,9 +118,10 @@ export class TutorialStore {
         this.#leave('skipped')
     }
 
-    /** Go back to the step before. */
+    /** Go back to the step before; before the first one is the setup guide's last page. */
     back(): void {
         if (this.index > 0) this.select(this.index - 1)
+        else this.openSetup(SETUP_PAGES.length - 1)
     }
 
     /**

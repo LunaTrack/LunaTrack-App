@@ -158,9 +158,7 @@
         </ol>
 
         <footer>
-            <Button variant="quiet" size="sm" disabled={tutorial.index === 0} onclick={() => tutorial.back()}>
-                {m.tutorial_back()}
-            </Button>
+            <Button variant="quiet" size="sm" onclick={() => tutorial.back()}>{m.tutorial_back()}</Button>
 
             <div class="forward">
                 {#if tutorial.last}

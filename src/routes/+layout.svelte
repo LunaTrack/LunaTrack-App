@@ -7,6 +7,7 @@
     import Splash from '$lib/components/shell/Splash.svelte'
     import TitleBar from '$lib/components/shell/TitleBar.svelte'
     import UpdateResultDialog from '$lib/components/shell/UpdateResultDialog.svelte'
+    import DeviceSetup from '$lib/components/tutorial/DeviceSetup.svelte'
     import StopDialog from '$lib/components/tutorial/StopDialog.svelte'
     import TutorialWindow from '$lib/components/tutorial/TutorialWindow.svelte'
     import { installDevMock } from '$lib/mock'
@@ -54,32 +55,39 @@
         <div class="shell" inert={calibration.job !== null && calibration.job.kind !== 'recenter'}>
             <TitleBar />
 
-            <SplitPane
-                id="rail"
-                defaultSize={184}
-                min={148}
-                max={280}
-                collapseAt={108}
-                collapsedSize={64}
-                label={m.rail_resize()}
-            >
-                {#snippet pane({ collapsed })}
-                    <Rail {collapsed} />
-                {/snippet}
+            <!-- The setup guide covers everything but the title strip, so the window can still be moved -->
+            <div class="body" inert={tutorial.settingUp}>
+                <SplitPane
+                    id="rail"
+                    defaultSize={184}
+                    min={148}
+                    max={280}
+                    collapseAt={108}
+                    collapsedSize={64}
+                    label={m.rail_resize()}
+                >
+                    {#snippet pane({ collapsed })}
+                        <Rail {collapsed} />
+                    {/snippet}
 
-                <!-- Positioned, so the toasts and the tutorial stay in their corner while the page scrolls -->
-                <div class="content">
-                    <main>
-                        {@render children()}
-                    </main>
+                    <!-- Positioned, so the toasts and the tutorial stay in their corner while the page scrolls -->
+                    <div class="content">
+                        <main>
+                            {@render children()}
+                        </main>
 
-                    {#if tutorial.running}
-                        <TutorialWindow />
-                    {/if}
+                        {#if tutorial.running && !tutorial.settingUp}
+                            <TutorialWindow />
+                        {/if}
 
-                    <Toaster above={tutorial.running && tutorial.corner === 'bottom-right' ? tutorial.height : 0} />
-                </div>
-            </SplitPane>
+                        <Toaster above={tutorial.running && tutorial.corner === 'bottom-right' ? tutorial.height : 0} />
+                    </div>
+                </SplitPane>
+            </div>
+
+            {#if tutorial.settingUp}
+                <DeviceSetup />
+            {/if}
         </div>
 
         <AutoCalibrateOverlay />
@@ -97,6 +105,10 @@
         display: grid;
         grid-template-rows: var(--header-h) minmax(0, 1fr);
         height: 100vh;
+    }
+
+    .body {
+        min-height: 0;
     }
 
     .content {

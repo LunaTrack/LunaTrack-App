@@ -71,36 +71,37 @@ const device = (patch: Partial<DeviceView> & Pick<DeviceView, 'deviceId' | 'name
 
 /**
  * Install a fake Tauri backend with a few canned devices. Scenarios, chosen by `?mock=`:
- * `empty` has no devices, `fail` is a client that did not start, `slow` delays every command.
+ * `empty` has no devices, `first` neither until a search finds a new tracker, `fail` is a client that did not start,
+ * `slow` delays every command.
  *
  * @param scenario The query value, if any.
  */
 export function installBackend(scenario: string | null): void {
-    let devices: DeviceView[] =
-        scenario === 'empty'
-            ? []
-            : [
-                  device({
-                      deviceId: LUNA_ID,
-                      name: 'LunaTrack C5',
-                      addr: '192.168.4.21:4210',
-                      paired: true,
-                      connected: true,
-                      active: true
-                  }),
-                  device({ deviceId: DESK_ID, name: 'Desk C5', addr: '192.168.4.22:4210', paired: false }),
-                  device({ deviceId: SPARE_ID, name: 'Spare C5', addr: '192.168.4.23:4210', paired: true, active: true })
-              ]
+    const bare = scenario === 'empty' || scenario === 'first'
 
-    let session: SessionView =
-        scenario === 'empty'
-            ? { state: { kind: 'idle' }, deviceId: null, deviceName: null, encrypted: false }
-            : {
-                  state: { kind: 'connected', capture: 'running', epoch: 7 },
+    let devices: DeviceView[] = bare
+        ? []
+        : [
+              device({
                   deviceId: LUNA_ID,
-                  deviceName: 'LunaTrack C5',
-                  encrypted: true
-              }
+                  name: 'LunaTrack C5',
+                  addr: '192.168.4.21:4210',
+                  paired: true,
+                  connected: true,
+                  active: true
+              }),
+              device({ deviceId: DESK_ID, name: 'Desk C5', addr: '192.168.4.22:4210', paired: false }),
+              device({ deviceId: SPARE_ID, name: 'Spare C5', addr: '192.168.4.23:4210', paired: true, active: true })
+          ]
+
+    let session: SessionView = bare
+        ? { state: { kind: 'idle' }, deviceId: null, deviceName: null, encrypted: false }
+        : {
+              state: { kind: 'connected', capture: 'running', epoch: 7 },
+              deviceId: LUNA_ID,
+              deviceName: 'LunaTrack C5',
+              encrypted: true
+          }
 
     let settings: UiSettings = DEFAULT_SETTINGS
     let maximized = false
@@ -216,6 +217,11 @@ export function installBackend(scenario: string | null): void {
 
         probe: () => {
             log('info', 'Probe sent')
+
+            if (scenario === 'first' && devices.length === 0) {
+                devices = [device({ deviceId: LUNA_ID, name: 'LunaTrack-1A2B', addr: '192.168.4.21:4210' })]
+            }
+
             publishDevices()
         },
         pair: args => {

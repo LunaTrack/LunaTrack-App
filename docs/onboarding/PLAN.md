@@ -36,7 +36,9 @@ a restart; the steps with what finishes them (`src/lib/tutorial/steps.ts`), the 
 (`state/tutorial.svelte.ts`), the window, the question before stopping, and the row in Settings > General.
 
 **O2: device setup.** The full-window guide: power, the status LED, joining the tracker's own Wi-Fi from a phone, the
-setup page, and a last page that watches for the device on the network.
+setup page, and a last page that watches for the device on the network. The tutorial starts with it, Back on the first
+step returns to it, and the Devices page offers it while no device is found. `?mock=first` starts without a device and
+finds one on the first search.
 
 **O3: bubbles.** Targets on the real pages, the SteamVR check, the LED brightness in the crop popup, and a `?mock=first`
 scenario that starts like a new PC.

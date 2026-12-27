@@ -17,6 +17,7 @@
     import { encryption } from '$lib/state/encryption.svelte'
     import { startup } from '$lib/state/startup.svelte'
     import { deviceStatus } from '$lib/state/status'
+    import { tutorial } from '$lib/state/tutorial.svelte'
     import { update } from '$lib/state/update.svelte'
     import { Button, SplitPane } from '$lib/ui'
 
@@ -172,6 +173,8 @@
 
             <h2>{m.devices_empty_title()}</h2>
             <p>{m.devices_empty_body()}</p>
+
+            <Button onclick={() => tutorial.openSetup()}>{m.devices_empty_setup()}</Button>
         </div>
     {/if}
 </SplitPane>
