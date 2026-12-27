@@ -282,4 +282,4 @@ Status: done and merged to main. These have no milestone number of their own in 
 - A deband or dither filter on decoded frames, only if banding is found to hurt tracking.
 - Camera data authentication: the amended v2 encrypts records (confidentiality only); authenticity would need a new record format.
 - Frame-rate target and recording/export are deferred.
-- UI: light theme (tokens are ready), Korean translations, the calibration preview and its popup, CONFIGURE-backed frame rate and tracking pause, and a bundle-identifier change (needs a migration of the app-data directory).
+- UI: light theme (tokens are ready), the calibration preview and its popup, CONFIGURE-backed frame rate and tracking pause, and a bundle-identifier change (needs a migration of the app-data directory).

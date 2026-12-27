@@ -110,7 +110,7 @@ The calibration pages spend the boldness the concept promised (section 1) on one
 
 ## 8. Copy and i18n
 
-- Every visible string is a Paraglide message (`messages/en.json`, imported as `m.key()`). Keys are sorted. Korean (`messages/ko.json`) is deferred, and a test keeps its keys a subset of English.
+- Every visible string is a Paraglide message (`messages/en.json`, imported as `m.key()`). Keys are sorted. Korean is in `messages/ko.json`, where text that only developer mode or special builds show stays in English. A test keeps its keys a subset of English, and a key missing there shows the English text.
 - The locale comes from the UI settings through a custom strategy (`src/lib/i18n.ts`). Messages are not reactive, so the layout re-renders under `{#key locale}`.
 - Write for the user:
   - "Search again", not "Probe".
