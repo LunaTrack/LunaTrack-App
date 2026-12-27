@@ -1,0 +1,195 @@
+/*
+ * The colour palettes. See docs/design.md.
+ *
+ * A palette gives every colour token a value, under its id in `data-palette`. The setting puts the attribute on
+ * <html>; on any other element it draws only that part in another palette, as the previews in Settings and the
+ * camera pictures do. The ids mirror src/lib/palettes.ts and SUPPORTED_PALETTES in src-tauri/src/settings.rs.
+ *
+ * Except for LunaTrack's own, the values are the published ones of each project (static/licenses/color-palettes.txt).
+ * A light palette's colours are too pale to read as text, so some are mixed in oklab with the palette's own text
+ * colour; the comment beside each says which colour it was and how much of it is left.
+ */
+
+/* What follows from the other tokens, and what every dark palette shares */
+:root,
+[data-palette] {
+    color-scheme: dark;
+
+    --moon-soft: color-mix(in srgb, var(--moon) 15%, transparent);
+
+    /* Gold as text, a thin line or a handle; a light palette needs a darker one than under a button's label */
+    --star-deep: var(--star);
+
+    /* Mixed into a colour to show the pointer is on it */
+    --hover-tint: white;
+
+    /* The one level of depth, for floating elements only (toasts, dialogs) */
+    --lift: 0 10px 30px rgb(5 4 14 / 0.55), 0 1px 0 rgb(255 255 255 / 0.04) inset;
+
+    /* Text inherits a colour, not the token, so a part in another palette must set it again */
+    color: var(--ink);
+}
+
+/* What the light palettes share; a dark shadow would look like dirt on a light surface */
+[data-palette='catppuccin-latte'],
+[data-palette='rose-pine-dawn'] {
+    color-scheme: light;
+
+    --hover-tint: black;
+    --lift:
+        0 10px 30px color-mix(in srgb, var(--ink) 22%, transparent), 0 0 0 1px color-mix(in srgb, var(--ink) 12%, transparent);
+}
+
+:root,
+[data-palette='lunatrack'] {
+    /* Surfaces: tone steps of the night sky around the logo's moon */
+    --void: #12111b;
+    --night: #1c1a2a;
+    --dusk: #262436;
+    --twilight: #322f45;
+    --twilight-hi: #3d3953;
+
+    /* The two logo accents, each with one job:
+       moon = where you are (selection, focus), star = act / your range */
+    --moon: #cdc2da;
+    --star: #ecd9a6;
+    --star-ink: #2a2234;
+
+    /* Text */
+    --ink: #ece9f1;
+    --ink-dim: #a29eb3;
+    --ink-faint: #6f6b84;
+
+    /* Live values: calibrated is white, raw (filtered only) is grey */
+    --calib: #ffffff;
+    --raw: #7c7990;
+
+    /* Status; info marks a device that is there and ready */
+    --ok: #96cfb5;
+    --warn: #e6b88d;
+    --bad: #df95a3;
+    --info: #98b6dc;
+}
+
+[data-palette='catppuccin-mocha'] {
+    --void: #11111b; /* crust */
+    --night: #181825; /* mantle */
+    --dusk: #1e1e2e; /* base */
+    --twilight: #313244; /* surface0 */
+    --twilight-hi: #45475a; /* surface1 */
+
+    --moon: #b4befe; /* lavender */
+    --star: #f9e2af; /* yellow */
+    --star-ink: #11111b; /* crust */
+
+    --ink: #cdd6f4; /* text */
+    --ink-dim: #a6adc8; /* subtext0 */
+    --ink-faint: #7f849c; /* overlay1 */
+
+    --calib: #cdd6f4; /* text */
+    --raw: #7f849c; /* overlay1 */
+
+    --ok: #a6e3a1; /* green */
+    --warn: #fab387; /* peach */
+    --bad: #f38ba8; /* red */
+    --info: #89b4fa; /* blue */
+}
+
+[data-palette='catppuccin-macchiato'] {
+    --void: #181926; /* crust */
+    --night: #1e2030; /* mantle */
+    --dusk: #24273a; /* base */
+    --twilight: #363a4f; /* surface0 */
+    --twilight-hi: #494d64; /* surface1 */
+
+    --moon: #b7bdf8; /* lavender */
+    --star: #eed49f; /* yellow */
+    --star-ink: #181926; /* crust */
+
+    --ink: #cad3f5; /* text */
+    --ink-dim: #a5adcb; /* subtext0 */
+    --ink-faint: #8087a2; /* overlay1 */
+
+    --calib: #cad3f5; /* text */
+    --raw: #8087a2; /* overlay1 */
+
+    --ok: #a6da95; /* green */
+    --warn: #f5a97f; /* peach */
+    --bad: #ed8796; /* red */
+    --info: #8aadf4; /* blue */
+}
+
+[data-palette='gruvbox-dark'] {
+    --void: #1d2021; /* dark0_hard */
+    --night: #282828; /* dark0 */
+    --dusk: #32302f; /* dark0_soft */
+    --twilight: #3c3836; /* dark1 */
+    --twilight-hi: #504945; /* dark2 */
+
+    --moon: #8ec07c; /* bright_aqua */
+    --star: #fabd2f; /* bright_yellow */
+    --star-ink: #1d2021; /* dark0_hard */
+
+    --ink: #ebdbb2; /* light1 */
+    --ink-dim: #a89984; /* light4 */
+    --ink-faint: #928374; /* gray_245 */
+
+    --calib: #fbf1c7; /* light0 */
+    --raw: #928374; /* gray_245 */
+
+    --ok: #b8bb26; /* bright_green */
+    --warn: #fe8019; /* bright_orange */
+    --bad: #fb4934; /* bright_red */
+    --info: #83a598; /* bright_blue */
+}
+
+[data-palette='catppuccin-latte'] {
+    --void: #dce0e8; /* crust */
+    --night: #e6e9ef; /* mantle */
+    --dusk: #eff1f5; /* base */
+    --twilight: #ccd0da; /* surface0 */
+    --twilight-hi: #bcc0cc; /* surface1 */
+
+    --moon: #8839ef; /* mauve; lavender is too pale here */
+    --star: #df8e1d; /* yellow */
+    --star-deep: #937058; /* yellow #df8e1d, 50% */
+    --star-ink: #11111b; /* crust of Mocha */
+
+    --ink: #4c4f69; /* text */
+    --ink-dim: #5c5f77; /* subtext1 */
+    --ink-faint: #7c7f93; /* overlay2 */
+
+    --calib: #4c4f69; /* text */
+    --raw: #6c6f85; /* subtext0 */
+
+    --ok: #48844d; /* green #40a02b, 65% */
+    --warn: #bf6349; /* peach #fe640b, 65% */
+    --bad: #d20f39; /* red */
+    --info: #1e66f5; /* blue */
+}
+
+[data-palette='rose-pine-dawn'] {
+    --void: #f2e9e1; /* overlay */
+    --night: #faf4ed; /* base */
+    --dusk: #fffaf3; /* surface */
+    --twilight: #dfdad9; /* highlight_med */
+    --twilight-hi: #cecacd; /* highlight_high */
+
+    --moon: #75668f; /* iris #907aa9, 65% */
+    --star: #ea9d34; /* gold */
+    --star-deep: #94705b; /* gold #ea9d34, 50% */
+    --star-ink: #191724; /* base of Rosé Pine */
+
+    --ink: #464261; /* text */
+    --ink-dim: #676381; /* subtle #797593, 65% */
+    --ink-faint: #7a768d; /* muted #9893a5, 65% */
+
+    --calib: #464261; /* text */
+    --raw: #797593; /* subtle */
+
+    /* Rosé Pine has no green: its leaf is a teal that reads as pine, so this is Latte's. Its rose reads as love. */
+    --ok: #468448; /* green of Catppuccin Latte #40a02b, 70% */
+    --warn: #a87b56; /* gold #ea9d34, 62% */
+    --bad: #b4637a; /* love */
+    --info: #286983; /* pine */
+}

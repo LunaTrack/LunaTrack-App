@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use lunatrack_lib::settings::{CameraCrop, UiSettings};
+use lunatrack_lib::settings::{CameraCrop, SUPPORTED_PALETTES, UiSettings};
 
 /// Removes the temp directory when the test ends, also on a panic.
 struct TempDir(PathBuf);
@@ -32,6 +32,7 @@ fn saved_settings_load_back_unchanged() {
     let settings = UiSettings {
         font_scale: 1.15,
         locale: "ko".to_owned(),
+        palette: "gruvbox-dark".to_owned(),
         reduce_motion: true,
         developer_mode: true,
         show_landmarks: false,
@@ -95,6 +96,25 @@ fn unknown_locale_falls_back_to_english() {
         ..UiSettings::default()
     };
     assert_eq!(korean.normalized().locale, "ko");
+}
+
+#[test]
+fn unknown_palette_falls_back_to_the_default() {
+    // Property: only palettes the UI has survive, so a file from a newer version
+    // never leaves the UI without colors.
+    let settings = UiSettings {
+        palette: "neon".to_owned(),
+        ..UiSettings::default()
+    };
+    assert_eq!(settings.normalized().palette, "lunatrack");
+
+    for palette in SUPPORTED_PALETTES {
+        let settings = UiSettings {
+            palette: palette.to_owned(),
+            ..UiSettings::default()
+        };
+        assert_eq!(settings.normalized().palette, palette);
+    }
 }
 
 #[test]
@@ -187,6 +207,7 @@ fn missing_and_unknown_fields_are_tolerated() {
     assert!(!loaded.developer_mode);
     assert_eq!(loaded.font_scale, 1.0);
     assert_eq!(loaded.locale, "en");
+    assert_eq!(loaded.palette, "lunatrack");
 }
 
 #[test]

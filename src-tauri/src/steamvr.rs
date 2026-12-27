@@ -85,8 +85,9 @@ pub const GRID: [(f32, f32); 17] = [
     (-12.5, -9.0),
 ];
 
-/// Colors from the app's theme (`src/app.css`): the backdrop is `--night`, the dot
-/// `--star` and the ring `--moon`.
+/// Colors of the app's default palette (`src/palettes.css`): the backdrop is `--night`,
+/// the dot `--star` and the ring `--moon`. They stay the same whatever palette the user
+/// picks, so the light the eyes adapt to doesn't differ from one calibration to the next.
 const BACKDROP_COLOR: [u8; 3] = [0x1c, 0x1a, 0x2a];
 const DOT_COLOR: [u8; 3] = [0xec, 0xd9, 0xa6];
 const RING_COLOR: [u8; 3] = [0xcd, 0xc2, 0xda];
@@ -110,7 +111,7 @@ const TRAIL: &str = "trail";
 const TRAIL_WIDTH_SHARE: f32 = 0.8;
 const TRAIL_ALPHA: f32 = 0.5;
 
-/// The trail's color: `--ink-dim`, a soft grey of the theme.
+/// The trail's color: `--ink-dim`, a soft grey of that palette.
 const TRAIL_COLOR: [u8; 3] = [0xa2, 0x9e, 0xb3];
 
 /// Each eye's color in the preview and a check's result (left, right): `--star`

@@ -3,10 +3,12 @@
     import { FONT_SCALE_RANGE } from '$lib/state/settings'
     import { settings } from '$lib/state/settings.svelte'
     import { NumberStepper, Segmented, Switch } from '$lib/ui'
+    import PalettePicker from './PalettePicker.svelte'
     import SettingGroup from './SettingGroup.svelte'
     import SettingRow from './SettingRow.svelte'
 
     let saveError = $state<string | null>(null)
+    let paletteError = $state<string | null>(null)
 
     // The setting is a multiplier; the stepper shows whole percent.
     const percent = $derived(Math.round(settings.value.fontScale * 100))
@@ -46,6 +48,18 @@
 
     {#if saveError}
         <p class="error" role="alert">{saveError}</p>
+    {/if}
+</SettingGroup>
+
+<SettingGroup title={m.settings_group_palette()}>
+    <PalettePicker
+        value={settings.value.palette}
+        aria-label={m.settings_group_palette()}
+        onValueChange={async palette => (paletteError = await settings.update({ palette }))}
+    />
+
+    {#if paletteError}
+        <p class="error" role="alert">{paletteError}</p>
     {/if}
 </SettingGroup>
 

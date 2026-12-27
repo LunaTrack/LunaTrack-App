@@ -21,6 +21,16 @@ pub const FONT_SCALE_RANGE: (f32, f32) = (0.85, 1.3);
 /// Languages the UI has messages for; the first is the fallback.
 pub const SUPPORTED_LOCALES: [&str; 2] = ["en", "ko"];
 
+/// Color palettes the UI has; the first is the fallback. Mirrors `src/lib/palettes.ts`.
+pub const SUPPORTED_PALETTES: [&str; 6] = [
+    "lunatrack",
+    "catppuccin-mocha",
+    "catppuccin-macchiato",
+    "gruvbox-dark",
+    "catppuccin-latte",
+    "rose-pine-dawn",
+];
+
 /// Allowed width and height of a camera crop, in frame pixels. Past the frame's side
 /// the crop reaches outside the frame and shows the picture smaller.
 pub const CROP_SIDE_RANGE: (f32, f32) = (16.0, 448.0);
@@ -125,6 +135,9 @@ pub struct UiSettings {
     /// Language tag, one of [`SUPPORTED_LOCALES`].
     pub locale: String,
 
+    /// Color palette, one of [`SUPPORTED_PALETTES`].
+    pub palette: String,
+
     /// Disables animations and transitions.
     pub reduce_motion: bool,
 
@@ -160,6 +173,7 @@ impl Default for UiSettings {
         Self {
             font_scale: 1.0,
             locale: SUPPORTED_LOCALES[0].to_owned(),
+            palette: SUPPORTED_PALETTES[0].to_owned(),
             reduce_motion: false,
             developer_mode: false,
             save_gaze_runs: false,
@@ -191,6 +205,10 @@ impl UiSettings {
 
         if !SUPPORTED_LOCALES.contains(&self.locale.as_str()) {
             self.locale = Self::default().locale;
+        }
+
+        if !SUPPORTED_PALETTES.contains(&self.palette.as_str()) {
+            self.palette = Self::default().palette;
         }
 
         self.camera_crops = self.camera_crops.map(CameraCrop::normalized);

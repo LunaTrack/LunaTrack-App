@@ -19,6 +19,8 @@ export interface UiSettings {
     fontScale: number
     /** Language tag; "en" or "ko". */
     locale: string
+    /** Colour palette, one of the ids in $lib/palettes. */
+    palette: string
     /** Disable animations and transitions. */
     reduceMotion: boolean
     /** Show the tools and parameters meant for development. */

@@ -5,12 +5,16 @@
     import X from '@lucide/svelte/icons/x'
     import { getCurrentWindow } from '@tauri-apps/api/window'
     import { onMount } from 'svelte'
+    import { logoOf, paletteOf } from '$lib/palettes'
     import { m } from '$lib/paraglide/messages'
+    import { settings } from '$lib/state/settings.svelte'
     import VersionCapsule from './VersionCapsule.svelte'
 
     const appWindow = getCurrentWindow()
 
     let maximized = $state(false)
+
+    const logo = $derived(logoOf(paletteOf(settings.value.palette)))
 
     onMount(() => {
         let disposed = false
@@ -37,7 +41,7 @@
 
 <!-- Only the element itself drags, so every non-button child carries the attribute too -->
 <header data-tauri-drag-region>
-    <img class="logo" src="/logo/LunaColored.svg" alt="" data-tauri-drag-region />
+    <img class="logo" src={logo} alt="" data-tauri-drag-region />
     <h1 data-tauri-drag-region>{m.app_name()}</h1>
 
     <VersionCapsule />

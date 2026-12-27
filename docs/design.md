@@ -1,17 +1,19 @@
 # LunaTrack design system
 
-This document covers how the UI looks and why, and the rules components follow. It describes code that exists: the tokens in `src/app.css`, the primitives in `src/lib/ui/`, and the shell in `src/lib/components/shell/`. `docs/frontend.md` covers state, data flow and the pages.
+This document covers how the UI looks and why, and the rules components follow. It describes code that exists: the tokens in `src/app.css` and `src/palettes.css`, the primitives in `src/lib/ui/`, and the shell in `src/lib/components/shell/`. `docs/frontend.md` covers state, data flow and the pages.
 
 ## 1. Concept: "moonlit instrument"
 
-The palette comes from the logo, a lavender crescent with a gold star, and the indigo night around it. LunaTrack is a tool you look at while working, so the UI stays quiet:
+The default palette comes from the logo, a lavender crescent with a gold star, and the indigo night around it. LunaTrack is a tool you look at while working, so the UI stays quiet:
 
 - **Surfaces separated by tone; sections inside a panel by a line.** The page is `--night`, panels are `--dusk`, and raised or selected things are `--twilight`. The title strip and the rail are `--void`. Inside a panel, sections are split by a 1 px `--twilight-hi` line (`Separator`).
 - **One level of depth (Flat 2.0), only for floating things.** Toasts, dialogs, menus and dropdowns use `--lift`. Nothing else casts a shadow.
 - **Two accents, each with one job.** `--moon` (lavender) means *where you are*: the active rail row, the selected card or list row, the focus ring and selected segments. `--star` (gold) means *act*: the one primary button in a panel, the reminder to apply before saving, and in M9 the calibration range handles. A panel never shows two gold buttons.
 - **Boldness is spent in one place.** In M9 the live calibration bar is the signature element. Everything around it stays plain.
 
-## 2. Tokens (`src/app.css`)
+## 2. Tokens (`src/palettes.css`, `src/app.css`)
+
+The colours are in `src/palettes.css`, one block per palette; everything else is in `src/app.css`. The values below are LunaTrack's own palette, the default.
 
 | Token | Value | Use |
 |---|---|---|
@@ -21,12 +23,24 @@ The palette comes from the logo, a lavender crescent with a gold star, and the i
 | `--void` | `#12111b` | camera letterbox, slider and bar bodies, gaze canvas |
 | `--moon` / `--moon-soft` | `#cdc2da` / 15 % | selection and focus / selected backgrounds |
 | `--star` / `--star-ink` | `#ecd9a6` / `#2a2234` | primary action background / its text |
+| `--star-deep` | as `--star` | gold as text, a thin line or a handle; darker than `--star` in a light palette |
+| `--hover-tint` | white | mixed into a colour under the pointer; black in a light palette |
 | `--ink` / `--ink-dim` / `--ink-faint` | `#ece9f1` / `#a29eb3` / `#6f6b84` | text, secondary text, metadata |
 | `--calib` / `--raw` | `#ffffff` / `#7c7990` | calibrated value (white) and raw filtered value (grey) in M9 |
 | `--ok` / `--warn` / `--bad` | `#96cfb5` / `#e6b88d` / `#df95a3` | connected or running / busy or reconnecting / offline or error |
 | `--info` | `#98b6dc` | a device that is there and ready (Available), and a connected session that is not capturing yet |
 
-The colours are deliberately low in saturation (tuned after the first review), so long sessions stay calm. The UI is dark only. A light theme redefines these tokens; components never hard-code a colour.
+The colours are deliberately low in saturation (tuned after the first review), so long sessions stay calm. Components never hard-code a colour.
+
+### Palettes
+
+Settings → Appearance offers LunaTrack, Catppuccin Mocha and Macchiato, Gruvbox Dark, and two light ones, Catppuccin Latte and Rosé Pine Dawn. The choice is `palette` in `ui_settings.json`, and `SettingsStore.apply` puts it on `<html>` as `data-palette` and gives the native window the same background.
+
+- **The colours are the published ones** of each project, credited in `static/licenses/color-palettes.txt`. The light palettes' accents and greys are too pale to read as text (2 to 3:1), so some are mixed with the palette's own text colour; a comment in `palettes.css` gives the original and the share. Rosé Pine has no green, only teals, so Dawn's `--ok` is Latte's green.
+- **Any element can carry `data-palette`**, and only that part is drawn in it. The previews in Settings use this. So do the camera pictures: the landmarks, the crop lines and the labels over a picture are made for a dark one, so under a light palette they take the dark palette that `picture` names in `src/lib/palettes.ts`.
+- **The logo** is pale, so a light palette shows `LunaColoredBg.svg`, which brings its own night (`logoOf`).
+- **The headset** keeps the default palette's colours (`docs/vr.md`).
+- **To add one:** a block in `src/palettes.css`, with its id in the light rule too if it is light, an entry in `src/lib/palettes.ts`, its id in `SUPPORTED_PALETTES` in `src-tauri/src/settings.rs`, and its credit. `palettes.test.ts` checks that no token is missing that text and marks have enough contrast, and that the status colours are far enough apart.
 
 ## 3. Type
 
@@ -93,7 +107,7 @@ The calibration pages spend the boldness the concept promised (section 1) on one
 - **RangeBar (the signature component).** A pill-shaped void track (`--void`, about 1.1 rem high) with two separated lanes inside it and two handles.
   - The top lane (one part) is the value after the filter, in `--raw` at low strength so it barely shows. The lane below (two parts) is the final calibrated value in `--calib`. Both are pills with round ends. Where the white lane sticks out of the grey one, or falls short, is what calibration changed.
   - Signed bars fill from a faint centre line, unit bars from the left.
-  - The handles are gold (`--star`) sign posts, about 1 rem wide and 1.4 rem tall, that stand on the track and point down at their value. They are drawn as SVG with a stroke in the fill colour, which rounds the corners. They set the simple-mode range ("sensitivity") and have a larger invisible hit area. Without handles the bar is a read-only meter.
+  - The handles are gold (`--star-deep`) sign posts, about 1 rem wide and 1.4 rem tall, that stand on the track and point down at their value. They are drawn as SVG with a stroke in the fill colour, which rounds the corners. They set the simple-mode range ("sensitivity") and have a larger invisible hit area. Without handles the bar is a read-only meter.
   - Pointer handling is the component's own, not bits-ui's: pressing near a handle grabs it with the offset kept, so it never jumps; pressing the empty track moves the nearest handle there and goes on dragging. Handles cannot cross and stay one step (0.005) apart. Each handle is a `slider` with arrow keys (Shift for ten steps), Page keys, Home and End. The bar reports every step (`onInput`, previewed live) and the final value (`onCommit`).
   - A bubble with the handle's value appears above it on hover, focus or drag (100 ms fade and scale). Clicking it, or pressing Enter on the handle, turns it into a field: Enter or blur applies the value (clamped and ordered against the other handle), Escape cancels.
   - The readout has a fixed width, so the bar never resizes with the number.

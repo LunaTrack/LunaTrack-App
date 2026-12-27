@@ -1,5 +1,6 @@
 import { FRAME_SIDE } from '../api/frames'
 import type { CameraCrop, UiSettings } from '../api/types'
+import { PALETTES } from '../palettes'
 
 /** Allowed font scale; mirrors `FONT_SCALE_RANGE` in src-tauri/src/settings.rs. */
 export const FONT_SCALE_RANGE = { min: 0.85, max: 1.3 } as const
@@ -23,6 +24,7 @@ export const FULL_CROP: CameraCrop = {
 export const DEFAULT_SETTINGS: UiSettings = {
     fontScale: 1,
     locale: 'en',
+    palette: PALETTES[0].id,
     reduceMotion: false,
     developerMode: false,
     saveGazeRuns: false,

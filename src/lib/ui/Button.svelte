@@ -65,7 +65,7 @@
             color: var(--star-ink);
 
             &:hover:not(:disabled) {
-                background: color-mix(in oklab, var(--star) 88%, white);
+                background: color-mix(in oklab, var(--star) 88%, var(--hover-tint));
             }
         }
 

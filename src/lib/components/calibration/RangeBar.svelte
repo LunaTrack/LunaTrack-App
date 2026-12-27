@@ -471,8 +471,8 @@
         transition: scale 120ms var(--ease);
 
         & path {
-            fill: var(--star);
-            stroke: var(--star);
+            fill: var(--star-deep);
+            stroke: var(--star-deep);
             stroke-width: 1.5;
             stroke-linejoin: round;
             transition:

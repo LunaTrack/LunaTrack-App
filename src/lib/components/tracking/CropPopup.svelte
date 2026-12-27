@@ -6,6 +6,7 @@
     import type { CameraCrop } from '$lib/api/types'
     import { CP } from '$lib/components/settings/params'
     import { reducedMotion } from '$lib/motion'
+    import { paletteOf } from '$lib/palettes'
     import { m } from '$lib/paraglide/messages'
     import { FramePainter, grayToRgba } from '$lib/render'
     import { client } from '$lib/state/client.svelte'
@@ -35,6 +36,9 @@
     import { frameRateKeys, roiItems } from './panelParams'
 
     let { camera, title, open = $bindable() }: { camera: number; title: string; open: boolean } = $props()
+
+    // What is drawn over the pictures is made for dark ones, so a light palette gives way to a dark one there.
+    const picturePalette = $derived(paletteOf(settings.value.palette).picture)
 
     /** Without a frame for this long while capture runs, the popup says so. */
     const NO_FRAME_MS = 2000
@@ -606,7 +610,7 @@
     <div class="form">
         <div class="columns">
             <div class="stage-column">
-                <div class="stage" bind:clientWidth={stageWidth}>
+                <div class="stage" data-palette={picturePalette} bind:clientWidth={stageWidth}>
                     <!-- The live picture: the raw frame the device sends, drawn at the window's place -->
                     <div
                         class="frame"
@@ -774,7 +778,7 @@
             <div class="side-column">
                 <h3>{m.config_crop_model_input()}</h3>
 
-                <div class="model">
+                <div class="model" data-palette={picturePalette}>
                     <canvas
                         bind:this={modelCanvas}
                         width={FRAME_SIDE}
