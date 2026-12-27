@@ -51,6 +51,8 @@ export interface UiSettings {
     tutorialStep: string
     /** How each tutorial step left behind ended, by step id. */
     tutorialMarks: Record<string, TutorialMark>
+    /** Version of the safety notice the user confirmed; 0 before the first time. */
+    safetyNotice: number
 }
 
 /** One device as seen by the client (`DeviceView`). */

@@ -14,6 +14,7 @@ import type {
     StatsView,
     UiSettings
 } from '../api/types'
+import { SAFETY_NOTICE_VERSION } from '../guides'
 import { DEFAULT_SETTINGS } from '../state/settings'
 import { CP } from '../components/settings/params'
 import { createCalibrationHandlers } from './calibration'
@@ -74,7 +75,8 @@ const device = (patch: Partial<DeviceView> & Pick<DeviceView, 'deviceId' | 'name
 /**
  * Install a fake Tauri backend with a few canned devices. Scenarios, chosen by `?mock=`:
  * `empty` has no devices, `first` neither until a search finds a new tracker with its LEDs off, `fail` is a client that
- * did not start, `slow` delays every command. SteamVR is missing in `novr` and `first-novr`.
+ * did not start, `slow` delays every command, `notice` has a paired device but nobody confirmed the safety notice yet.
+ * SteamVR is missing in `novr` and `first-novr`.
  *
  * @param scenario The query value, if any.
  */
@@ -107,7 +109,10 @@ export function installBackend(scenario: string | null): void {
               encrypted: true
           }
 
-    let settings: UiSettings = DEFAULT_SETTINGS
+    let settings: UiSettings = {
+        ...DEFAULT_SETTINGS,
+        safetyNotice: first || scenario === 'notice' ? 0 : SAFETY_NOTICE_VERSION
+    }
     let maximized = false
     let channel: FrameChannel | null = null
     let landmarkChannel: LandmarkChannel | null = null

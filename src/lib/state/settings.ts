@@ -36,7 +36,8 @@ export const DEFAULT_SETTINGS: UiSettings = {
     collapsedGroups: [],
     tutorial: 'new',
     tutorialStep: '',
-    tutorialMarks: {}
+    tutorialMarks: {},
+    safetyNotice: 0
 }
 
 /**

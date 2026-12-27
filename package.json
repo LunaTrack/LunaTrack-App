@@ -24,6 +24,7 @@
     "@tauri-apps/api": "^2",
     "bits-ui": "^2.19.5",
     "d3-scale": "4.0.2",
+    "marked": "^18.4.4",
     "three": "^0.187.0"
   },
   "devDependencies": {

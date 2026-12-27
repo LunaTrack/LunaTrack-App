@@ -80,6 +80,10 @@
     --tour-ink: white;
     --tour-ink-dim: rgb(255 255 255 / 0.86);
 
+    /* An eye in a picture is white with a dark pupil in every palette */
+    --eye-white: #f1eef6;
+    --eye-dark: #12111b;
+
     /* Height the tutorial's row of icons takes at the bottom of the window; the row sets it while it is there */
     --tour-room: 0px;
 

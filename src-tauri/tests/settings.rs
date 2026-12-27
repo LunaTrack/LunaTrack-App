@@ -229,6 +229,25 @@ fn old_file_loads_with_empty_pane_sizes_and_advanced_items() {
 }
 
 #[test]
+fn confirmed_safety_notice_loads_back_and_starts_unconfirmed() {
+    // Property: a file from before the notice existed counts as not confirmed, so the
+    // notice shows once, and a confirmed version survives a restart.
+    let dir = TempDir::new("safety_notice");
+    std::fs::write(dir.0.join("ui_settings.json"), r#"{ "locale": "ko" }"#).expect("writes");
+
+    let old = UiSettings::load(&dir.0);
+    assert_eq!(old.safety_notice, 0);
+
+    let confirmed = UiSettings {
+        safety_notice: 2,
+        ..old
+    };
+    confirmed.save(&dir.0).expect("saves");
+
+    assert_eq!(UiSettings::load(&dir.0), confirmed);
+}
+
+#[test]
 fn pane_sizes_and_advanced_items_are_cleaned() {
     // Property: a size that cannot lay out a pane is dropped, and an item is
     // listed once, so the UI can toggle it by id.

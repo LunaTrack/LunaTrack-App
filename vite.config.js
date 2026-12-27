@@ -32,6 +32,8 @@ export default defineConfig(() => ({
     server: {
         port: 1420,
         strictPort: true,
+        // The app shows these files of the repository root as they are, and the dev server only serves what is listed
+        fs: { allow: ['SAFETY.md', 'SAFETY.ko.md'] },
         host: host || '127.0.0.1',
         hmr: host
             ? {

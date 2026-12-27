@@ -1,7 +1,7 @@
 <script lang="ts">
     interface Props {
-        /** The colour of its status light, as a CSS value. */
-        light: string
+        /** The colour of its status light, as a CSS value; null while the tracker is off. */
+        light: string | null
         /** Units of the picture per millimetre of the real tracker. */
         scale: number
     }
@@ -30,13 +30,16 @@
     <!-- The camera for the face -->
     <circle class="lens" cx="41.4" cy="38.7" r="3.4" />
 
-    <circle class="halo" cx="28" cy="23" r="6" style:fill={light} />
-    <circle cx="28" cy="23" r="3" style:fill={light} />
+    {#if light !== null}
+        <circle class="halo" cx="28" cy="23" r="6" style:fill={light} />
+        <circle cx="28" cy="23" r="3" style:fill={light} />
+    {/if}
 </g>
 
 <style>
+    /* A picture on a raised ground sets its own fill */
     .shape {
-        fill: var(--twilight);
+        fill: var(--tracker, var(--twilight));
         stroke: var(--ink-faint);
     }
 

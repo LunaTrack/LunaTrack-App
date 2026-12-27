@@ -181,6 +181,10 @@ pub struct UiSettings {
 
     /// How each tutorial step left behind ended, by step id: one of [`TUTORIAL_MARKS`].
     pub tutorial_marks: BTreeMap<String, String>,
+
+    /// Version of the safety notice the user confirmed; 0 before the first time. The UI
+    /// knows the current version and asks again when this one is older.
+    pub safety_notice: u32,
 }
 
 impl Default for UiSettings {
@@ -201,6 +205,7 @@ impl Default for UiSettings {
             tutorial: TUTORIAL_STATES[0].to_owned(),
             tutorial_step: String::new(),
             tutorial_marks: BTreeMap::new(),
+            safety_notice: 0,
         }
     }
 }

@@ -83,8 +83,18 @@ SteamVR at all.
 | Output | Settings > Tracking | the output switch; the module and its eye setting | the switch is on, since nothing goes out without a model |
 | Finish | | the skipped steps, and where to start again | |
 
-**O4: first run.** Language, a short welcome and the safety notice with **I understand**, stored with the notice's version
-so a new version shows again. `SAFETY.md` in the root, in English and Korean.
+**O4: first run.** `FirstRun.svelte` covers the app until the user has confirmed the safety notice. `firstRun.svelte.ts` knows
+which screen shows.
+
+- A new PC (no paired tracker, tutorial never started) is welcomed first, in the language of the PC if the app has it. The
+  language can be changed right there. Confirming the notice goes on to the setup guide.
+- Any other PC sees the notice alone, and confirming it opens the app.
+- The notice is three pictures with a line or two each: the infrared LED near the eye, when to stop, and what not to change.
+  **Read the full notice** opens `SAFETY.md` (`SAFETY.ko.md` in Korean) from the root of the repository in a dialog.
+- The confirmed version is stored in `safetyNotice`. Raising `SAFETY_NOTICE_VERSION` in `guides.ts` shows the notice again.
+- The notice has no links, so opening links in the browser comes with the model guide.
+
+In the browser, `?mock=first` starts with the welcome and `?mock=notice` is a PC in use that has not confirmed the notice.
 
 **O5: model guide.** `docs/guide/models.md` in both languages: the types that work, where to get them, their licences, how
 to import them, and the VRCFaceTracking module. Opened from the model settings and the tutorial.

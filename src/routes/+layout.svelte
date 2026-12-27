@@ -3,6 +3,7 @@
     import { onMount } from 'svelte'
     import { onNavigate } from '$app/navigation'
     import AutoCalibrateOverlay from '$lib/components/calibration/AutoCalibrateOverlay.svelte'
+    import FirstRun from '$lib/components/shell/FirstRun.svelte'
     import Rail from '$lib/components/shell/Rail.svelte'
     import Splash from '$lib/components/shell/Splash.svelte'
     import TitleBar from '$lib/components/shell/TitleBar.svelte'
@@ -15,6 +16,7 @@
     import { reducedMotion } from '$lib/motion'
     import { m } from '$lib/paraglide/messages'
     import { calibration } from '$lib/state/calibration.svelte'
+    import { firstRun } from '$lib/state/firstRun.svelte'
     import { settings } from '$lib/state/settings.svelte'
     import { startup } from '$lib/state/startup.svelte'
     import { tutorial } from '$lib/state/tutorial.svelte'
@@ -77,8 +79,8 @@
         <div class="shell" inert={calibration.job !== null && calibration.job.kind !== 'recenter'}>
             <TitleBar />
 
-            <!-- The setup guide and the tutorial's screens cover everything but the title strip, so the window can still be moved -->
-            <div class="body" inert={tutorial.settingUp || tutorial.opening !== null}>
+            <!-- What covers the app leaves out the title strip, so the window can still be moved -->
+            <div class="body" inert={firstRun.open || tutorial.settingUp || tutorial.opening !== null}>
                 <SplitPane
                     id="rail"
                     defaultSize={184}
@@ -103,7 +105,7 @@
                 </SplitPane>
             </div>
 
-            {#if tutorial.settingUp}
+            {#if tutorial.settingUp && !firstRun.open}
                 <DeviceSetup />
             {/if}
         </div>
@@ -113,14 +115,21 @@
         <UpdateResultDialog />
 
         <!-- Outside the shell, which they make inert in part, and which a calibration makes inert as a whole -->
-        <TourHighlight {turning} />
+        {#if !firstRun.open}
+            <TourHighlight {turning} />
 
-        {#if tutorial.running && !tutorial.settingUp}
-            <StepRow />
+            {#if tutorial.running && !tutorial.settingUp}
+                <StepRow />
+            {/if}
+
+            <StepScreen />
         {/if}
-
-        <StepScreen />
     {/key}
+
+    <!-- Reads its own texts anew, so choosing a language on it does not rebuild it -->
+    {#if firstRun.open}
+        <FirstRun />
+    {/if}
 {/if}
 
 <Splash />
