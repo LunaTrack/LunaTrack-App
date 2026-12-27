@@ -130,7 +130,7 @@
         border-bottom: 1px solid var(--ink-faint);
 
         &:focus {
-            border-bottom-color: var(--star);
+            border-bottom-color: var(--star-deep);
         }
     }
 </style>

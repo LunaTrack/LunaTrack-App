@@ -116,7 +116,7 @@
     }
 
     .unsaved {
-        color: var(--star);
+        color: var(--star-deep);
         font-size: var(--fs-sm);
         font-weight: 500;
     }

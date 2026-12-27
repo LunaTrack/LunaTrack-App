@@ -47,7 +47,7 @@
         font-size: var(--fs-xs);
 
         &.warn {
-            color: var(--star);
+            color: var(--star-deep);
             font-size: var(--fs-sm);
         }
     }

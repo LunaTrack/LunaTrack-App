@@ -2,6 +2,7 @@
     import CameraOff from '@lucide/svelte/icons/camera-off'
     import { untrack } from 'svelte'
     import { FRAME_SIDE } from '$lib/api/frames'
+    import { paletteOf } from '$lib/palettes'
     import { m } from '$lib/paraglide/messages'
     import { FramePainter } from '$lib/render'
     import { client } from '$lib/state/client.svelte'
@@ -85,7 +86,8 @@
     })
 </script>
 
-<div class="view">
+<!-- What is drawn over the picture is made for a dark one, so a light palette gives way to a dark one here -->
+<div class="view" data-palette={paletteOf(settings.value.palette).picture}>
     <canvas bind:this={canvas} width={FRAME_SIDE} height={FRAME_SIDE} aria-label={label} class:hidden={!live}></canvas>
 
     <!-- The canvas shows the crop the model reads, so the points land on it as they are -->

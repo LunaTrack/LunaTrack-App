@@ -1,7 +1,9 @@
 /*
  * LunaTrack design tokens and base styles. See docs/design.md.
- * Dark only for now; every colour is a token so a light theme can redefine them.
+ * The colours are in palettes.css; every colour is a token, which each palette defines.
  */
+
+@import './palettes.css';
 
 @font-face {
     font-family: 'Gmarket Sans';
@@ -32,37 +34,6 @@
 }
 
 :root {
-    color-scheme: dark;
-
-    /* Surfaces: tone steps of the night sky around the logo's moon */
-    --night: #1c1a2a;
-    --dusk: #262436;
-    --twilight: #322f45;
-    --twilight-hi: #3d3953;
-    --void: #12111b;
-
-    /* The two logo accents, each with one job:
-       moon = where you are (selection, focus), star = act / your range */
-    --moon: #cdc2da;
-    --moon-soft: rgb(205 194 218 / 0.15);
-    --star: #ecd9a6;
-    --star-ink: #2a2234;
-
-    /* Text */
-    --ink: #ece9f1;
-    --ink-dim: #a29eb3;
-    --ink-faint: #6f6b84;
-
-    /* Live values: calibrated is white, raw (filtered only) is grey */
-    --calib: #ffffff;
-    --raw: #7c7990;
-
-    /* Status; info marks a device that is there and ready */
-    --ok: #96cfb5;
-    --warn: #e6b88d;
-    --bad: #df95a3;
-    --info: #98b6dc;
-
     /* Type: Gmarket Sans for titles, Pretendard for everything else */
     --font-display: 'Gmarket Sans', 'Pretendard', sans-serif;
     --font-body: 'Pretendard', system-ui, sans-serif;
@@ -91,9 +62,6 @@
     --s-5: 20px;
     --s-6: 24px;
     --s-8: 32px;
-
-    /* The one level of depth, for floating elements only (toasts, dialogs) */
-    --lift: 0 10px 30px rgb(5 4 14 / 0.55), 0 1px 0 rgb(255 255 255 / 0.04) inset;
 
     --header-h: 36px;
     --ease: cubic-bezier(0.2, 0.7, 0.2, 1);

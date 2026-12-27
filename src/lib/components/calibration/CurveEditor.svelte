@@ -442,7 +442,7 @@
     }
 
     .point {
-        fill: var(--star);
+        fill: var(--star-deep);
         cursor: grab;
 
         &.active {
@@ -451,7 +451,7 @@
 
         &:hover,
         &.active {
-            fill: color-mix(in oklab, var(--star) 80%, white);
+            fill: color-mix(in oklab, var(--star-deep) 80%, var(--hover-tint));
         }
 
         &:focus-visible {

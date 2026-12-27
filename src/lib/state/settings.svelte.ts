@@ -1,7 +1,23 @@
+import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow'
 import { getUiSettings, setUiSettings, toError } from '../api/commands'
 import type { AdvancedSnapshot, CameraCrop, UiSettings } from '../api/types'
 import { applyLocale } from '../i18n'
+import { paletteOf } from '../palettes'
 import { clampFontScale, DEFAULT_SETTINGS, normalizeLocale, withMember } from './settings'
+
+/**
+ * Give the native window the page's background, which shows at the edges while the window is resized and before
+ * the first painted frame. Failing is harmless, since the page covers it.
+ */
+async function paintWindow(): Promise<void> {
+    try {
+        const night = getComputedStyle(document.documentElement).getPropertyValue('--night').trim()
+
+        await getCurrentWebviewWindow().setBackgroundColor(night)
+    } catch (error) {
+        console.warn('could not set the window background', error)
+    }
+}
 
 /** Display preferences, mirrored from the backend. */
 export class SettingsStore {
@@ -159,16 +175,23 @@ export class SettingsStore {
         return this.update({ collapsedGroups: withMember(this.value.collapsedGroups, group, collapsed) })
     }
 
-    /** Push the current settings into the document: font scale, motion, language. */
+    /** Push the current settings into the document: font scale, palette, motion, language. */
     apply(): void {
         const root = document.documentElement
         const locale = normalizeLocale(this.value.locale)
+        const palette = paletteOf(this.value.palette).id
 
         root.style.setProperty('--font-scale', String(clampFontScale(this.value.fontScale)))
         root.toggleAttribute('data-reduce-motion', this.value.reduceMotion)
         root.lang = locale
 
         applyLocale(locale)
+
+        // Every settings change comes through here, and most leave the palette alone
+        if (root.dataset.palette !== palette) {
+            root.dataset.palette = palette
+            void paintWindow()
+        }
     }
 }
 

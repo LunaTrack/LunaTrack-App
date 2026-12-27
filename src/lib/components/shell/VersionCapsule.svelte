@@ -63,7 +63,7 @@
         white-space: nowrap;
 
         &.out-of-date {
-            --tone: var(--star);
+            --tone: var(--star-deep);
         }
     }
 </style>

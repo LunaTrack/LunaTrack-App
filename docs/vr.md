@@ -73,8 +73,9 @@ at the same distance. So each kind hangs at its own distance, the dot nearest at
 angle.
 
 - **Backdrop:** a 4 px opaque square stretched to 150° at 3 m, wider than any
-  headset's view, in the theme's `--night`. It hides the scene during calibration and
-  preview, as ETVR does.
+  headset's view, in the default palette's `--night`. It hides the scene during
+  calibration and preview, as ETVR does. The headset keeps the default palette's colors
+  whatever the user picks in Settings, so every calibration sees the same light.
 - **Dots** are 64 px RGBA discs with a dark rim, so they stay visible on bright scenes.
   A dot's image is uploaded only when its color changes; moving it only changes its
   transform.
@@ -122,8 +123,8 @@ The thread that draws and the job that collects samples both read the same `Fram
 for a moment, so they can't disagree about when Capture runs. The times, sizes and
 factor are estimates until people try them.
 
-The developer grid also draws a trail behind a moving dot: a wedge in the theme's
-`--ink-dim`, full width (0.8 of the dot) and half opaque at the dot, narrowing and
+The developer grid also draws a trail behind a moving dot: a wedge in the default
+palette's `--ink-dim`, full width (0.8 of the dot) and half opaque at the dot, narrowing and
 fading to nothing at its far end. That end follows the dot with the same formula and
 a smaller factor (0.05), so it falls behind while the dot rushes off and catches up
 after the dot stops: the trail grows, then shrinks away over about a second. One

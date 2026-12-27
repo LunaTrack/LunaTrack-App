@@ -2,7 +2,9 @@
     import { getCurrentWindow } from '@tauri-apps/api/window'
     import { fade } from 'svelte/transition'
     import { reducedMotion } from '$lib/motion'
+    import { logoOf, paletteOf } from '$lib/palettes'
     import { m } from '$lib/paraglide/messages'
+    import { settings } from '$lib/state/settings.svelte'
     import { startup } from '$lib/state/startup.svelte'
     import { Button } from '$lib/ui'
 
@@ -30,7 +32,7 @@
 {#if visible}
     <div class="splash" data-tauri-drag-region out:fade={{ duration: reducedMotion() ? 0 : 200 }}>
         <div class="column" data-tauri-drag-region>
-            <img class="logo" src="/logo/LunaColored.svg" alt="" width="112" height="112" />
+            <img class="logo" src={logoOf(paletteOf(settings.value.palette))} alt="" width="112" height="112" />
 
             <p class="wordmark" data-tauri-drag-region>{m.app_name()}</p>
 

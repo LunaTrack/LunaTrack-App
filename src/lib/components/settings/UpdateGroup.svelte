@@ -128,6 +128,6 @@
 
     .fill {
         height: 100%;
-        background: var(--star);
+        background: var(--star-deep);
     }
 </style>
