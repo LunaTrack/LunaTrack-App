@@ -208,7 +208,10 @@ textarea {
 ::view-transition-old(root),
 ::view-transition-new(root),
 ::view-transition-old(page),
-::view-transition-new(page) {
+::view-transition-new(page),
+::view-transition-group(tutorial),
+::view-transition-old(tutorial),
+::view-transition-new(tutorial) {
     animation-duration: 120ms;
     animation-timing-function: var(--ease);
 }

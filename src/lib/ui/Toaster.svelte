@@ -5,10 +5,17 @@
     import { m } from '$lib/paraglide/messages'
     import { toasts } from '$lib/state/toast.svelte'
     import IconButton from './IconButton.svelte'
+
+    interface Props {
+        /** Height in px of what floats in the same corner; the toasts stack above it. */
+        above?: number
+    }
+
+    let { above = 0 }: Props = $props()
 </script>
 
 <!-- Sits in the corner of the nearest positioned ancestor -->
-<div class="toaster" aria-live="polite">
+<div class="toaster" style:--above={above > 0 ? `calc(${above}px + var(--s-3))` : undefined} aria-live="polite">
     {#each toasts.items as toast (toast.id)}
         <div class="toast {toast.tone}" role={toast.tone === 'error' ? 'alert' : 'status'}>
             {#if toast.tone === 'error'}
@@ -31,7 +38,7 @@
     .toaster {
         position: absolute;
         right: var(--s-4);
-        bottom: var(--s-4);
+        bottom: calc(var(--s-4) + var(--above, 0px));
         z-index: 30;
         display: flex;
         flex-direction: column;

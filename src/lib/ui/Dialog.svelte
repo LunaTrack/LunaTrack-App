@@ -18,13 +18,21 @@
     let { open = $bindable(), title, children, actions, wide = false, extraWide = false }: Props = $props()
 
     const roomy = $derived(wide || extraWide)
+
+    /** The tutorial floats over dialogs and leads through them, so a press in it is not one outside the dialog. */
+    function keepOpenForTour(event: Event) {
+        if (event.target instanceof Element && event.target.closest('[data-tour-layer]')) event.preventDefault()
+    }
 </script>
 
 <Dialog.Root bind:open>
     <Dialog.Portal>
         <Dialog.Overlay class="lt-overlay" />
 
-        <Dialog.Content class={['lt-dialog', roomy && 'lt-dialog-wide', extraWide && 'lt-dialog-extra-wide']}>
+        <Dialog.Content
+            class={['lt-dialog', roomy && 'lt-dialog-wide', extraWide && 'lt-dialog-extra-wide']}
+            onInteractOutside={keepOpenForTour}
+        >
             <Dialog.Title class="lt-dialog-title">{title}</Dialog.Title>
 
             {#if roomy}

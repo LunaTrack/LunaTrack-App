@@ -7,12 +7,15 @@
     import Splash from '$lib/components/shell/Splash.svelte'
     import TitleBar from '$lib/components/shell/TitleBar.svelte'
     import UpdateResultDialog from '$lib/components/shell/UpdateResultDialog.svelte'
+    import StopDialog from '$lib/components/tutorial/StopDialog.svelte'
+    import TutorialWindow from '$lib/components/tutorial/TutorialWindow.svelte'
     import { installDevMock } from '$lib/mock'
     import { reducedMotion } from '$lib/motion'
     import { m } from '$lib/paraglide/messages'
     import { calibration } from '$lib/state/calibration.svelte'
     import { settings } from '$lib/state/settings.svelte'
     import { startup } from '$lib/state/startup.svelte'
+    import { tutorial } from '$lib/state/tutorial.svelte'
     import { SplitPane, Toaster } from '$lib/ui'
 
     let { children } = $props()
@@ -64,13 +67,17 @@
                     <Rail {collapsed} />
                 {/snippet}
 
-                <!-- Positioned, so the toasts stay in the corner while the page scrolls -->
+                <!-- Positioned, so the toasts and the tutorial stay in their corner while the page scrolls -->
                 <div class="content">
                     <main>
                         {@render children()}
                     </main>
 
-                    <Toaster />
+                    {#if tutorial.running}
+                        <TutorialWindow />
+                    {/if}
+
+                    <Toaster above={tutorial.running && tutorial.corner === 'bottom-right' ? tutorial.height : 0} />
                 </div>
             </SplitPane>
         </div>
@@ -78,6 +85,8 @@
         <AutoCalibrateOverlay />
 
         <UpdateResultDialog />
+
+        <StopDialog />
     {/key}
 {/if}
 

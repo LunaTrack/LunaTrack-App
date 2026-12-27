@@ -33,7 +33,10 @@ export const DEFAULT_SETTINGS: UiSettings = {
     paneSizes: {},
     advancedItems: [],
     advancedSnapshots: {},
-    collapsedGroups: []
+    collapsedGroups: [],
+    tutorial: 'new',
+    tutorialStep: '',
+    tutorialMarks: {}
 }
 
 /**
