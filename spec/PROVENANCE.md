@@ -40,3 +40,7 @@ what it persists) and the fifth of 2026-11-04 (stored sessions keep a PC name, a
 camera is reconnected within the epoch: `EVENT` `CAMERA_RECONNECT`, and the
 reconnecting bit and fault code in the `STATUS` camera bytes; HDL
 `feature/camera-reconnect`).
+
+`v2/CONTROL_UDP.md` was copied again on 2026-12-29 from HDL `main` at `71a540f`. It
+now also describes the requests refused during a log erase, a `SAVE` that cannot
+write the flash, and when the C5 drops or retries data records.
