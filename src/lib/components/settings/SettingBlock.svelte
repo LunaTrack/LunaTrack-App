@@ -41,8 +41,10 @@
         font-size: var(--fs-sm);
     }
 
+    /* A column of flex, not a grid, so the gap of a row that opens or closes goes with it (`reveal`) */
     .items {
-        display: grid;
+        display: flex;
+        flex-direction: column;
         gap: var(--s-3);
         min-width: 0;
     }

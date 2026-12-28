@@ -2,6 +2,7 @@
     import type { CaptureView } from '$lib/api/types'
     import { CP, paramBlockLabel } from '$lib/components/settings/params'
     import SettingRow from '$lib/components/settings/SettingRow.svelte'
+    import { reveal } from '$lib/motion'
     import { m } from '$lib/paraglide/messages'
     import { TARGET_GLOBAL } from '$lib/state/config'
     import { config } from '$lib/state/config.svelte'
@@ -65,7 +66,7 @@
 </SettingRow>
 
 {#if failure !== null}
-    <p class="error" role="alert">{failure}</p>
+    <p class="error" role="alert" transition:reveal>{failure}</p>
 {/if}
 
 <RiskDialog

@@ -2,6 +2,9 @@
     import Info from '@lucide/svelte/icons/info'
     import TriangleAlert from '@lucide/svelte/icons/triangle-alert'
     import X from '@lucide/svelte/icons/x'
+    import { flip } from 'svelte/animate'
+    import { fade } from 'svelte/transition'
+    import { MID_MS, motionMs, QUICK_MS } from '$lib/motion'
     import { m } from '$lib/paraglide/messages'
     import { toasts } from '$lib/state/toast.svelte'
     import IconButton from './IconButton.svelte'
@@ -11,7 +14,15 @@
 <div class="toaster" aria-live="polite">
     {#each toasts.items as toast (toast.id)}
         <!-- News must stay readable while the tutorial darkens the page -->
-        <div class="toast {toast.tone}" role={toast.tone === 'error' ? 'alert' : 'status'} data-tour-lit>
+        <div
+            class="toast {toast.tone}"
+            role={toast.tone === 'error' ? 'alert' : 'status'}
+            data-tour-lit
+            onpointerenter={() => toasts.hold(toast.id)}
+            onpointerleave={() => toasts.release(toast.id)}
+            animate:flip={{ duration: motionMs(MID_MS) }}
+            out:fade={{ duration: motionMs(QUICK_MS) }}
+        >
             {#if toast.tone === 'error'}
                 <TriangleAlert class="icon" size="1.15em" aria-hidden="true" />
             {:else}
@@ -54,7 +65,7 @@
         box-shadow: var(--lift);
         pointer-events: auto;
         /* Reduced motion zeroes the duration globally, so the toast then simply appears */
-        animation: toast-in 180ms var(--ease);
+        animation: toast-in 320ms var(--ease);
 
         &.info :global(.icon) {
             color: var(--info);
@@ -82,7 +93,7 @@
     @keyframes toast-in {
         from {
             opacity: 0;
-            translate: 0 var(--s-2);
+            translate: 0 var(--s-4);
         }
     }
 </style>

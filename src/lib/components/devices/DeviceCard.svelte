@@ -50,7 +50,7 @@
         background: var(--twilight);
         color: var(--ink);
         text-align: left;
-        transition: background-color 120ms var(--ease);
+        transition: background-color var(--t-quick) var(--ease);
 
         &:hover {
             background: var(--twilight-hi);
@@ -85,6 +85,7 @@
         text-overflow: ellipsis;
         white-space: nowrap;
         font-weight: 500;
+        transition: color var(--t-quick) var(--ease);
     }
 
     /* Address and short id: a dot between them, and the pair may wrap in the narrow list */

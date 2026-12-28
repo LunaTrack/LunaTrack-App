@@ -1,5 +1,6 @@
 <script lang="ts">
     import type { CaptureView, ConfigDomain, ConfigParamSpec, ConfigScalar } from '$lib/api/types'
+    import { reveal } from '$lib/motion'
     import { m } from '$lib/paraglide/messages'
     import { TARGET_GLOBAL } from '$lib/state/config'
     import { paramSpecs, type ConfigStore } from '$lib/state/config.svelte'
@@ -157,7 +158,7 @@
     </SettingRow>
 
     {#if error !== null}
-        <p class="error" role="alert">{error}</p>
+        <p class="error" role="alert" transition:reveal>{error}</p>
     {/if}
 {/each}
 

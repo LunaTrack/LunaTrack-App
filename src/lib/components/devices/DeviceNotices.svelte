@@ -4,6 +4,7 @@
     import TriangleAlert from '@lucide/svelte/icons/triangle-alert'
     import Wifi from '@lucide/svelte/icons/wifi'
     import type { DeviceView } from '$lib/api/types'
+    import { reveal } from '$lib/motion'
     import { m } from '$lib/paraglide/messages'
     import { bandWatch } from '$lib/state/bandWatch.svelte'
     import { client } from '$lib/state/client.svelte'
@@ -36,18 +37,18 @@
 
 <!-- Lasting states stay inline, whichever tab is open: they say why the other tabs may have nothing to show -->
 {#if takenOver}
-    <p class="notice">
+    <p class="notice" transition:reveal>
         <Info size="1.1em" aria-hidden="true" />
         {takenOver.by !== null ? m.devices_notice_taken_over({ holder: takenOver.by }) : m.devices_notice_replaced()}
     </p>
 {:else if heldElsewhere}
-    <p class="notice"><Info size="1.1em" aria-hidden="true" />{m.devices_notice_other_pc()}</p>
+    <p class="notice" transition:reveal><Info size="1.1em" aria-hidden="true" />{m.devices_notice_other_pc()}</p>
 {:else if device.encryptionRefused}
-    <p class="notice"><Info size="1.1em" aria-hidden="true" />{m.devices_notice_plaintext()}</p>
+    <p class="notice" transition:reveal><Info size="1.1em" aria-hidden="true" />{m.devices_notice_plaintext()}</p>
 {:else if status.kind === 'reconnecting'}
-    <p class="notice"><Info size="1.1em" aria-hidden="true" />{m.devices_notice_reconnecting()}</p>
+    <p class="notice" transition:reveal><Info size="1.1em" aria-hidden="true" />{m.devices_notice_reconnecting()}</p>
 {:else if status.kind === 'offline'}
-    <p class="notice"><Info size="1.1em" aria-hidden="true" />{m.devices_notice_offline()}</p>
+    <p class="notice" transition:reveal><Info size="1.1em" aria-hidden="true" />{m.devices_notice_offline()}</p>
 {/if}
 
 {#if band !== null}
@@ -57,6 +58,7 @@
         class:switched={band.phase === 'switched'}
         class:bad={band.phase === 'reverted' || band.phase === 'unknown'}
         role="status"
+        transition:reveal
     >
         {#if band.phase === 'waiting'}
             <Wifi size="1.25em" aria-hidden="true" />

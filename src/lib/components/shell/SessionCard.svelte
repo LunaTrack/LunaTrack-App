@@ -2,10 +2,13 @@
     import Play from '@lucide/svelte/icons/play'
     import RotateCcw from '@lucide/svelte/icons/rotate-ccw'
     import Square from '@lucide/svelte/icons/square'
+    import { page } from '$app/state'
     import { restartCapture, startCapture, stopCapture } from '$lib/api/commands'
+    import { reveal } from '$lib/motion'
     import { m } from '$lib/paraglide/messages'
     import { Action } from '$lib/state/action.svelte'
     import { client } from '$lib/state/client.svelte'
+    import { place } from '$lib/state/place.svelte'
     import { captureAvailability } from '$lib/state/reducer'
     import { sessionSummary, statusLabel } from '$lib/state/status'
     import { Button, IconButton } from '$lib/ui'
@@ -52,6 +55,12 @@
         summary.name === null ? m.status_no_device() : m.session_dot_label({ name: summary.name, state: stateText })
     )
 
+    // The card is about the device in use, so its link leads there, not to one looked at before. On Devices itself the pick
+    // stays the user's, since changing it asks about unsaved edits first.
+    function lead() {
+        if (page.url.pathname !== '/devices') place.device = null
+    }
+
     async function run(kind: Kind, fn: () => Promise<unknown>) {
         if (action.pending) return
 
@@ -66,7 +75,7 @@
 
 {#if collapsed}
     <section class="capsule" aria-label={m.session_label()}>
-        <a class="dot-circle {summary.tone}" href="/devices" aria-label={dotLabel} title={dotLabel}>
+        <a class="dot-circle {summary.tone}" href="/devices" aria-label={dotLabel} title={dotLabel} onclick={lead}>
             <span class="dot" aria-hidden="true"></span>
         </a>
 
@@ -109,14 +118,14 @@
     </section>
 {:else}
     <section class="card" aria-label={m.session_label()}>
-        <a class="link {summary.tone}" href="/devices">
+        <a class="link {summary.tone}" href="/devices" onclick={lead}>
             <span class="title">
                 <span class="dot" aria-hidden="true"></span>
                 <span class="name">{summary.name ?? m.status_no_device()}</span>
             </span>
 
             {#if summary.name !== null}
-                <span class="meta">
+                <span class="meta" transition:reveal>
                     <span>{stateText}</span>
 
                     {#if figures !== ''}
@@ -127,7 +136,7 @@
         </a>
 
         {#if hasDevice}
-            <div class="buttons">
+            <div class="buttons" transition:reveal>
                 {#if available.stop}
                     <Button
                         size="sm"
@@ -195,6 +204,7 @@
         height: 8px;
         border-radius: 50%;
         background: var(--tone);
+        transition: background-color var(--t-mid) var(--ease);
     }
 
     .card {
@@ -207,7 +217,8 @@
     }
 
     .link {
-        display: grid;
+        display: flex;
+        flex-direction: column;
         gap: var(--s-1);
         min-width: 0;
         color: inherit;
@@ -265,7 +276,7 @@
         height: 36px;
         border-radius: 50%;
         background: transparent;
-        transition: background-color 120ms var(--ease);
+        transition: background-color var(--t-quick) var(--ease);
 
         &:hover {
             background: var(--twilight);

@@ -17,7 +17,9 @@
         border: 0;
         border-radius: var(--r-pill);
         background: var(--twilight);
-        transition: background-color 120ms var(--ease);
+        transition:
+            background-color var(--t-mid) var(--ease),
+            opacity var(--t-quick) var(--ease);
 
         &[data-state='checked'] {
             background: var(--moon);
@@ -36,8 +38,8 @@
         border-radius: 50%;
         background: var(--ink);
         transition:
-            translate 120ms var(--ease),
-            background-color 120ms var(--ease);
+            translate var(--t-mid) var(--ease),
+            background-color var(--t-mid) var(--ease);
 
         &[data-state='checked'] {
             translate: 1.1rem 0;

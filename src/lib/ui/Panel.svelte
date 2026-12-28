@@ -26,8 +26,10 @@
 </section>
 
 <style>
+    /* A column of flex, not a grid, so the gap of a row that opens or closes goes with it (`reveal`) */
     .panel {
-        display: grid;
+        display: flex;
+        flex-direction: column;
         gap: var(--s-4);
         padding: var(--s-5);
         border-radius: var(--r-panel);

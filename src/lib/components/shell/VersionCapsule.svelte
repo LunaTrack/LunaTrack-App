@@ -49,7 +49,7 @@
     .out-of-date {
         --tone: var(--star-deep);
 
-        transition: background-color 120ms var(--ease);
+        transition: background-color var(--t-quick) var(--ease);
 
         &:hover {
             background: color-mix(in oklab, var(--tone) 26%, transparent);

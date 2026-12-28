@@ -3,6 +3,7 @@
     import { showVrCheck, startVrCalibration, toError } from '$lib/api/commands'
     import type { Action, Item, JobKind } from '$lib/api/types'
     import { layoutLabel } from '$lib/calibration/labels'
+    import { reveal } from '$lib/motion'
     import { m } from '$lib/paraglide/messages'
     import { actionKey, DEFAULT_MAX_DIVERGENCE, hasMaxDivergence, jobKindOf } from '$lib/state/calibration'
     import { calibration } from '$lib/state/calibration.svelte'
@@ -303,7 +304,7 @@
 
             <!-- Without SteamVR the gaze's Auto calibrate stays off; this says why. The connection itself is automatic. -->
             {#if inVr && autos.length > 0 && vr.status && !vr.connected}
-                <p class="note">
+                <p class="note" transition:reveal>
                     {#if vr.status.runtime !== 'installed'}
                         {m.calib_vr_auto_missing()}
                     {:else if vr.status.autoConnect}
@@ -315,7 +316,7 @@
             {/if}
 
             {#each fits as { side, fit, check } (side.id)}
-                <p class="note">
+                <p class="note" transition:reveal>
                     {m.calib_vr_fit({
                         side: layoutLabel(side.label),
                         deg: fit.rmsDeg.toFixed(1),
@@ -336,7 +337,7 @@
             <!-- A failed job leaves its reason here, since it is still true after the toast is gone -->
             <!-- Every automatic job reports here; a recenter reports as a toast instead -->
             {#if lastJob && lastJob.kind !== 'recenter'}
-                <p class="result" class:problem={!lastJob.ok} role={lastJob.ok ? undefined : 'alert'}>
+                <p class="result" class:problem={!lastJob.ok} role={lastJob.ok ? undefined : 'alert'} transition:reveal>
                     <!-- A success can carry a note, such as an eye that didn't open wide -->
                     {#if lastJob.ok}
                         {lastJob.message ? m.calib_job_done_note({ note: lastJob.message }) : m.calib_job_done()}
@@ -384,20 +385,22 @@
                 </SettingRow>
 
                 {#if divergence.enabled}
-                    <SettingRow label={m.calib_max_divergence_value()}>
-                        {#snippet children()}
-                            <ValueSlider
-                                value={divergence.value}
-                                min={0.05}
-                                max={2}
-                                step={0.05}
-                                decimals={2}
-                                aria-label={m.calib_max_divergence_value()}
-                                onInput={dragDivergence}
-                                onCommit={commitDivergence}
-                            />
-                        {/snippet}
-                    </SettingRow>
+                    <div transition:reveal>
+                        <SettingRow label={m.calib_max_divergence_value()}>
+                            {#snippet children()}
+                                <ValueSlider
+                                    value={divergence.value}
+                                    min={0.05}
+                                    max={2}
+                                    step={0.05}
+                                    decimals={2}
+                                    aria-label={m.calib_max_divergence_value()}
+                                    onInput={dragDivergence}
+                                    onCommit={commitDivergence}
+                                />
+                            {/snippet}
+                        </SettingRow>
+                    </div>
                 {/if}
             </SettingBlock>
         {/if}

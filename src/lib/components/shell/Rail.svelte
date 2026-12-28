@@ -1,6 +1,7 @@
 <script lang="ts">
     import { page } from '$app/state'
     import { m } from '$lib/paraglide/messages'
+    import { glide } from '$lib/ui/glide'
     import { isActive, NAV_ITEMS } from './nav'
     import SessionCard from './SessionCard.svelte'
 
@@ -13,7 +14,7 @@
 </script>
 
 <div class="rail" class:collapsed>
-    <nav aria-label={m.rail_nav_label()}>
+    <nav aria-label={m.rail_nav_label()} {@attach glide("[aria-current='page']")}>
         {#each NAV_ITEMS as item (item.href)}
             {@const active = isActive(page.url.pathname, item.href)}
             {@const label = item.label()}
@@ -74,16 +75,17 @@
         color: var(--ink-dim);
         text-decoration: none;
         transition:
-            background-color 120ms var(--ease),
-            color 120ms var(--ease);
+            background-color var(--t-quick) var(--ease),
+            color var(--t-mid) var(--ease);
 
         &:hover {
             background: var(--twilight);
             color: var(--ink);
         }
 
+        /* The mark behind it slides (`glide`) */
         &[aria-current='page'] {
-            background: var(--moon-soft);
+            background: transparent;
             color: var(--moon);
         }
     }
@@ -99,6 +101,7 @@
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
+        animation: lt-fade var(--t-mid) var(--ease);
     }
 
     /* Pinned to the bottom */

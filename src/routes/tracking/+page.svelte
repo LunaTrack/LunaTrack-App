@@ -4,29 +4,28 @@
     import RecordingBar from '$lib/components/tracking/RecordingBar.svelte'
     import SettingsPanel from '$lib/components/tracking/SettingsPanel.svelte'
     import { m } from '$lib/paraglide/messages'
+    import { place } from '$lib/state/place.svelte'
     import { settings } from '$lib/state/settings.svelte'
     import { SplitPane } from '$lib/ui'
 
     // Camera streams 0 to 2 in head order
     const cameras = $derived([m.tracking_left_eye(), m.tracking_right_eye(), m.tracking_lower_face()])
 
-    // The camera the settings panel shows, which the tiles and the panel's switch both change. Null is the Global target.
-    let selected = $state<number | null>(null)
-
     let panel = $state<SettingsPanel>()
 </script>
 
 <SplitPane id="tracking.panel" side="end" defaultSize={360} min={360} max={520} label={m.tracking_panel_resize()}>
     {#snippet pane()}
-        <SettingsPanel bind:this={panel} bind:selected titles={cameras} />
+        <!-- The tiles and the panel's switch both change the camera -->
+        <SettingsPanel bind:this={panel} bind:selected={place.camera} titles={cameras} />
     {/snippet}
 
-    <div class="main">
+    <div class="main arrive">
         <h1>{m.nav_tracking()}</h1>
 
         <div class="tiles">
             {#each cameras as title, stream (stream)}
-                <CameraTile {stream} {title} selected={selected === stream} onSelect={() => panel?.choose(stream)} />
+                <CameraTile {stream} {title} selected={place.camera === stream} onSelect={() => panel?.choose(stream)} />
             {/each}
         </div>
 

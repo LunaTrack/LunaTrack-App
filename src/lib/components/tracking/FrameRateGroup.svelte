@@ -3,6 +3,7 @@
     import { CP, frameRateLabel, paramBlockLabel } from '$lib/components/settings/params'
     import SettingRow from '$lib/components/settings/SettingRow.svelte'
     import { debounce } from '$lib/debounce'
+    import { reveal } from '$lib/motion'
     import { m } from '$lib/paraglide/messages'
     import { TARGET_GLOBAL } from '$lib/state/config'
     import { config } from '$lib/state/config.svelte'
@@ -150,9 +151,9 @@
 
 <div class="rows">
     {#if !turbo}
-        <p class="hint">{m.tracking_fps_needs_turbo()}</p>
+        <p class="hint" transition:reveal>{m.tracking_fps_needs_turbo()}</p>
     {:else if !captureOk}
-        <p class="hint">{paramBlockLabel('stopCapture')}</p>
+        <p class="hint" transition:reveal>{paramBlockLabel('stopCapture')}</p>
     {/if}
 
     <div class="choice">
@@ -160,30 +161,32 @@
     </div>
 
     {#if segment === FPS_CUSTOM}
-        <SettingRow label={m.config_fps_target()}>
-            {#snippet children()}
-                <NumberStepper
-                    value={typed ?? target}
-                    min={range.min}
-                    max={range.max}
-                    step={1}
-                    suffix="fps"
-                    disabled={off}
-                    aria-label={m.config_fps_target()}
-                    decreaseLabel={m.config_decrease({ name: m.config_fps_target() })}
-                    increaseLabel={m.config_increase({ name: m.config_fps_target() })}
-                    onCommit={commitCustom}
-                />
-            {/snippet}
-        </SettingRow>
+        <div transition:reveal>
+            <SettingRow label={m.config_fps_target()}>
+                {#snippet children()}
+                    <NumberStepper
+                        value={typed ?? target}
+                        min={range.min}
+                        max={range.max}
+                        step={1}
+                        suffix="fps"
+                        disabled={off}
+                        aria-label={m.config_fps_target()}
+                        decreaseLabel={m.config_decrease({ name: m.config_fps_target() })}
+                        increaseLabel={m.config_increase({ name: m.config_fps_target() })}
+                        onCommit={commitCustom}
+                    />
+                {/snippet}
+            </SettingRow>
+        </div>
     {/if}
 
     {#if status !== null}
-        <p class="status num">{status}</p>
+        <p class="status num" transition:reveal>{status}</p>
     {/if}
 
     {#if failure !== null}
-        <p class="error" role="alert">{failure}</p>
+        <p class="error" role="alert" transition:reveal>{failure}</p>
     {/if}
 
     <Collapsible chevron="end" bind:open={dangerOpen}>
@@ -211,7 +214,8 @@
 
 <style>
     .rows {
-        display: grid;
+        display: flex;
+        flex-direction: column;
         gap: var(--s-3);
         padding-bottom: var(--s-1);
     }

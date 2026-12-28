@@ -15,9 +15,11 @@
         extraWide?: boolean
         /** Over the tutorial and its screens, for what they lead to themselves. */
         top?: boolean
+        /** Called once the dialog has faded out, for an owner that takes it off the page. */
+        onclosed?: () => void
     }
 
-    let { open = $bindable(), title, children, actions, wide = false, extraWide = false, top = false }: Props = $props()
+    let { open = $bindable(), title, children, actions, wide = false, extraWide = false, top = false, onclosed }: Props = $props()
 
     const roomy = $derived(wide || extraWide)
 
@@ -27,7 +29,7 @@
     }
 </script>
 
-<Dialog.Root bind:open>
+<Dialog.Root bind:open onOpenChangeComplete={now => !now && onclosed?.()}>
     <Dialog.Portal>
         <Dialog.Overlay class={['lt-overlay', top && 'lt-overlay-top']} />
 
@@ -63,11 +65,11 @@
         backdrop-filter: blur(2px);
 
         &[data-state='open'] {
-            animation: fade-in 140ms var(--ease);
+            animation: lt-fade 220ms var(--ease);
         }
 
         &[data-state='closed'] {
-            animation: fade-out 140ms var(--ease) forwards;
+            animation: fade-out 160ms var(--ease) forwards;
         }
     }
 
@@ -87,11 +89,11 @@
         box-shadow: var(--lift);
 
         &[data-state='open'] {
-            animation: pop-in 140ms var(--ease);
+            animation: pop-in 260ms var(--ease);
         }
 
         &[data-state='closed'] {
-            animation: pop-out 140ms var(--ease) forwards;
+            animation: pop-out 160ms var(--ease) forwards;
         }
     }
 
@@ -135,6 +137,9 @@
         border-radius: var(--r-control);
         background: none;
         color: var(--ink-dim);
+        transition:
+            background-color var(--t-quick) var(--ease),
+            color var(--t-quick) var(--ease);
 
         &:hover {
             background: var(--twilight);
@@ -162,22 +167,18 @@
         gap: var(--s-2);
     }
 
-    @keyframes fade-in {
-        from {
-            opacity: 0;
-        }
-    }
-
     @keyframes fade-out {
         to {
             opacity: 0;
         }
     }
 
+    /* Rises into place, like the tutorial's words */
     @keyframes pop-in {
         from {
             opacity: 0;
             scale: 0.98;
+            transform: translateY(14px);
         }
     }
 

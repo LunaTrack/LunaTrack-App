@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { crossfade, reveal } from '$lib/motion'
     import { m } from '$lib/paraglide/messages'
     import { FONT_SCALE_RANGE } from '$lib/state/settings'
     import { settings } from '$lib/state/settings.svelte'
@@ -16,6 +17,10 @@
     // A stepper, not a slider: resizing the text under a dragged thumb moves the thumb away from the pointer.
     async function setPercent(value: number) {
         saveError = await settings.update({ fontScale: value / 100 })
+    }
+
+    async function setPalette(palette: string) {
+        paletteError = await settings.update({ palette })
     }
 </script>
 
@@ -47,7 +52,7 @@
     </SettingRow>
 
     {#if saveError}
-        <p class="error" role="alert">{saveError}</p>
+        <p class="error" role="alert" transition:reveal>{saveError}</p>
     {/if}
 </SettingGroup>
 
@@ -55,11 +60,11 @@
     <PalettePicker
         value={settings.value.palette}
         aria-label={m.settings_group_palette()}
-        onValueChange={async palette => (paletteError = await settings.update({ palette }))}
+        onValueChange={palette => crossfade(() => void setPalette(palette))}
     />
 
     {#if paletteError}
-        <p class="error" role="alert">{paletteError}</p>
+        <p class="error" role="alert" transition:reveal>{paletteError}</p>
     {/if}
 </SettingGroup>
 
@@ -67,7 +72,7 @@
     <SettingRow label={m.settings_language()}>
         {#snippet children()}
             <Segmented
-                bind:value={() => settings.value.locale, locale => void settings.update({ locale })}
+                bind:value={() => settings.value.locale, locale => crossfade(() => void settings.update({ locale }))}
                 aria-label={m.settings_language()}
                 options={[
                     { value: 'en', label: m.settings_language_en() },

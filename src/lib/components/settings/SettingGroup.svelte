@@ -21,11 +21,13 @@
 
 <style>
     .body {
-        display: grid;
+        display: flex;
+        flex-direction: column;
         gap: var(--s-4);
     }
 
-    /* A line between rows; the row's own padding mirrors the grid gap above it, so the line sits halfway */
+    /* A line between rows; the row's own padding mirrors the gap above it, so the line sits halfway.
+       What opens and closes (`reveal`) is wrapped in a `.setting`, so that its line goes with it. */
     .body > :global(* + .setting) {
         padding-top: var(--s-4);
         border-top: 1px solid var(--twilight-hi);

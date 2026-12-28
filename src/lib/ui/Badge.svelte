@@ -30,6 +30,9 @@
         color: var(--ink-dim);
         white-space: nowrap;
         font-size: var(--fs-xs);
+        transition:
+            background-color var(--t-mid) var(--ease),
+            box-shadow var(--t-mid) var(--ease);
 
         &.ok {
             --tone: var(--ok);
@@ -57,5 +60,6 @@
         height: 6px;
         border-radius: 50%;
         background: var(--tone);
+        transition: background-color var(--t-mid) var(--ease);
     }
 </style>

@@ -2,6 +2,7 @@
     import { untrack } from 'svelte'
     import type { OutputSettings } from '$lib/api/types'
     import GuideButton from '$lib/components/shell/GuideButton.svelte'
+    import { reveal } from '$lib/motion'
     import { m } from '$lib/paraglide/messages'
     import { settings } from '$lib/state/settings.svelte'
     import { tracking } from '$lib/state/tracking.svelte'
@@ -120,31 +121,35 @@
         </SettingRow>
 
         {#if settings.value.developerMode}
-            <SettingRow label={m.track_output_prefix()} hint={m.track_output_prefix_hint()} developer>
-                {#snippet children({ labelId })}
-                    <div class="text">
-                        <TextInput
-                            bind:value={prefixDraft}
-                            aria-labelledby={labelId}
-                            autocomplete="off"
-                            spellcheck="false"
-                            onfocus={() => (prefixFocused = true)}
-                            onblur={commitPrefix}
-                            onkeydown={blurOnEnter}
-                        />
-                    </div>
-                {/snippet}
-            </SettingRow>
+            <div class="setting" transition:reveal>
+                <SettingRow label={m.track_output_prefix()} hint={m.track_output_prefix_hint()} developer>
+                    {#snippet children({ labelId })}
+                        <div class="text">
+                            <TextInput
+                                bind:value={prefixDraft}
+                                aria-labelledby={labelId}
+                                autocomplete="off"
+                                spellcheck="false"
+                                onfocus={() => (prefixFocused = true)}
+                                onblur={commitPrefix}
+                                onkeydown={blurOnEnter}
+                            />
+                        </div>
+                    {/snippet}
+                </SettingRow>
+            </div>
         {/if}
 
         {#if output.enabled}
-            <SettingBlock>
-                <p class="status" role="status">{outputStatusText(output, status)}</p>
-            </SettingBlock>
+            <div class="setting" transition:reveal>
+                <SettingBlock>
+                    <p class="status" role="status">{outputStatusText(output, status)}</p>
+                </SettingBlock>
+            </div>
         {/if}
 
         {#if tracking.error && tracking.errorSlot === 'output'}
-            <p class="error" role="alert">{tracking.error}</p>
+            <p class="error" role="alert" transition:reveal>{tracking.error}</p>
         {/if}
     {:else}
         <p class="note">{m.track_status_loading()}</p>

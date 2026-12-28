@@ -1,5 +1,7 @@
 <script lang="ts">
+    import { fade } from 'svelte/transition'
     import { layoutLabel } from '$lib/calibration/labels'
+    import { MID_MS, motionMs } from '$lib/motion'
     import { m } from '$lib/paraglide/messages'
     import { calibration } from '$lib/state/calibration.svelte'
     import { Button } from '$lib/ui'
@@ -141,16 +143,25 @@
 <svelte:window onkeydown={onKeydown} />
 
 {#if job && text}
-    <div class="overlay" role="alertdialog" aria-modal="true" aria-labelledby="auto-calibrate-title">
+    <div
+        class="overlay"
+        role="alertdialog"
+        aria-modal="true"
+        aria-labelledby="auto-calibrate-title"
+        out:fade={{ duration: motionMs(MID_MS) }}
+    >
         {#if job.kind === 'expression' && item}
             <p class="item">{layoutLabel(item.label)}</p>
         {:else if step}
             <p class="item">{step}</p>
         {/if}
 
-        <h2 id="auto-calibrate-title">{text.title}</h2>
+        <!-- Each step's words come in anew, so a change is seen -->
+        {#key `${text.title} ${text.hint}`}
+            <h2 id="auto-calibrate-title">{text.title}</h2>
 
-        <p class="hint">{text.hint}</p>
+            <p class="hint">{text.hint}</p>
+        {/key}
 
         <p class="seconds num" class:closing={job.phase === 'closeEyes'} aria-live="off">{seconds}</p>
 
@@ -175,7 +186,7 @@
         justify-items: center;
         gap: var(--s-5);
         background: color-mix(in oklab, var(--void) 92%, transparent);
-        animation: fade-in 120ms var(--ease);
+        animation: lt-fade var(--t-mid) var(--ease);
     }
 
     .item {
@@ -186,12 +197,14 @@
     h2 {
         color: var(--calib);
         font-size: var(--fs-3xl);
+        animation: lt-settle var(--t-slow) var(--ease);
     }
 
     .hint {
         max-width: 36rem;
         color: var(--ink-dim);
         text-align: center;
+        animation: lt-settle var(--t-slow) var(--ease) 50ms backwards;
     }
 
     .seconds {
@@ -216,12 +229,6 @@
             background: var(--calib);
             transform-origin: left center;
             scale: var(--progress) 1;
-        }
-    }
-
-    @keyframes fade-in {
-        from {
-            opacity: 0;
         }
     }
 </style>

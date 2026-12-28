@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { numberField } from '$lib/ui/field'
     import { clampTo, parseNumber } from '$lib/ui/numeric'
 
     interface Props {
@@ -35,9 +36,6 @@
         if (event.key === 'Enter') {
             commitDraft()
             ;(event.currentTarget as HTMLInputElement).blur()
-        } else if (event.key === 'Escape') {
-            draft = null
-            ;(event.currentTarget as HTMLInputElement).blur()
         } else if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
             // Arrow keys step at once, without waiting for a commit; Shift steps by ten
             event.preventDefault()
@@ -60,6 +58,7 @@
         oninput={event => (draft = event.currentTarget.value)}
         onblur={commitDraft}
         {onkeydown}
+        {@attach numberField(() => (draft = null))}
     />
 </div>
 

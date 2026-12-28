@@ -44,6 +44,7 @@
 
     // While dragging the draft wins, so the settings file is written once, on release
     let draft = $state<number | null>(null)
+    let dragging = $state(false)
 
     // A remembered size may be older than today's limits
     const size = $derived(draft ?? resizeTo(settings.paneSize(id, defaultSize), { min, max, collapseAt, collapsedSize }))
@@ -61,10 +62,16 @@
         // A newer drag may already be running; only drop the draft this commit belongs to
         if (draft === next) draft = null
     }
+
+    function reset() {
+        draft = defaultSize
+        void commit(defaultSize)
+    }
 </script>
 
 <div
     class="split"
+    class:gliding={!dragging}
     style:grid-template-columns={orientation === 'vertical' ? tracks : undefined}
     style:grid-template-rows={orientation === 'horizontal' ? tracks : undefined}
 >
@@ -85,6 +92,8 @@
         aria-label={label}
         onResize={next => (draft = next)}
         onCommit={commit}
+        onReset={reset}
+        bind:dragging
     />
 
     {#if side === 'start'}
@@ -101,6 +110,13 @@
         height: 100%;
         min-width: 0;
         min-height: 0;
+    }
+
+    /* A size that is set, as by a button or a double click, is glided to; a drag is followed at once */
+    .gliding {
+        transition:
+            grid-template-columns var(--t-mid) var(--ease),
+            grid-template-rows var(--t-mid) var(--ease);
     }
 
     /* The content decides its own scrolling */

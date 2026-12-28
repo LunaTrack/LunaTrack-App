@@ -1,5 +1,5 @@
 <script lang="ts">
-    import { tick } from 'svelte'
+    import { untrack } from 'svelte'
     import { m } from '$lib/paraglide/messages'
     import { client } from '$lib/state/client.svelte'
     import { Button } from '$lib/ui'
@@ -8,15 +8,23 @@
 
     let list: HTMLElement | undefined = $state()
 
-    // Keep the newest line in view, but only when the user is already at the bottom.
+    // The newest line stays in view, unless the user has scrolled up to read. Asked before the new line makes the list
+    // longer, and answered after. The list opens at its end.
+    let following = true
+
+    $effect.pre(() => {
+        void client.log
+
+        // Untracked: the list has not been scrolled to its end yet when it first comes up
+        const el = untrack(() => list)
+
+        if (el) following = el.scrollHeight - el.scrollTop - el.clientHeight < 24
+    })
+
     $effect(() => {
-        void client.log.length
+        void client.log
 
-        const el = list
-        if (!el) return
-
-        const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 24
-        if (atBottom) tick().then(() => (el.scrollTop = el.scrollHeight))
+        if (list && following) list.scrollTop = list.scrollHeight
     })
 </script>
 
