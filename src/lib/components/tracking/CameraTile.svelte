@@ -36,6 +36,16 @@
 
     let roiOpen = $state(false)
 
+    // The popup stays on the page until it has faded out. Counted, since each opening starts with fresh values.
+    let popup = $state(false)
+    let openings = $state(0)
+
+    function openCrop() {
+        openings += 1
+        popup = true
+        roiOpen = true
+    }
+
     // Only the eye cameras have a model that places points.
     const hasLandmarks = $derived(stream !== FACE_STREAM)
     const showLandmarks = $derived(settings.value.showLandmarks)
@@ -92,7 +102,7 @@
             variant="quiet"
             aria-label={m.config_crop()}
             disabled={!connected}
-            onclick={() => (roiOpen = true)}
+            onclick={openCrop}
             {@attach tourTarget(`crop${stream}`)}
         >
             {#snippet children()}
@@ -119,8 +129,16 @@
         {/if}
     </div>
 
-    {#if roiOpen}
-        <CropPopup camera={stream} {title} bind:open={roiOpen} onsaved={() => tutorial.noteCrop(stream)} />
+    {#if popup}
+        {#key openings}
+            <CropPopup
+                camera={stream}
+                {title}
+                bind:open={roiOpen}
+                onsaved={() => tutorial.noteCrop(stream)}
+                onclosed={() => (popup = false)}
+            />
+        {/key}
     {/if}
 </article>
 
@@ -133,7 +151,7 @@
         padding: var(--s-3);
         border-radius: var(--r-panel);
         background: var(--dusk);
-        transition: background-color 120ms var(--ease);
+        transition: background-color var(--t-quick) var(--ease);
 
         &.selected {
             background: var(--moon-soft);
@@ -163,6 +181,7 @@
         font-weight: 500;
         white-space: nowrap;
         cursor: pointer;
+        transition: color var(--t-quick) var(--ease);
 
         /* The tile is the click target; the ring goes around all of it */
         &::after {

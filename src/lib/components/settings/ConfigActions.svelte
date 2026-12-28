@@ -1,6 +1,7 @@
 <script lang="ts">
     import type { Snippet } from 'svelte'
     import type { ConfigError } from '$lib/api/types'
+    import { reveal } from '$lib/motion'
     import { m } from '$lib/paraglide/messages'
     import type { ConfigDraft, ConfigStore } from '$lib/state/config.svelte'
     import { Button } from '$lib/ui'
@@ -88,18 +89,19 @@
     </div>
 
     {#if unsaved && !draft.dirty && !applying && !disabled}
-        <p class="unsaved" role="status">{m.config_unsaved()}</p>
+        <p class="unsaved" role="status" transition:reveal>{m.config_unsaved()}</p>
     {/if}
 
     <!-- A failure that names a field shows at that field -->
     {#if store.error !== null && store.errorKey === null}
-        <p class="error" role="alert">{store.error.text}</p>
+        <p class="error" role="alert" transition:reveal>{store.error.text}</p>
     {/if}
 </div>
 
 <style>
     .actions {
-        display: grid;
+        display: flex;
+        flex-direction: column;
         gap: var(--s-2);
     }
 

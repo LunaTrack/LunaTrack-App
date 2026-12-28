@@ -59,21 +59,26 @@ Settings → Appearance offers LunaTrack, Catppuccin Mocha and Macchiato, Gruvbo
 - **Spacing** is on a 4 px grid (`--s-1` … `--s-8`). The UI is left-aligned; only the splash and a curve with its tools under it are centred.
 - **Responsive by container, not by window.** A pane's width is the user's as much as the window's, because every divider can be dragged. So a layout that adapts asks a container query about the room it really has: `SettingRow`, the axes of Advanced mode (`AdvancedPane`, `AxisPanel`, `CurveEditor`) and `RawRegForm`. Prefer a few fixed arrangements to content that wraps wherever it happens to.
 - **Motion:**
+  - Three times cover nearly everything: `--t-quick` (140 ms) for what answers the pointer, `--t-mid` (240 ms) for a control that changes, `--t-slow` (380 ms) for content that comes in. All use `--ease`.
   - On startup, the logo fades in and the star glows once. This happens only when the splash shows at all.
-  - A tab change is a 120 ms View Transitions crossfade.
-  - Dialogs open with a 140 ms fade and scale.
+  - A page change is a 120 ms View Transitions crossfade, and no longer, since the page takes no presses meanwhile. The parts of the new page then rise 12 px into place, one 35 ms after the other (`.arrive` in `app.css`). So do the parts of another settings section, calibration item or device tab.
+  - The mark of the chosen item slides to the next one in the rail, the lists, `Tabs` and `Segmented` (`ui/glide.ts`; `[data-glide]` in `app.css` draws it).
+  - A row that comes or goes opens and closes in height, so what is below it glides (`transition:reveal` in `motion.ts`). It takes a flex column: a grid keeps the gap of an empty row. In a `SettingGroup` it is wrapped in a `.setting`, so its line goes with it.
+  - Buttons give way a little under the pointer. Dialogs rise in over 260 ms; menus, dropdowns and popovers unfold from their control in 180 ms. All of them leave faster than they come.
+  - Another palette or language crossfades the whole window in 320 ms (`crossfade`).
+  - What follows a pointer or live data never transitions: a drag, a slider's thumb, the lanes of the range bar.
   - The tutorial moves more, since it has to show movements (section 8).
   - Nothing else moves on its own.
-  - The OS `prefers-reduced-motion` setting and Settings → Reduce motion (`data-reduce-motion` on `<html>`) both turn motion off.
+  - The OS `prefers-reduced-motion` setting and Settings → Reduce motion (`data-reduce-motion` on `<html>`) both turn motion off. The style sheet does it for CSS; Svelte's own transitions ask `motionMs`.
 
 ## 5. Shell
 
 - **Title strip** (`TitleBar`): the window is frameless (`decorations: false`). A 36 px `--void` drag region with the logo, the name, the `VersionCapsule`, and our own minimize, maximize and close buttons. Close turns `--bad` on hover.
 - **Version capsule:** a pill with the app's version, green as long as no newer one is known. When GitHub has a newer release it is a gold button with an update icon, which opens the release page.
-- **Rail** (`Rail`): the four pages as 44 px rows of icon and label, the active one in `--moon-soft`, with the session card at the bottom. It is 184 px by default and 148 to 280 px when dragged. Dragging it below 108 px collapses it to 64 px, icons only, and dragging back expands it. There is no collapse button.
-- **Session card** (`SessionCard`): device name, state dot and text, fps, ping, and Start or Stop and Restart, so capture can be controlled from every page. Collapsed, it becomes a vertical capsule of the dot and round buttons.
-- **Panes** (`SplitPane`): rail, then a list column where the page has one, then the detail. Every divider is a 7 px drag handle with arrow keys, and each pane's size is remembered in the UI settings (`paneSizes`). A remembered size is clamped to today's limits when read.
-- **Toasts** (`Toaster`): a stack at the bottom right, above the tutorial's row of icons while that is there, for failures of a passing action (`Action.runToast`). What lasts, such as taken over, reconnecting or encryption refused, stays on the page.
+- **Rail** (`Rail`): the four pages as 44 px rows of icon and label, the active one in `--moon-soft`, with the session card at the bottom. It is 184 px by default and 148 to 280 px when dragged. Dragging it below 108 px collapses it to 64 px, icons only, and dragging back or a double click on the handle expands it. There is no collapse button.
+- **Session card** (`SessionCard`): device name, state dot and text, fps, ping, and Start or Stop and Restart, so capture can be controlled from every page. Its link opens the device in use. Collapsed, it becomes a vertical capsule of the dot and round buttons.
+- **Panes** (`SplitPane`): rail, then a list column where the page has one, then the detail. Every divider is a 7 px drag handle with arrow keys, a double click brings the default size back, and each pane's size is remembered in the UI settings (`paneSizes`). A remembered size is clamped to today's limits when read.
+- **Toasts** (`Toaster`): a stack at the bottom right, above the tutorial's row of icons while that is there, for failures of a passing action (`Action.runToast`). News leaves by itself after 5 s, but not under the pointer; an error stays until it is closed. What lasts, such as taken over, reconnecting or encryption refused, stays on the page.
 - **What covers the window:** the first run and the device setup guide cover everything below the title strip, so the window can still be moved and closed. What they cover is `inert`.
 - **Stacking**, from the bottom: toasts 30, setup guide 32, first run 33, dialogs 40, menus and dropdowns 50, the tutorial's highlight and screens 54, its row of icons 55, dialogs opened from the tutorial (`top`) 56, the automatic calibration 60, splash 100.
 - **Window:** 1440×810 by default, with a minimum of 1400×640. It starts hidden and is shown once the UI settings have been applied, so it never flashes white or appears at the wrong text size. The backend shows it after 3 s as a fallback.
@@ -87,8 +92,9 @@ The interactive primitives wrap **bits-ui** (headless, accessible) and style it 
 | `Button` | variants `primary` (gold), `secondary`, `quiet`, `danger`; `size="lg"` is for the large screens of the tutorial and the first run, as on `Segmented`; `busy` overlays a spinner without changing the width, and only the caller's `disabled` dims it |
 | `Switch` | checked track is `--moon` |
 | `Slider` | single or range; slim `--void` track and `--moon` fill, inside a taller invisible grab zone with a larger thumb target |
-| `ValueSlider` | a `Slider` with an exact value field beside it, wide enough for its longest value plus 1ch. Numeric sliders use this one, not the bare `Slider` |
-| `NumberStepper` | − value + with a typed field; commits on a press, Enter or blur. A grid of 36, 72 and 36 px, so steppers of one list line up; `width` lets a list share a wider one. The buttons are flush with the edge (the rounded outline clips their hover tint). A number without a unit is centred, so numbers of different ranges share a column; with a unit it sits against it, with a real gap |
+| `ValueSlider` | a `Slider` with an exact value field beside it, wide enough for its longest value plus 1ch. Numeric sliders use this one, not the bare `Slider`. In the field, the up and down keys step the value |
+| `NumberStepper` | − value + with a typed field; commits on a press, Enter or blur. A held button steps on and commits once, on release (`hold.ts`). A grid of 36, 72 and 36 px, so steppers of one list line up; `width` lets a list share a wider one. The buttons are flush with the edge (the rounded outline clips their hover tint). A number without a unit is centred, so numbers of different ranges share a column; with a unit it sits against it, with a real gap |
+| `numberField` (`field.ts`) | what every field for a number shares: entering it selects the number, and Escape drops what was typed without closing the dialog around it |
 | `ConfirmButton` | quiet button that asks twice: the first click turns it into a warn-tone "Confirm reset" for 3 s, the second click acts; it relaxes on timeout, blur or Escape. No dialog. The two labels crossfade in one grid cell, so the width never changes. `size="md"` matches the default `Button` beside it |
 | `IconButton` | a square button with a tooltip and an accessible name; copy, paste and reset are these, never text |
 | `Menu` | a button that opens a short list of actions (bits-ui dropdown); used for the curve presets |
@@ -96,7 +102,7 @@ The interactive primitives wrap **bits-ui** (headless, accessible) and style it 
 | `Segmented` | single-choice toggle group; options can be disabled |
 | `Tabs` | the tabs of the Devices detail |
 | `Separator` | the 1 px line between the sections of a panel |
-| `SplitPane`, `Splitter` | two panes and the drag handle between them (pointer, arrow keys, optional collapse), with `resizeTo` in `splitter.ts` holding the limits |
+| `SplitPane`, `Splitter` | two panes and the drag handle between them (pointer, arrow keys, double click, optional collapse), with `resizeTo` in `splitter.ts` holding the limits |
 | `Toaster` | the toast stack; the store is `state/toast.svelte.ts` |
 | `Dialog` | `--lift`, blurred overlay, title, body and action snippets; `top` puts it over the tutorial |
 | `Collapsible` | rotating chevron at either end (`chevron`); the content grows and shrinks to its measured height (`app.css`, driven by bits-ui's height variable) |

@@ -87,7 +87,14 @@
     /* Height the tutorial's row of icons takes at the bottom of the window; the row sets it while it is there */
     --tour-room: 0px;
 
+    /*
+     * Motion: quick for what answers the pointer, middle for a control that changes, slow for content that comes in.
+     * `src/lib/motion.ts` has the same times for Svelte's own transitions.
+     */
     --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
+    --t-quick: 140ms;
+    --t-mid: 240ms;
+    --t-slow: 380ms;
 }
 
 html {
@@ -174,7 +181,9 @@ textarea {
 :root[data-reduce-motion] *::before,
 :root[data-reduce-motion] *::after {
     animation-duration: 0s !important;
+    animation-delay: 0s !important;
     transition-duration: 0s !important;
+    transition-delay: 0s !important;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -182,7 +191,119 @@ textarea {
     *::before,
     *::after {
         animation-duration: 0s !important;
+        animation-delay: 0s !important;
         transition-duration: 0s !important;
+        transition-delay: 0s !important;
+    }
+}
+
+/* What comes in fades in, and content also rises into place, as on the tutorial's screens */
+@keyframes lt-fade {
+    from {
+        opacity: 0;
+    }
+}
+
+@keyframes lt-settle {
+    from {
+        opacity: 0;
+        transform: translateY(12px);
+    }
+}
+
+/*
+ * The parts of a page come in alike, one shortly after the other. It also takes in what is added later, such as the
+ * groups of developer mode. The distance is less than the padding of every page, so no scrollbar flashes up.
+ */
+.arrive > * {
+    animation: lt-settle var(--t-slow) var(--ease) backwards;
+}
+
+.arrive > :nth-child(2) {
+    animation-delay: 35ms;
+}
+
+.arrive > :nth-child(3) {
+    animation-delay: 70ms;
+}
+
+.arrive > :nth-child(4) {
+    animation-delay: 105ms;
+}
+
+.arrive > :nth-child(n + 5) {
+    animation-delay: 140ms;
+}
+
+/*
+ * The mark of the chosen item in a list slides to the next one. `ui/glide.ts` sets the attribute and the measures on the
+ * list; the items only colour their text. `move` slides, and `still` follows a new layout at once.
+ */
+[data-glide] {
+    position: relative;
+
+    &::before {
+        content: '';
+        position: absolute;
+        top: 0;
+        left: 0;
+        width: var(--glide-w);
+        height: var(--glide-h);
+        translate: var(--glide-x) var(--glide-y);
+        border-radius: var(--glide-r, var(--r-control));
+        background: var(--moon-soft);
+        pointer-events: none;
+        transition: opacity var(--t-mid) var(--ease);
+    }
+
+    &[data-glide='move']::before {
+        transition:
+            opacity var(--t-mid) var(--ease),
+            translate 300ms var(--ease),
+            width 300ms var(--ease),
+            height 300ms var(--ease);
+    }
+
+    &[data-glide='off']::before {
+        opacity: 0;
+    }
+
+    /* Over the mark, which is drawn first */
+    & > * {
+        position: relative;
+    }
+}
+
+/* Lists and popovers unfold from the control that opened them */
+.lt-menu,
+.lt-select-content,
+.lt-popover {
+    transform-origin: 50% 0;
+
+    &[data-side='top'] {
+        transform-origin: 50% 100%;
+    }
+
+    &[data-state='open'] {
+        animation: lt-unfold 180ms var(--ease);
+    }
+
+    &[data-state='closed'] {
+        animation: lt-fold 120ms var(--ease) forwards;
+    }
+}
+
+@keyframes lt-unfold {
+    from {
+        opacity: 0;
+        transform: translateY(-6px) scale(0.97);
+    }
+}
+
+@keyframes lt-fold {
+    to {
+        opacity: 0;
+        transform: scale(0.98);
     }
 }
 
@@ -192,11 +313,11 @@ textarea {
  * value bubbles of a range bar are not cut off when the content is at rest.
  */
 [data-collapsible-content][data-state='open'] {
-    animation: lt-expand 180ms var(--ease);
+    animation: lt-expand 260ms var(--ease);
 }
 
 [data-collapsible-content][data-state='closed'] {
-    animation: lt-collapse 150ms var(--ease);
+    animation: lt-collapse 200ms var(--ease);
 }
 
 @keyframes lt-expand {
@@ -227,7 +348,10 @@ textarea {
     }
 }
 
-/* Tab change: one short crossfade through the View Transitions API */
+/*
+ * Page change: one short crossfade through the View Transitions API, since the page takes no presses meanwhile. What the
+ * new page brings goes on settling after it (`.arrive`). A new palette sets a longer time (`motion.ts`).
+ */
 ::view-transition-old(root),
 ::view-transition-new(root),
 ::view-transition-old(page),
@@ -241,7 +365,7 @@ textarea {
 ::view-transition-group(tutorial-screen),
 ::view-transition-old(tutorial-screen),
 ::view-transition-new(tutorial-screen) {
-    animation-duration: 120ms;
+    animation-duration: var(--t-turn, 120ms);
     animation-timing-function: var(--ease);
 }
 

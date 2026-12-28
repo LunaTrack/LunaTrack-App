@@ -31,7 +31,7 @@
 >
     <span class="label">{layoutLabel(item.label)}</span>
 
-    {#if advanced || sync > 0}
+    {#if notProvided || advanced || sync > 0}
         <span class="chips">
             {#if notProvided}<span class="tag">{m.calib_not_provided()}</span>{/if}
             {#if advanced}<span>{m.calib_advanced()}</span>{/if}
@@ -52,8 +52,8 @@
         color: var(--ink);
         text-decoration: none;
         transition:
-            background-color 120ms var(--ease),
-            color 120ms var(--ease);
+            background-color var(--t-quick) var(--ease),
+            color var(--t-mid) var(--ease);
 
         &:hover {
             background: var(--twilight);
@@ -64,8 +64,9 @@
             outline-offset: -2px;
         }
 
+        /* The mark behind it slides (`glide`) */
         &[aria-current='page'] {
-            background: var(--moon-soft);
+            background: transparent;
             color: var(--moon);
         }
     }

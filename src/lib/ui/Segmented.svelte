@@ -1,5 +1,6 @@
 <script lang="ts">
     import { ToggleGroup } from 'bits-ui'
+    import { glide } from './glide'
 
     interface Props {
         value: string
@@ -20,6 +21,7 @@
     aria-label={label}
     {disabled}
     class={['lt-segmented', size === 'lg' && 'lt-segmented-lg']}
+    {@attach glide("[data-state='on']")}
 >
     {#each options as option (option.value)}
         <ToggleGroup.Item value={option.value} disabled={option.disabled} class="lt-segment">{option.label}</ToggleGroup.Item>
@@ -28,11 +30,14 @@
 
 <style>
     :global(.lt-segmented) {
+        --glide-r: var(--r-pill);
+
         display: inline-flex;
         gap: var(--s-1);
         padding: var(--s-1);
         border-radius: var(--r-pill);
         background: var(--void);
+        transition: opacity var(--t-quick) var(--ease);
 
         &[data-disabled] {
             opacity: 0.4;
@@ -51,9 +56,7 @@
         background: transparent;
         color: var(--ink-dim);
         font-size: var(--fs-sm);
-        transition:
-            background-color 120ms var(--ease),
-            color 120ms var(--ease);
+        transition: color var(--t-mid) var(--ease);
 
         &:hover {
             color: var(--ink);
@@ -63,8 +66,8 @@
             cursor: default;
         }
 
+        /* The mark behind it slides (`glide`) */
         &[data-state='on'] {
-            background: var(--moon-soft);
             color: var(--moon);
         }
     }

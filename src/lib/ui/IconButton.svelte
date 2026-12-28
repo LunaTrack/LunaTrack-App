@@ -63,8 +63,10 @@
         border-radius: var(--r-control);
         color: var(--ink-dim);
         transition:
-            background-color 120ms var(--ease),
-            color 120ms var(--ease);
+            background-color var(--t-quick) var(--ease),
+            color var(--t-quick) var(--ease),
+            opacity var(--t-quick) var(--ease),
+            scale var(--t-quick) var(--ease);
 
         &.sm {
             width: 28px;
@@ -109,7 +111,7 @@
         }
 
         &:active:not(:disabled) {
-            translate: 0 1px;
+            scale: 0.92;
         }
 
         /* A busy button stays at full strength: the spinner already says why it is inert */
@@ -126,10 +128,11 @@
     .content {
         display: inline-grid;
         place-items: center;
+        transition: opacity var(--t-quick) var(--ease);
     }
 
     .hidden {
-        visibility: hidden;
+        opacity: 0;
     }
 
     .spinner {
@@ -141,7 +144,9 @@
         border: 2px solid color-mix(in oklab, currentColor 30%, transparent);
         border-top-color: currentColor;
         border-radius: 50%;
-        animation: spin 700ms linear infinite;
+        animation:
+            spin 700ms linear infinite,
+            lt-fade var(--t-mid) var(--ease);
     }
 
     @keyframes spin {

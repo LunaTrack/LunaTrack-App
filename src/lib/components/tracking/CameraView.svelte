@@ -1,7 +1,9 @@
 <script lang="ts">
     import CameraOff from '@lucide/svelte/icons/camera-off'
     import { untrack } from 'svelte'
+    import { fade } from 'svelte/transition'
     import { FRAME_SIDE } from '$lib/api/frames'
+    import { motionMs, QUICK_MS } from '$lib/motion'
     import { paletteOf } from '$lib/palettes'
     import { m } from '$lib/paraglide/messages'
     import { FramePainter } from '$lib/render'
@@ -96,9 +98,9 @@
     <LandmarkOverlay camera={stream} visible={live && !frozen && settings.value.showLandmarks} />
 
     {#if live}
-        <span class="fps num">{m.status_fps({ fps })}</span>
+        <span class="fps num" transition:fade={{ duration: motionMs(QUICK_MS) }}>{m.status_fps({ fps })}</span>
     {:else}
-        <div class="none">
+        <div class="none" transition:fade={{ duration: motionMs(QUICK_MS) }}>
             <CameraOff size="2rem" aria-hidden="true" />
             {paused ? m.tracking_view_paused() : m.tracking_no_picture()}
         </div>
@@ -120,9 +122,13 @@
         width: 100%;
         height: 100%;
         image-rendering: auto;
+        transition:
+            opacity var(--t-mid) var(--ease),
+            visibility var(--t-mid);
 
         &.hidden {
             visibility: hidden;
+            opacity: 0;
         }
     }
 

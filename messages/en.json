@@ -923,6 +923,7 @@
     "tracking_panel_label": "Camera settings",
     "tracking_panel_resize": "Resize the settings panel",
     "tracking_pause": "Pause tracking",
+    "tracking_pause_no_model": "No tracking model is selected. Choose one in Settings > Tracking.",
     "tracking_record_cameras": "Cameras to record",
     "tracking_record_dropped": "{count} frames dropped: the disk was too slow",
     "tracking_record_folder": "Recordings are saved in {folder}",

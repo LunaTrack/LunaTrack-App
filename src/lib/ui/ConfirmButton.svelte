@@ -53,7 +53,8 @@
         onConfirm()
     }
 
-    function onkeydown(event: KeyboardEvent) {
+    // Caught on its way down: Svelte's own handlers run at the document, next to those of a dialog around the button
+    function onkeydowncapture(event: KeyboardEvent) {
         if (event.key === 'Escape' && armed) {
             event.stopPropagation()
             armed = false
@@ -73,7 +74,7 @@
     aria-label={compact ? (armed ? confirmLabel : label) : undefined}
     onclick={click}
     onblur={() => (armed = false)}
-    {onkeydown}
+    {onkeydowncapture}
 >
     <span class="state" class:shown={!armed} aria-hidden={compact || armed}>
         {@render icon?.()}
@@ -102,11 +103,17 @@
         font-weight: 500;
         white-space: nowrap;
         transition:
-            background-color 150ms var(--ease),
-            color 150ms var(--ease);
+            background-color var(--t-quick) var(--ease),
+            color var(--t-quick) var(--ease),
+            opacity var(--t-quick) var(--ease),
+            scale var(--t-quick) var(--ease);
 
         &:hover:not(:disabled) {
             background: var(--twilight-hi);
+        }
+
+        &:active:not(:disabled) {
+            scale: 0.97;
         }
 
         &.md {
@@ -164,8 +171,8 @@
         gap: var(--s-2);
         opacity: 0;
         transition:
-            opacity 150ms var(--ease),
-            scale 150ms var(--ease);
+            opacity 180ms var(--ease),
+            scale 180ms var(--ease);
 
         &:not(.shown) {
             scale: 0.8;

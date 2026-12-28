@@ -100,8 +100,8 @@
         font-size: var(--fs-xs);
         white-space: nowrap;
         transition:
-            background-color 120ms var(--ease),
-            color 120ms var(--ease);
+            background-color var(--t-quick) var(--ease),
+            color var(--t-quick) var(--ease);
     }
 
     button.chip {

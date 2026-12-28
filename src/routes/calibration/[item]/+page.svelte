@@ -6,10 +6,12 @@
     import SideSection from '$lib/components/calibration/SideSection.svelte'
     import { inactiveAxes, noDataLines, sidesWithoutData, type NoDataLine } from '$lib/components/calibration/live'
     import { watchItem } from '$lib/components/calibration/watch.svelte'
+    import { reveal } from '$lib/motion'
     import { m } from '$lib/paraglide/messages'
     import type { AdvancedSnapshot, CalibrationEdit } from '$lib/api/types'
     import { advancedSnapshot, restoreEdits, simpleEdits } from '$lib/state/calibration'
     import { calibration } from '$lib/state/calibration.svelte'
+    import { place } from '$lib/state/place.svelte'
     import { settings } from '$lib/state/settings.svelte'
     import { toasts } from '$lib/state/toast.svelte'
     import { noDataReason } from '$lib/state/tracking'
@@ -63,7 +65,8 @@
 
     // The layout is loaded before this page renders, so a missing item is an unknown id
     $effect(() => {
-        if (!item) goto('/calibration', { replaceState: true })
+        if (item) place.item = item.id
+        else goto('/calibration', { replaceState: true })
     })
 
     let actions = $state<ItemActions>()
@@ -128,46 +131,46 @@
 </script>
 
 {#if item}
-    <div class="page">
-        <div class="head">
-            <h1>{layoutLabel(item.label)}</h1>
+    <!-- Keyed by item: the route reuses the page across items, but its scroll position, sides and job state belong to one -->
+    {#key item.id}
+        <div class="page arrive">
+            <div class="head">
+                <h1>{layoutLabel(item.label)}</h1>
 
-            {#if calibration.live?.inputSource === 'simulated'}
-                <Badge tone="info">{m.calib_badge_simulated()}</Badge>
+                {#if calibration.live?.inputSource === 'simulated'}
+                    <Badge tone="info">{m.calib_badge_simulated()}</Badge>
+                {/if}
+
+                {#if item.advanced}
+                    <div class="switch">
+                        <Segmented
+                            bind:value={() => mode, setMode}
+                            aria-label={m.calib_editing_mode()}
+                            options={[
+                                { value: 'simple', label: m.calib_mode_simple() },
+                                { value: 'advanced', label: m.calib_advanced() }
+                            ]}
+                        />
+                    </div>
+                {/if}
+            </div>
+
+            {#if watch.error}
+                <p class="problem" role="alert" transition:reveal>{watch.error}</p>
             {/if}
 
-            {#if item.advanced}
-                <div class="switch">
-                    <Segmented
-                        bind:value={() => mode, setMode}
-                        aria-label={m.calib_editing_mode()}
-                        options={[
-                            { value: 'simple', label: m.calib_mode_simple() },
-                            { value: 'advanced', label: m.calib_advanced() }
-                        ]}
-                    />
-                </div>
+            {#each noData as line (`${line.reason}:${line.side}`)}
+                <p class="note" role="status" transition:reveal>{noDataText(line)}</p>
+            {/each}
+
+            {#if item.id === 'eyelid' && tracking.state?.eyelidReset}
+                <p class="note" role="status" transition:reveal>{m.track_eyelid_reset()}</p>
             {/if}
-        </div>
 
-        {#if watch.error}
-            <p class="problem" role="alert">{watch.error}</p>
-        {/if}
+            {#if item.id === 'gaze' && tracking.state?.gazeReset}
+                <p class="note" role="status" transition:reveal>{m.track_gaze_reset()}</p>
+            {/if}
 
-        {#each noData as line (`${line.reason}:${line.side}`)}
-            <p class="note" role="status">{noDataText(line)}</p>
-        {/each}
-
-        {#if item.id === 'eyelid' && tracking.state?.eyelidReset}
-            <p class="note" role="status">{m.track_eyelid_reset()}</p>
-        {/if}
-
-        {#if item.id === 'gaze' && tracking.state?.gazeReset}
-            <p class="note" role="status">{m.track_gaze_reset()}</p>
-        {/if}
-
-        <!-- Keyed by item: the panes are reused across items by the route, but their side and job state is not -->
-        {#key item.id}
             <ItemActions bind:this={actions} {item} simple={mode === 'simple'} />
 
             {#if mode === 'advanced'}
@@ -177,8 +180,8 @@
                     <SideSection {item} {side} header={item.sides.length > 1} onEdit={() => actions?.clearResult()} />
                 {/each}
             {/if}
-        {/key}
-    </div>
+        </div>
+    {/key}
 
     <Dialog bind:open={confirming} title={m.calib_to_simple_title()}>
         <p>{m.calib_to_simple_body({ item: layoutLabel(item.label) })}</p>

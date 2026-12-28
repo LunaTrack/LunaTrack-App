@@ -1,11 +1,12 @@
 <script lang="ts">
     import { m } from '$lib/paraglide/messages'
+    import { glide } from '$lib/ui/glide'
     import { SECTIONS } from './sections'
 
     let { current }: { current: string } = $props()
 </script>
 
-<nav aria-label={m.settings_nav_label()}>
+<nav aria-label={m.settings_nav_label()} {@attach glide("[aria-current='page']")}>
     {#each SECTIONS as section (section.slug)}
         <a href="/settings/{section.slug}" aria-current={section.slug === current ? 'page' : undefined}>
             <section.icon size="1.15em" aria-hidden="true" />
@@ -32,16 +33,17 @@
         color: var(--ink-dim);
         text-decoration: none;
         transition:
-            background-color 120ms var(--ease),
-            color 120ms var(--ease);
+            background-color var(--t-quick) var(--ease),
+            color var(--t-mid) var(--ease);
 
         &:hover {
             background: var(--twilight);
             color: var(--ink);
         }
 
+        /* The mark behind it slides (`glide`) */
         &[aria-current='page'] {
-            background: var(--moon-soft);
+            background: transparent;
             color: var(--moon);
         }
     }

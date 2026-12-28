@@ -2,6 +2,7 @@
     import { onMount } from 'svelte'
     import { setVrTest } from '$lib/api/commands'
     import type { VrTest } from '$lib/api/types'
+    import { reveal } from '$lib/motion'
     import { m } from '$lib/paraglide/messages'
     import { Action } from '$lib/state/action.svelte'
     import { vr } from '$lib/state/vr.svelte'
@@ -87,16 +88,18 @@
             </div>
 
             {#if status.error}
-                <p class="error">{status.error}</p>
+                <p class="error" transition:reveal>{status.error}</p>
             {/if}
         </SettingBlock>
 
         {#if status.connected}
-            <SettingRow label={m.vr_ipd()}>
-                {#snippet children()}
-                    <span class="num">{ipd}</span>
-                {/snippet}
-            </SettingRow>
+            <div class="setting" transition:reveal>
+                <SettingRow label={m.vr_ipd()}>
+                    {#snippet children()}
+                        <span class="num">{ipd}</span>
+                    {/snippet}
+                </SettingRow>
+            </div>
         {/if}
     {/if}
 </SettingGroup>

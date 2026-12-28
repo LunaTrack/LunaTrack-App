@@ -2,6 +2,7 @@
     import { onMount } from 'svelte'
     import FilterControls from '$lib/components/calibration/FilterControls.svelte'
     import type { FilterSettings, Global } from '$lib/api/types'
+    import { reveal } from '$lib/motion'
     import { m } from '$lib/paraglide/messages'
     import { calibration } from '$lib/state/calibration.svelte'
     import { Button, NumberStepper, Panel } from '$lib/ui'
@@ -98,7 +99,7 @@
     </SettingGroup>
 
     {#if error}
-        <p class="error" role="alert">{error}</p>
+        <p class="error" role="alert" transition:reveal>{error}</p>
     {/if}
 {:else if calibration.error}
     <Panel>

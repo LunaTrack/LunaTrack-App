@@ -159,25 +159,27 @@
                 <!-- Under the tabs and above the panel, so they read as news about the device whichever tab is open -->
                 <DeviceNotices {device} {status} />
 
-                {#if current === 'overview'}
-                    <OverviewTab
-                        {device}
-                        {now}
-                        busy={action.pending}
-                        onpair={() => (pairOpen = true)}
-                        onforget={() => (forgetOpen = true)}
-                    />
-                {:else if current === 'status'}
-                    <StatusTab connected={connectedHere} />
-                {:else if current === 'configuration'}
-                    <ConfigurationTab deviceId={device.deviceId} {form} {shown} {connected} {capture} />
-                {:else if current === 'network'}
-                    <NetworkTab deviceId={device.deviceId} {form} {shown} {connected} {capture} />
-                {:else if current === 'firmware'}
-                    <FirmwareTab {info} {updateShown} {connected} />
-                {:else if current === 'sessions'}
-                    <SessionsTab connected={connectedHere} />
-                {/if}
+                <div class="tab arrive">
+                    {#if current === 'overview'}
+                        <OverviewTab
+                            {device}
+                            {now}
+                            busy={action.pending}
+                            onpair={() => (pairOpen = true)}
+                            onforget={() => (forgetOpen = true)}
+                        />
+                    {:else if current === 'status'}
+                        <StatusTab connected={connectedHere} />
+                    {:else if current === 'configuration'}
+                        <ConfigurationTab deviceId={device.deviceId} {form} {shown} {connected} {capture} />
+                    {:else if current === 'network'}
+                        <NetworkTab deviceId={device.deviceId} {form} {shown} {connected} {capture} />
+                    {:else if current === 'firmware'}
+                        <FirmwareTab {info} {updateShown} {connected} />
+                    {:else if current === 'sessions'}
+                        <SessionsTab connected={connectedHere} />
+                    {/if}
+                </div>
             </div>
         {/snippet}
     </Tabs>
@@ -223,6 +225,7 @@
         align-items: center;
         gap: var(--s-2) var(--s-3);
         padding-inline: var(--s-6);
+        animation: lt-fade var(--t-mid) var(--ease);
     }
 
     h1 {
@@ -243,16 +246,24 @@
         }
     }
 
-    /* Fills the panel, so a form's bar can sit at the bottom of a short one */
-    .scroll {
+    .scroll,
+    .tab {
         display: flex;
         flex-direction: column;
         gap: var(--s-4);
-        min-height: 100%;
-        padding: 0 var(--s-6) var(--s-6);
 
         & > :global(*) {
             flex: none;
+        }
+    }
+
+    .scroll {
+        min-height: 100%;
+        padding: 0 var(--s-6) var(--s-6);
+
+        /* Fills the panel, so a form's bar can sit at the bottom of a short one */
+        & > .tab {
+            flex: 1 0 auto;
         }
     }
 </style>

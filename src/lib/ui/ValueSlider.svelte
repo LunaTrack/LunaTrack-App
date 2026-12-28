@@ -1,5 +1,6 @@
 <script lang="ts">
-    import { snapTyped } from './numeric'
+    import { numberField } from './field'
+    import { clampTo, snapTyped } from './numeric'
     import Slider from './Slider.svelte'
 
     interface Props {
@@ -72,9 +73,15 @@
         if (event.key === 'Enter') {
             commitDraft()
             ;(event.currentTarget as HTMLInputElement).blur()
-        } else if (event.key === 'Escape') {
+        } else if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+            // As in the stepper's field; Shift steps by ten
+            event.preventDefault()
             draft = null
-            ;(event.currentTarget as HTMLInputElement).blur()
+
+            const by = (event.key === 'ArrowUp' ? step : -step) * (event.shiftKey ? 10 : 1)
+            const next = clampTo(value + by, min, max, decimals)
+
+            if (next !== value) onCommit(next)
         }
     }
 </script>
@@ -112,6 +119,7 @@
             oninput={event => (draft = event.currentTarget.value)}
             onblur={commitDraft}
             {onkeydown}
+            {@attach numberField(() => (draft = null))}
         />
         {#if unit}<span class="suffix" aria-hidden="true">{unit}</span>{/if}
     </label>

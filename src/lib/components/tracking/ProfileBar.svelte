@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { reveal } from '$lib/motion'
     import { m } from '$lib/paraglide/messages'
     import { profile } from '$lib/state/profile.svelte'
     import { Button } from '$lib/ui'
@@ -27,17 +28,18 @@
     <p class="status" class:warn={sync === 'failed'} role="status">{status}</p>
 
     {#if sync === 'failed'}
-        <div><Button size="sm" onclick={() => profile.retry()}>{m.profile_retry()}</Button></div>
+        <div transition:reveal><Button size="sm" onclick={() => profile.retry()}>{m.profile_retry()}</Button></div>
     {/if}
 
     {#if profile.error !== null || (view?.error && sync !== 'failed')}
-        <p class="error" role="alert">{profile.error ?? view?.error}</p>
+        <p class="error" role="alert" transition:reveal>{profile.error ?? view?.error}</p>
     {/if}
 </div>
 
 <style>
     .bar {
-        display: grid;
+        display: flex;
+        flex-direction: column;
         gap: var(--s-2);
     }
 

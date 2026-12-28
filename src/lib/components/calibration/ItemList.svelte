@@ -6,6 +6,7 @@
     import { itemProvided } from '$lib/state/tracking'
     import { tracking } from '$lib/state/tracking.svelte'
     import { Collapsible, SplitPane } from '$lib/ui'
+    import { glide } from '$lib/ui/glide'
     import ItemRow from './ItemRow.svelte'
     import PreviewPane, { PREVIEW_DEFAULT_PX, PREVIEW_HEADING_PX, PREVIEW_PANE_ID } from './PreviewPane.svelte'
 
@@ -39,7 +40,7 @@
                 >
                     {#snippet title()}<span class="group">{layoutLabel(group.label)}</span>{/snippet}
 
-                    <div class="items">
+                    <div class="items" {@attach glide("[aria-current='page']")}>
                         {#each group.items as item (item.id)}
                             <ItemRow
                                 {item}

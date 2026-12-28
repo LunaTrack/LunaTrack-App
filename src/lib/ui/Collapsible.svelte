@@ -49,6 +49,7 @@
         background: transparent;
         color: var(--ink-dim);
         font-size: var(--fs-sm);
+        transition: color var(--t-quick) var(--ease);
 
         &:hover {
             color: var(--ink);
@@ -61,7 +62,7 @@
         }
 
         & :global(.chevron) {
-            transition: rotate 120ms var(--ease);
+            transition: rotate var(--t-mid) var(--ease);
         }
 
         &[data-state='open'] :global(.chevron) {

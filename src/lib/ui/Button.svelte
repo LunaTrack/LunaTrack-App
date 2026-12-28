@@ -48,8 +48,10 @@
         font-weight: 500;
         white-space: nowrap;
         transition:
-            background-color 120ms var(--ease),
-            color 120ms var(--ease);
+            background-color var(--t-quick) var(--ease),
+            color var(--t-quick) var(--ease),
+            opacity var(--t-quick) var(--ease),
+            scale var(--t-quick) var(--ease);
 
         &.md {
             padding: var(--s-2) var(--s-4);
@@ -104,7 +106,7 @@
         }
 
         &:active:not(:disabled) {
-            translate: 0 1px;
+            scale: 0.97;
         }
 
         /* A busy button stays at full strength: the spinner already says why it is inert */
@@ -122,10 +124,12 @@
         display: inline-flex;
         align-items: center;
         gap: var(--s-2);
+        transition: opacity var(--t-quick) var(--ease);
     }
 
+    /* Only out of sight, so the button keeps its name for a screen reader */
     .hidden {
-        visibility: hidden;
+        opacity: 0;
     }
 
     .spinner {
@@ -137,7 +141,9 @@
         border: 2px solid color-mix(in oklab, currentColor 30%, transparent);
         border-top-color: currentColor;
         border-radius: 50%;
-        animation: spin 700ms linear infinite;
+        animation:
+            spin 700ms linear infinite,
+            lt-fade var(--t-mid) var(--ease);
     }
 
     @keyframes spin {

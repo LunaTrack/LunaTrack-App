@@ -112,7 +112,7 @@
         height: var(--thumb);
         border-radius: 50%;
         background: var(--ink);
-        transition: scale 120ms var(--ease);
+        transition: scale var(--t-quick) var(--ease);
 
         /* A larger invisible target around the small visible thumb */
         &::before {

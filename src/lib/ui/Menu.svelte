@@ -42,7 +42,7 @@
         background: var(--twilight);
         color: var(--ink);
         font-size: var(--fs-sm);
-        transition: background-color 120ms var(--ease);
+        transition: background-color var(--t-quick) var(--ease);
 
         &:hover {
             background: var(--twilight-hi);
@@ -73,6 +73,7 @@
         font-size: var(--fs-sm);
         cursor: pointer;
         outline: none;
+        transition: background-color var(--t-quick) var(--ease);
 
         &[data-highlighted] {
             background: var(--twilight);

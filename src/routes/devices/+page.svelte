@@ -3,6 +3,8 @@
     import Antenna from '@lucide/svelte/icons/antenna'
     import RefreshCw from '@lucide/svelte/icons/refresh-cw'
     import { onMount, untrack } from 'svelte'
+    import { flip } from 'svelte/animate'
+    import { fade } from 'svelte/transition'
     import { probe } from '$lib/api/commands'
     import DeviceCard from '$lib/components/devices/DeviceCard.svelte'
     import DeviceDetails from '$lib/components/devices/DeviceDetails.svelte'
@@ -10,11 +12,13 @@
     import { DeviceInfo } from '$lib/components/devices/deviceInfo.svelte'
     import { isFormTab, resolveSelection } from '$lib/components/devices/devices'
     import UnsavedDialog from '$lib/components/settings/UnsavedDialog.svelte'
+    import { MID_MS, motionMs } from '$lib/motion'
     import { m } from '$lib/paraglide/messages'
     import { Action } from '$lib/state/action.svelte'
     import { client } from '$lib/state/client.svelte'
     import { captureOf } from '$lib/state/config'
     import { encryption } from '$lib/state/encryption.svelte'
+    import { place } from '$lib/state/place.svelte'
     import { startup } from '$lib/state/startup.svelte'
     import { deviceStatus } from '$lib/state/status'
     import { tutorial } from '$lib/state/tutorial.svelte'
@@ -22,37 +26,46 @@
     import { tourTarget } from '$lib/tutorial/targets'
     import { Button, SplitPane } from '$lib/ui'
 
+    /** How long a search shows as running, in ms. The call only sends the question; the answers take about this long. */
+    const SEARCH_MS = 1200
+
     const search = new Action()
 
     // Everything below that a tab's content would lose when the tab changes lives here, in what stays mounted:
-    // the form with its unsaved edits, the device information, and the tab itself.
+    // the form with its unsaved edits, and the device information.
     const form = new DeviceForm()
     const info = new DeviceInfo()
 
-    // Another page's link may ask for a form tab, such as the one that turns on what it needs.
+    // Another page's link may ask for a form tab, such as the one that turns on what it needs. It means the device in use.
     const asked = page.url.searchParams.get('tab')
 
-    let tab = $state(asked !== null && isFormTab(asked) ? asked : 'overview')
+    if (asked !== null && isFormTab(asked)) {
+        place.device = null
+        place.deviceTab = asked
+    }
 
     let guard = $state<UnsavedDialog>()
 
     // The two form tabs share one draft and its Apply bar, so only leaving both takes the edits out of view
     function chooseTab(next: string) {
-        if (isFormTab(tab) && isFormTab(next)) tab = next
-        else guard?.leave(() => (tab = next))
+        if (isFormTab(place.deviceTab) && isFormTab(next)) place.deviceTab = next
+        else guard?.leave(() => (place.deviceTab = next))
     }
 
     function chooseDevice(next: string) {
-        if (next !== selectedId) guard?.leave(() => (chosen = next))
+        if (next !== selectedId) guard?.leave(() => (place.device = next))
     }
 
-    // The user's pick; the default and a vanished pick are resolved below.
-    let chosen = $state<string | null>(null)
+    async function searchAgain() {
+        await probe()
+        await new Promise(resolve => setTimeout(resolve, SEARCH_MS))
+    }
 
     // "Last seen" is relative, so it needs a clock; once every 15 s is fine for minutes-level text.
     let now = $state(Date.now())
 
-    const selectedId = $derived(resolveSelection(client.devices, chosen))
+    // A pick that has vanished gives way to the default
+    const selectedId = $derived(resolveSelection(client.devices, place.device))
     const selected = $derived(client.devices.find(d => d.deviceId === selectedId))
 
     const sessionDevice = $derived(client.session?.deviceId ?? null)
@@ -136,18 +149,20 @@
 
             <div class="cards">
                 {#each client.devices as device (device.deviceId)}
-                    <DeviceCard
-                        {device}
-                        status={deviceStatus(device, client.session)}
-                        selected={device.deviceId === selectedId}
-                        {now}
-                        onselect={() => chooseDevice(device.deviceId)}
-                    />
+                    <div animate:flip={{ duration: motionMs(MID_MS) }} transition:fade={{ duration: motionMs(MID_MS) }}>
+                        <DeviceCard
+                            {device}
+                            status={deviceStatus(device, client.session)}
+                            selected={device.deviceId === selectedId}
+                            {now}
+                            onselect={() => chooseDevice(device.deviceId)}
+                        />
+                    </div>
                 {/each}
             </div>
 
             <div class="search" {@attach tourTarget('deviceSearch')}>
-                <Button busy={search.pending} onclick={() => search.runToast(probe)}>
+                <Button busy={search.pending} onclick={() => search.runToast(searchAgain)}>
                     {#snippet icon()}<RefreshCw size="1.1em" aria-hidden="true" />{/snippet}
                     {m.devices_search_again()}
                 </Button>
@@ -165,11 +180,11 @@
                 {form}
                 {info}
                 {updateDevice}
-                bind:tab={() => tab, chooseTab}
+                bind:tab={() => place.deviceTab, chooseTab}
             />
         {/key}
     {:else}
-        <div class="empty">
+        <div class="empty arrive">
             <Antenna size="5rem" aria-hidden="true" />
 
             <h2>{m.devices_empty_title()}</h2>

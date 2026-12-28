@@ -261,7 +261,13 @@
             {#each INDEXES as index (index)}
                 {@const value = handles[index]}
 
-                <div class="hold" class:active={active === index} class:editing={editing === index} style:--pos={fraction(value)}>
+                <div
+                    class="hold"
+                    class:active={active === index}
+                    class:editing={editing === index}
+                    class:still={dragged !== null}
+                    style:--pos={fraction(value)}
+                >
                     <div
                         class="handle"
                         bind:this={handleEls[index]}
@@ -434,6 +440,13 @@
         left: calc(var(--pos) * 100%);
         z-index: 1;
         width: 0;
+        /* A value set from elsewhere, as by Reset, is glided to; the user's own moves are followed at once */
+        transition: left var(--t-mid) var(--ease);
+
+        &.still,
+        &.active {
+            transition: none;
+        }
 
         /* The bubble of the touched handle may overlap the bar above, so it also goes in front of it */
         &:hover,
@@ -468,7 +481,7 @@
         height: var(--wedge-h);
         overflow: visible;
         transform-origin: 50% 100%;
-        transition: scale 120ms var(--ease);
+        transition: scale var(--t-quick) var(--ease);
 
         & path {
             fill: var(--star-deep);
@@ -476,8 +489,8 @@
             stroke-width: 1.5;
             stroke-linejoin: round;
             transition:
-                fill 120ms var(--ease),
-                stroke 120ms var(--ease);
+                fill var(--t-quick) var(--ease),
+                stroke var(--t-quick) var(--ease);
         }
     }
 
@@ -504,8 +517,8 @@
         scale: 0.9;
         pointer-events: none;
         transition:
-            opacity 100ms var(--ease),
-            scale 100ms var(--ease);
+            opacity var(--t-quick) var(--ease),
+            scale var(--t-quick) var(--ease);
     }
 
     .hold:hover .bubble,

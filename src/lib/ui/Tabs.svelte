@@ -1,6 +1,7 @@
 <script lang="ts">
     import { Tabs } from 'bits-ui'
     import type { Snippet } from 'svelte'
+    import { glide } from './glide'
 
     interface Props {
         /** The value of the active tab. */
@@ -13,18 +14,27 @@
     }
 
     let { value = $bindable(), tabs, 'aria-label': ariaLabel, onValueChange, children }: Props = $props()
+
+    let panel = $state<HTMLElement | null>(null)
+
+    // The panel stays for every tab, and would open the next one as far down as the last one was scrolled
+    $effect(() => {
+        void value
+
+        if (panel) panel.scrollTop = 0
+    })
 </script>
 
 <!-- Manual: a dialog that closes gives focus back to its tab, which must not count as choosing it again -->
 <Tabs.Root bind:value {onValueChange} activationMode="manual" class="lt-tabs">
-    <Tabs.List class="lt-tab-list" aria-label={ariaLabel}>
+    <Tabs.List class="lt-tab-list" aria-label={ariaLabel} {@attach glide("[data-state='active']")}>
         {#each tabs as tab (tab.value)}
             <Tabs.Trigger value={tab.value} disabled={tab.disabled} class="lt-tab">{tab.label}</Tabs.Trigger>
         {/each}
     </Tabs.List>
 
     <!-- One panel follows the active tab, so only its content is ever built -->
-    <Tabs.Content {value} class="lt-tab-panel">
+    <Tabs.Content bind:ref={panel} {value} class="lt-tab-panel">
         {@render children(value)}
     </Tabs.Content>
 </Tabs.Root>
@@ -40,6 +50,8 @@
 
     /* A tray like the segmented control's, but wrapping when the tabs outgrow the pane */
     :global(.lt-tab-list) {
+        --glide-r: calc(var(--r-control) - 2px);
+
         display: flex;
         flex-wrap: wrap;
         gap: 2px;
@@ -57,9 +69,7 @@
         background: transparent;
         color: var(--ink-dim);
         font-size: var(--fs-sm);
-        transition:
-            background-color 120ms var(--ease),
-            color 120ms var(--ease);
+        transition: color var(--t-mid) var(--ease);
 
         &:hover {
             color: var(--ink);
@@ -71,8 +81,8 @@
             cursor: default;
         }
 
+        /* The mark behind it slides (`glide`) */
         &[data-state='active'] {
-            background: var(--moon-soft);
             color: var(--moon);
         }
     }

@@ -200,6 +200,11 @@
         min-width: 0;
     }
 
+    /* The curve and the range take each other's place */
+    .curve > :global(*) {
+        animation: lt-fade var(--t-mid) var(--ease);
+    }
+
     /* With room to spare the other controls move beside the curve. It grows first, then they take what is left.
        A range needs none of this: it is a bar, which simply grows with the width */
     @container (min-width: 44rem) {

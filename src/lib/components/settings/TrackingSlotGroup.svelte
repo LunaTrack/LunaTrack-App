@@ -1,6 +1,7 @@
 <script lang="ts">
     import type { ModelInfo, ModelKind, Processor, SlotStats, SlotView, TrackingSlot } from '$lib/api/types'
     import GuideButton from '$lib/components/shell/GuideButton.svelte'
+    import { reveal } from '$lib/motion'
     import { m } from '$lib/paraglide/messages'
     import { kindsOfSlot } from '$lib/state/tracking'
     import { tracking } from '$lib/state/tracking.svelte'
@@ -44,6 +45,10 @@
     ])
 
     let importing = $state(false)
+
+    // From the file dialog until the model is in the list, which takes a while for a large one
+    let reading = $state(false)
+
     let importKind = $state<ModelKind>('etvrLeap')
 
     function kindLabel(kind: ModelKind): string {
@@ -60,9 +65,13 @@
     }
 
     // The dialog closes first: the file dialog opens on the backend and must not sit under this one
-    function chooseFile() {
+    async function chooseFile() {
         importing = false
-        void tracking.importModel(importKind)
+        reading = true
+
+        await tracking.importModel(importKind)
+
+        reading = false
     }
 
     function selectModel(id: string) {
@@ -89,15 +98,19 @@
 <SettingGroup {title}>
     {#if view}
         {#if slot === 'eye' && tracking.state?.eyelidReset}
-            <SettingBlock>
-                <p class="note">{m.track_eyelid_reset()}</p>
-            </SettingBlock>
+            <div class="setting" transition:reveal>
+                <SettingBlock>
+                    <p class="note">{m.track_eyelid_reset()}</p>
+                </SettingBlock>
+            </div>
         {/if}
 
         {#if slot === 'eye' && tracking.state?.gazeReset}
-            <SettingBlock>
-                <p class="note">{m.track_gaze_reset()}</p>
-            </SettingBlock>
+            <div class="setting" transition:reveal>
+                <SettingBlock>
+                    <p class="note">{m.track_gaze_reset()}</p>
+                </SettingBlock>
+            </div>
         {/if}
 
         <SettingBlock>
@@ -131,6 +144,7 @@
                 <GuideButton id="models" {@attach tourTarget(slot === 'eye' ? 'eyeGuide' : 'faceGuide')} />
 
                 <Button
+                    busy={reading}
                     disabled={!tracking.state?.usable}
                     onclick={openImport}
                     {@attach tourTarget(slot === 'eye' ? 'eyeImport' : 'faceImport')}
@@ -141,138 +155,149 @@
         </SettingRow>
 
         {#if selected && slot === 'face'}
-            <SettingBlock>
-                <SettingRow label={m.track_cheek_model()} hint={m.track_cheek_model_hint()}>
-                    {#snippet children()}
-                        <Select
-                            value={tracking.state?.cheekModelId ?? ''}
-                            options={cheekOptions}
-                            disabled={cheekModels.length === 0}
-                            aria-label={m.track_cheek_model()}
-                            onValueChange={selectCheekModel}
-                        />
-                    {/snippet}
-                </SettingRow>
-
-                {#if cheekModels.length === 0}
-                    <p class="hint">{m.track_cheek_model_missing()}</p>
-                {/if}
-            </SettingBlock>
-        {/if}
-
-        {#if selected}
-            <SettingBlock>
-                <SettingRow label={m.track_processor()} hint={m.track_processor_hint()}>
-                    {#snippet children()}
-                        <Segmented
-                            bind:value={() => view.processor, setProcessor}
-                            aria-label={m.track_processor()}
-                            options={[
-                                { value: 'auto', label: m.track_processor_auto() },
-                                { value: 'cpu', label: m.track_processor_cpu() },
-                                { value: 'gpu', label: m.track_processor_gpu() }
-                            ]}
-                        />
-                    {/snippet}
-                </SettingRow>
-
-                {#if view.processor !== 'gpu'}
-                    <SettingRow label={m.track_cpu_threads()}>
+            <div class="setting" transition:reveal>
+                <SettingBlock>
+                    <SettingRow label={m.track_cheek_model()} hint={m.track_cheek_model_hint()}>
                         {#snippet children()}
-                            <NumberStepper
-                                value={view.cpuThreads}
-                                min={1}
-                                max={8}
-                                step={1}
-                                aria-label={m.track_cpu_threads()}
-                                decreaseLabel={m.calib_step_decrease()}
-                                increaseLabel={m.calib_step_increase()}
-                                onCommit={setThreads}
+                            <Select
+                                value={tracking.state?.cheekModelId ?? ''}
+                                options={cheekOptions}
+                                disabled={cheekModels.length === 0}
+                                aria-label={m.track_cheek_model()}
+                                onValueChange={selectCheekModel}
                             />
                         {/snippet}
                     </SettingRow>
-                {/if}
-            </SettingBlock>
 
-            <SettingBlock>
-                <!-- Says what the slot is doing now; a model that is loading or stopped is worth a line of its own -->
-                <div class="status" role="status">
-                    {#if view.state === 'loading'}
-                        <p>{m.track_status_loading()}</p>
-                    {:else if view.state === 'running'}
-                        {#if tracking.state?.paused}
-                            <p>{m.track_status_paused()}</p>
-                        {:else}
-                            <p>{view.provider === 'directMl' ? m.track_status_gpu() : m.track_status_cpu()}</p>
-                        {/if}
-
-                        {#if stats && !tracking.state?.paused}
-                            <p class="num">
-                                {m.track_status_rate({ perSecond: stats.processedHz.toFixed(1), ms: frameMs.toFixed(1) })}
-                            </p>
-                        {/if}
-
-                        {#if view.gpuError}
-                            <p>{m.track_status_gpu_fallback({ error: view.gpuError })}</p>
-                        {/if}
-
-                        {#if slot === 'face' && tracking.state?.cheekError}
-                            <p>{m.track_cheek_error({ error: tracking.state.cheekError })}</p>
-                        {/if}
-                    {:else if view.state === 'failed'}
-                        <p>{m.track_status_failed({ error: view.error ?? '' })}</p>
+                    {#if cheekModels.length === 0}
+                        <p class="hint">{m.track_cheek_model_missing()}</p>
                     {/if}
-                </div>
+                </SettingBlock>
+            </div>
+        {/if}
 
-                {#if settings.value.developerMode && stats}
-                    <dl>
-                        <dt>{m.track_dev_prepare()}</dt>
-                        <dd class="num">
-                            {m.track_dev_time({ mean: stats.prepare.meanMs.toFixed(1), p95: stats.prepare.p95Ms.toFixed(1) })}
-                        </dd>
+        {#if selected}
+            <div class="setting" transition:reveal>
+                <SettingBlock>
+                    <SettingRow label={m.track_processor()} hint={m.track_processor_hint()}>
+                        {#snippet children()}
+                            <Segmented
+                                bind:value={() => view.processor, setProcessor}
+                                aria-label={m.track_processor()}
+                                options={[
+                                    { value: 'auto', label: m.track_processor_auto() },
+                                    { value: 'cpu', label: m.track_processor_cpu() },
+                                    { value: 'gpu', label: m.track_processor_gpu() }
+                                ]}
+                            />
+                        {/snippet}
+                    </SettingRow>
 
-                        <dt>{m.track_dev_run()}</dt>
-                        <dd class="num">
-                            {m.track_dev_time({ mean: stats.run.meanMs.toFixed(1), p95: stats.run.p95Ms.toFixed(1) })}
-                        </dd>
+                    {#if view.processor !== 'gpu'}
+                        <div transition:reveal>
+                            <SettingRow label={m.track_cpu_threads()}>
+                                {#snippet children()}
+                                    <NumberStepper
+                                        value={view.cpuThreads}
+                                        min={1}
+                                        max={8}
+                                        step={1}
+                                        aria-label={m.track_cpu_threads()}
+                                        decreaseLabel={m.calib_step_decrease()}
+                                        increaseLabel={m.calib_step_increase()}
+                                        onCommit={setThreads}
+                                    />
+                                {/snippet}
+                            </SettingRow>
+                        </div>
+                    {/if}
+                </SettingBlock>
+            </div>
 
-                        <dt>{m.track_dev_adapter()}</dt>
-                        <dd class="num">
-                            {m.track_dev_time({ mean: stats.adapter.meanMs.toFixed(1), p95: stats.adapter.p95Ms.toFixed(1) })}
-                        </dd>
+            <div class="setting" transition:reveal>
+                <SettingBlock>
+                    <!-- Says what the slot is doing now; a model that is loading or stopped is worth a line of its own -->
+                    <div class="status" role="status">
+                        {#if view.state === 'loading'}
+                            <p>{m.track_status_loading()}</p>
+                        {:else if view.state === 'running'}
+                            {#if tracking.state?.paused}
+                                <p>{m.track_status_paused()}</p>
+                            {:else}
+                                <p>{view.provider === 'directMl' ? m.track_status_gpu() : m.track_status_cpu()}</p>
+                            {/if}
 
-                        <dt>{m.track_dev_frame_age()}</dt>
-                        <dd class="num">
-                            {m.track_dev_time({ mean: stats.frameAge.meanMs.toFixed(1), p95: stats.frameAge.p95Ms.toFixed(1) })}
-                        </dd>
+                            {#if stats && !tracking.state?.paused}
+                                <p class="num">
+                                    {m.track_status_rate({ perSecond: stats.processedHz.toFixed(1), ms: frameMs.toFixed(1) })}
+                                </p>
+                            {/if}
 
-                        <dt>{m.track_dev_input_rate()}</dt>
-                        <dd class="num">{m.track_dev_rate({ hz: stats.inputHz.toFixed(1) })}</dd>
+                            {#if view.gpuError}
+                                <p>{m.track_status_gpu_fallback({ error: view.gpuError })}</p>
+                            {/if}
 
-                        <dt>{m.track_dev_dropped()}</dt>
-                        <dd class="num">{stats.dropped}</dd>
-
-                        {#if stats.gazeRefused !== null}
-                            <dt>{m.track_dev_gaze_refused()}</dt>
-                            <dd class="num">{m.track_dev_share({ percent: (stats.gazeRefused * 100).toFixed(0) })}</dd>
+                            {#if slot === 'face' && tracking.state?.cheekError}
+                                <p>{m.track_cheek_error({ error: tracking.state.cheekError })}</p>
+                            {/if}
+                        {:else if view.state === 'failed'}
+                            <p>{m.track_status_failed({ error: view.error ?? '' })}</p>
                         {/if}
+                    </div>
 
-                        {#if stats.cheekRuns !== null}
-                            <dt>{m.track_dev_cheek_runs()}</dt>
-                            <dd class="num">{m.track_dev_share({ percent: (stats.cheekRuns * 100).toFixed(0) })}</dd>
-                        {/if}
+                    {#if settings.value.developerMode && stats}
+                        <dl>
+                            <dt>{m.track_dev_prepare()}</dt>
+                            <dd class="num">
+                                {m.track_dev_time({ mean: stats.prepare.meanMs.toFixed(1), p95: stats.prepare.p95Ms.toFixed(1) })}
+                            </dd>
 
-                        {#if view.provider}
-                            <dt>{m.track_dev_provider()}</dt>
-                            <dd>{view.provider === 'directMl' ? m.track_provider_directml() : m.track_provider_cpu()}</dd>
-                        {/if}
-                    </dl>
-                {/if}
-            </SettingBlock>
+                            <dt>{m.track_dev_run()}</dt>
+                            <dd class="num">
+                                {m.track_dev_time({ mean: stats.run.meanMs.toFixed(1), p95: stats.run.p95Ms.toFixed(1) })}
+                            </dd>
+
+                            <dt>{m.track_dev_adapter()}</dt>
+                            <dd class="num">
+                                {m.track_dev_time({ mean: stats.adapter.meanMs.toFixed(1), p95: stats.adapter.p95Ms.toFixed(1) })}
+                            </dd>
+
+                            <dt>{m.track_dev_frame_age()}</dt>
+                            <dd class="num">
+                                {m.track_dev_time({
+                                    mean: stats.frameAge.meanMs.toFixed(1),
+                                    p95: stats.frameAge.p95Ms.toFixed(1)
+                                })}
+                            </dd>
+
+                            <dt>{m.track_dev_input_rate()}</dt>
+                            <dd class="num">{m.track_dev_rate({ hz: stats.inputHz.toFixed(1) })}</dd>
+
+                            <dt>{m.track_dev_dropped()}</dt>
+                            <dd class="num">{stats.dropped}</dd>
+
+                            {#if stats.gazeRefused !== null}
+                                <dt>{m.track_dev_gaze_refused()}</dt>
+                                <dd class="num">{m.track_dev_share({ percent: (stats.gazeRefused * 100).toFixed(0) })}</dd>
+                            {/if}
+
+                            {#if stats.cheekRuns !== null}
+                                <dt>{m.track_dev_cheek_runs()}</dt>
+                                <dd class="num">{m.track_dev_share({ percent: (stats.cheekRuns * 100).toFixed(0) })}</dd>
+                            {/if}
+
+                            {#if view.provider}
+                                <dt>{m.track_dev_provider()}</dt>
+                                <dd>{view.provider === 'directMl' ? m.track_provider_directml() : m.track_provider_cpu()}</dd>
+                            {/if}
+                        </dl>
+                    {/if}
+                </SettingBlock>
+            </div>
         {/if}
 
         {#if tracking.error && tracking.errorSlot === slot}
-            <p class="error" role="alert">{tracking.error}</p>
+            <p class="error" role="alert" transition:reveal>{tracking.error}</p>
         {/if}
     {:else}
         <SettingBlock>

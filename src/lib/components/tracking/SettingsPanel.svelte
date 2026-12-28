@@ -10,6 +10,7 @@
     import { client } from '$lib/state/client.svelte'
     import { captureOf, TARGET_GLOBAL } from '$lib/state/config'
     import { config, ConfigDraft, paramSpecs } from '$lib/state/config.svelte'
+    import { place } from '$lib/state/place.svelte'
     import { profile } from '$lib/state/profile.svelte'
     import { settings } from '$lib/state/settings.svelte'
     import { tutorial } from '$lib/state/tutorial.svelte'
@@ -70,12 +71,6 @@
         { value: 'right', label: m.tracking_target_right() },
         { value: 'lower', label: m.tracking_target_lower() }
     ])
-
-    // The frame rate and exposure are what is worth a look first; the rest opens on demand.
-    let frameRateOpen = $state(true)
-    let exposureOpen = $state(true)
-    let imageOpen = $state(false)
-    let sensorOpen = $state(false)
 
     // The edits outlast a dropped connection, but they belong to one device. Untracked: only a new device counts.
     let draftDevice: string | null = null
@@ -169,7 +164,9 @@
             />
         </div>
 
-        <h2>{heading}</h2>
+        {#key heading}
+            <h2>{heading}</h2>
+        {/key}
 
         <Separator />
     </div>
@@ -208,7 +205,7 @@
                 />
             </div>
         {:else}
-            <Collapsible chevron="end" bind:open={frameRateOpen}>
+            <Collapsible chevron="end" bind:open={place.cameraSections.frameRate}>
                 {#snippet title()}{m.tracking_section_frame_rate()}{/snippet}
 
                 <!-- Keyed: the choice in progress belongs to the camera it was made for -->
@@ -219,7 +216,7 @@
 
             <Separator />
 
-            <Collapsible chevron="end" bind:open={exposureOpen}>
+            <Collapsible chevron="end" bind:open={place.cameraSections.exposure}>
                 {#snippet title()}{m.tracking_section_exposure()}{/snippet}
 
                 <div class="rows">
@@ -238,7 +235,7 @@
 
             <Separator />
 
-            <Collapsible chevron="end" bind:open={imageOpen}>
+            <Collapsible chevron="end" bind:open={place.cameraSections.image}>
                 {#snippet title()}{m.tracking_section_image()}{/snippet}
 
                 <div class="rows">
@@ -258,7 +255,7 @@
             {#if developer}
                 <Separator />
 
-                <Collapsible chevron="end" bind:open={sensorOpen}>
+                <Collapsible chevron="end" bind:open={place.cameraSections.sensor}>
                     {#snippet title()}{m.tracking_section_sensor()}{/snippet}
 
                     <div class="rows">
@@ -368,6 +365,7 @@
     h2 {
         margin-top: var(--s-3);
         font-size: var(--fs-xl);
+        animation: lt-fade var(--t-mid) var(--ease);
     }
 
     /* The panel scrolls by itself, so Save and Reset stay in reach */
@@ -387,9 +385,11 @@
     }
 
     .rows {
-        display: grid;
+        display: flex;
+        flex-direction: column;
         gap: var(--s-3);
         padding-bottom: var(--s-1);
+        animation: lt-fade var(--t-mid) var(--ease);
     }
 
     .foot {

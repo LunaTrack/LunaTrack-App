@@ -1,5 +1,6 @@
 <script lang="ts">
     import type { DeviceInfoView } from '$lib/api/types'
+    import { reveal } from '$lib/motion'
     import { m } from '$lib/paraglide/messages'
     import { client } from '$lib/state/client.svelte'
     import { captureOf } from '$lib/state/config'
@@ -37,11 +38,11 @@
     </SettingRow>
 
     {#if update.fileError !== null}
-        <p class="error" role="alert">{update.fileError}</p>
+        <p class="error" role="alert" transition:reveal>{update.fileError}</p>
     {/if}
 
     {#if warning !== null && !update.active}
-        <p class="warning">{warning === 'sameBuild' ? m.update_warning_same() : m.update_warning_older()}</p>
+        <p class="warning" transition:reveal>{warning === 'sameBuild' ? m.update_warning_same() : m.update_warning_older()}</p>
     {/if}
 
     <div class="buttons">
@@ -63,7 +64,7 @@
     </div>
 
     {#if shown !== null}
-        <div class="status" role="status">
+        <div class="status" role="status" transition:reveal>
             <div class="line">
                 <span>{shown}</span>
 
@@ -129,5 +130,6 @@
     .fill {
         height: 100%;
         background: var(--star-deep);
+        transition: width var(--t-mid) var(--ease);
     }
 </style>

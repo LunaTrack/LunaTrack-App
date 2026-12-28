@@ -15,7 +15,7 @@
     import StepScreen from '$lib/components/tutorial/StepScreen.svelte'
     import TourHighlight from '$lib/components/tutorial/TourHighlight.svelte'
     import { installDevMock } from '$lib/mock'
-    import { reducedMotion } from '$lib/motion'
+    import { arrived, reducedMotion } from '$lib/motion'
     import { m } from '$lib/paraglide/messages'
     import { calibration } from '$lib/state/calibration.svelte'
     import { firstRun } from '$lib/state/firstRun.svelte'
@@ -29,7 +29,7 @@
     // The newest crossfade; an older one that was cut short does not end the change
     let current: ViewTransition | null = null
 
-    // A page change is being drawn
+    // A page change is being drawn, or its parts are still settling
     let turning = $state(false)
 
     // Tab changes crossfade through the View Transitions API
@@ -53,7 +53,9 @@
             current = transition
 
             transition.ready.catch(() => {})
-            transition.finished.finally(() => {
+            transition.finished.finally(async () => {
+                await arrived()
+
                 if (current === transition) turning = false
             })
         })

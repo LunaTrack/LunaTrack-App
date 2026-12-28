@@ -1,19 +1,20 @@
 <script lang="ts">
     import { goto } from '$app/navigation'
-    import { firstItemId } from '$lib/components/calibration/first-item'
+    import { openingItemId } from '$lib/components/calibration/first-item'
     import { m } from '$lib/paraglide/messages'
     import { calibration } from '$lib/state/calibration.svelte'
+    import { place } from '$lib/state/place.svelte'
 
-    const first = $derived(firstItemId(calibration.layout))
+    const opening = $derived(openingItemId(calibration.layout, place.item))
 
-    // The detail pane is never empty: the bare address opens the first item once the layout is there.
+    // The detail pane is never empty: the bare address opens an item once the layout is there.
     // Without any item there is no target, so this cannot loop with the unknown-item redirect.
     $effect(() => {
-        if (first) void goto(`/calibration/${first}`, { replaceState: true })
+        if (opening) void goto(`/calibration/${opening}`, { replaceState: true })
     })
 </script>
 
-{#if !first}
+{#if !opening}
     <p class="quiet">{m.calib_no_items()}</p>
 {/if}
 

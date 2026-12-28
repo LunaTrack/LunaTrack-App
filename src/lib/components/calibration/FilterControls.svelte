@@ -8,6 +8,7 @@
     import { resolveFilterParams } from '$lib/api/commands'
     import type { FilterMode, FilterSettings, ParamSpec } from '$lib/api/types'
     import { layoutLabel } from '$lib/calibration/labels'
+    import { reveal } from '$lib/motion'
     import { m } from '$lib/paraglide/messages'
     import { calibration } from '$lib/state/calibration.svelte'
     import { Button, NumberStepper, Select, ValueSlider } from '$lib/ui'
@@ -149,7 +150,7 @@
 
     {#if mode !== 'none'}
         <!-- A custom tuning keeps the slider in place, disabled, so switching back does not move the layout -->
-        <div class="line">
+        <div class="line" transition:reveal>
             <span class="name">{m.calib_filter_strength()}</span>
 
             <div class="strength">
@@ -165,22 +166,22 @@
                 />
             </div>
         </div>
+    {/if}
 
-        {#if custom}
-            <div class="custom">
-                <p>{m.calib_filter_custom()}</p>
+    {#if mode !== 'none' && custom}
+        <div class="custom" transition:reveal>
+            <p>{m.calib_filter_custom()}</p>
 
-                {#if value.mode !== 'inherit'}
-                    <Button size="sm" variant="secondary" onclick={useStrength}>
-                        {m.calib_filter_simple_mode()}
-                    </Button>
-                {/if}
-            </div>
-        {/if}
+            {#if value.mode !== 'inherit'}
+                <Button size="sm" variant="secondary" onclick={useStrength}>
+                    {m.calib_filter_simple_mode()}
+                </Button>
+            {/if}
+        </div>
     {/if}
 
     {#if open && value.mode !== 'inherit' && value.mode !== 'none' && specs.length > 0}
-        <div class="params">
+        <div class="params" transition:reveal>
             {#each specs as spec (spec.id)}
                 <span class="name">{layoutLabel(spec.labelKey)}</span>
 
@@ -204,7 +205,8 @@
 
 <style>
     .filter {
-        display: grid;
+        display: flex;
+        flex-direction: column;
         gap: var(--s-3);
         min-width: 0;
     }

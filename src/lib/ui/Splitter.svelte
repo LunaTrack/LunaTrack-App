@@ -18,6 +18,10 @@
         onResize: (size: number) => void
         /** Called with the final size when the pointer is released and after each key press. */
         onCommit?: (size: number) => void
+        /** Called on a double click, which asks for the pane's default size. */
+        onReset?: () => void
+        /** Whether the handle is being dragged. */
+        dragging?: boolean
         'aria-label': string
     }
 
@@ -31,6 +35,8 @@
         invert = false,
         onResize,
         onCommit,
+        onReset,
+        dragging = $bindable(false),
         'aria-label': ariaLabel
     }: Props = $props()
 
@@ -43,8 +49,6 @@
     const smallest = $derived(collapseAt === undefined ? min : collapsedSize)
 
     const collapsed = $derived(collapseAt !== undefined && size < min)
-
-    let dragging = $state(false)
 
     // The drag is computed from where it started, not from the last move, so clamping never accumulates
     let startPosition = 0
@@ -142,6 +146,7 @@
     onpointercancel={finish}
     onlostpointercapture={finish}
     {onkeydown}
+    ondblclick={() => onReset?.()}
 ></div>
 
 <style>
@@ -156,7 +161,7 @@
             content: '';
             position: absolute;
             background: var(--twilight-hi);
-            transition: background-color 120ms var(--ease);
+            transition: background-color var(--t-quick) var(--ease);
         }
 
         &.vertical {

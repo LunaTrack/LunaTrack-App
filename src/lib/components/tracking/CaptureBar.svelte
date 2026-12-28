@@ -94,6 +94,7 @@
         variant={paused ? 'secondary' : 'quiet'}
         busy={pausing.pending}
         disabled={!paused && !hasModel}
+        title={!paused && tracking.state && !hasModel ? m.tracking_pause_no_model() : undefined}
         onclick={() => pausing.runToast(() => tracking.setPaused(!paused))}
     >
         <span class="labels">
@@ -135,11 +136,15 @@
 
         & > span {
             grid-area: 1 / 1;
+            transition:
+                opacity var(--t-mid) var(--ease),
+                visibility var(--t-mid);
         }
     }
 
     .hidden {
         visibility: hidden;
+        opacity: 0;
     }
 
     .none {

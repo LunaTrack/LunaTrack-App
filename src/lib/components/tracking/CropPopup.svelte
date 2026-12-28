@@ -44,9 +44,11 @@
         open: boolean
         /** The popup closed with Save. */
         onsaved?: () => void
+        /** The popup has faded out after closing. */
+        onclosed?: () => void
     }
 
-    let { camera, title, open = $bindable(), onsaved }: Props = $props()
+    let { camera, title, open = $bindable(), onsaved, onclosed }: Props = $props()
 
     // What is drawn over the pictures is made for dark ones, so a light palette gives way to a dark one there.
     const picturePalette = $derived(paletteOf(settings.value.palette).picture)
@@ -618,6 +620,7 @@
 <Dialog
     extraWide
     bind:open={() => open, next => (next ? (open = true) : void discard())}
+    {onclosed}
     title={m.config_roi_title({ camera: title })}
 >
     <div class="form">
