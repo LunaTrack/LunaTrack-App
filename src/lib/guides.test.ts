@@ -34,7 +34,7 @@ describe.each(GUIDE_IDS)('the %s guide', id => {
             expect(title, locale).not.toBe('')
             expect(linksOf(html), locale).toEqual(linksOf(english.html))
 
-            for (const tag of ['h2', 'li', 'tr', 'pre'])
+            for (const tag of ['h1', 'h2', 'h3', 'li', 'tr', 'pre'])
                 expect(count(html, tag), `${tag} in ${locale}`).toBe(count(english.html, tag))
         }
 

@@ -128,7 +128,8 @@ read on; they replace the one of the Tauri template.
 
 ## Later
 
-- The wording of the tutorial, the guides, the safety notice and the README, which the user goes through last.
+- How to modify the eye LED circuit, published with the board. `SAFETY.md` warns not to wear a board built exactly from the
+  schematic, and its calculation only applies to modified ones.
 - The default values of the camera settings.
 - The model guide written out once the fine-tuned eye model is public: which to choose, tested versions with their
   hashes, and pictures of good crops.

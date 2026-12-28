@@ -272,7 +272,7 @@ The hdl repo holds both kinds, so its root licence file states which folders use
 
 Safety covers IR LEDs near the eyes, stopping on warmth or irritation, and not modifying the LED hardware or the firmware's `LED_DUTY` cap.
 
-- **No compliance claim yet:** the user will redo and record the IEC 62471 and ICNIRP calculation later. Until then no public text says "compliant", and afterwards "calculated against" unless it was tested.
+- **No compliance claim:** `SAFETY.md` has the calculation against the IEC 62471 exempt-group limits (done). It is calculated and not measured, so no public text says "compliant".
 
 ### App changes (done with [onboarding](../onboarding/PLAN.md))
 - First-run screen with the safety notice and an "I understand" button, stored in `UiSettings` with the notice's version, shown again when that version changes. It restricts no licence rights, and self-built copies may remove it, which is why the file exists too.

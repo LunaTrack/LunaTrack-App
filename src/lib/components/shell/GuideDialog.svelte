@@ -40,9 +40,25 @@
         overflow-wrap: anywhere;
         user-select: text;
 
+        /* A second part of the document, after the line break that sets it apart on GitHub */
+        & :global(h1) {
+            padding-top: var(--s-6);
+            border-top: 1px solid var(--twilight-hi);
+            font-size: var(--fs-xl);
+        }
+
+        & > :global(br) {
+            display: none;
+        }
+
         & :global(h2) {
             margin-top: var(--s-4);
             font-size: var(--fs-lg);
+        }
+
+        & :global(h3) {
+            margin-top: var(--s-2);
+            font-size: var(--fs-md);
         }
 
         & :global(:is(ul, ol)) {
