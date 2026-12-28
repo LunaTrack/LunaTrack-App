@@ -43,7 +43,7 @@ Existing contracts (hdl repo, which remains the protocol authority):
     - halfwords are rebuilt from `[lo,hi]` and read from bit 15 down; streams run continuously across records
 - Control types (`src/include/transport/transport_types.hpp`): STATUS 02, CONFIGURE 03, START 04, STOP 05, RESTART 06, ACK 80, NACK 81, EPOCH_STARTED 82.
 
-The old v1 PC crate (`git show 26948e6^:pc/crates/facial-protocol/src/lib.rs` in hdl) has CRC-32 and a continuity tracker worth porting.
+The old v1 PC crate (`git show be6df49^:pc/crates/facial-protocol/src/lib.rs` in hdl) has CRC-32 and a continuity tracker worth porting.
 
 ## On CRC and security
 
@@ -193,7 +193,7 @@ Policy: a single missing, duplicated or reordered record only drops the affected
 
 **M7: End-to-end verification**
 
-Status: done, merged as 477fb44; see docs/e2e.md. Silent mode and CPU % left unchecked by choice.
+Status: done, merged as 064470c; see docs/e2e.md. Silent mode and CPU % left unchecked by choice.
 
 - An integration test that runs the sim plus the backend core on loopback:
     - discovery, then a key handshake, then a session handshake after a restart (persisted)

@@ -141,7 +141,7 @@ The working-set figure compares the 5 s baseline with the end of the same run. I
 
 The vendored files in `spec/v2/` are the protocol contract (see [spec/PROVENANCE.md](../spec/PROVENANCE.md)).
 
-- The four files `DATA_RECORD.md`, `golden_vectors.json`, `CONTROL_UDP.md` and `control_golden_vectors.json` have SHA-256 hashes identical to the copies in the HDL repository's `protocol/v2/`. They are also identical to the blobs of HDL commit `3dfbef5`, the source commit named in `PROVENANCE.md`. That commit only clarifies in `CONTROL_UDP.md` that the PC sends `PROBE` from a port of its own; the wire format and version are unchanged since `9fa451e`.
+- The four files `DATA_RECORD.md`, `golden_vectors.json`, `CONTROL_UDP.md` and `control_golden_vectors.json` have SHA-256 hashes identical to the copies in the HDL repository's `protocol/v2/`. They are also identical to the blobs of HDL commit `83aaab2`, the source commit named in `PROVENANCE.md`. That commit only clarifies in `CONTROL_UDP.md` that the PC sends `PROBE` from a port of its own; the wire format and version are unchanged since `075ffac`.
 - In the HDL repository, `npm run test:protocol` (`node tests/proto/test_transport_protocol.js && node tests/proto/test_control_v2.js`) passes. Both suites print `pass`: "transport protocol vectors" and "control v2 vectors". The script lives in HDL; this repository's `package.json` has no protocol test script.
 
 ## 7. Manual checklist
@@ -172,7 +172,7 @@ Checklist:
 Results of the owner's run on 2026-10-18 and 2026-10-19 (`pnpm tauri:dev:sim` and an external simulator on a second PC over Wi-Fi):
 
 - Pairing, wrong key, forget, auto-connect, capture control and fault fields work. The fault fields are number inputs, not sliders; that is a UI note for M8.
-- Takeover by a second instance works after two fixes found by this check: `PROBE` now leaves from a per-instance port (b3e83e6), and resting clients no longer send probes the C5 drops (8add592, baa9729). During a takeover the simulator still drops about 8 packets of the old PC (its remaining PINGs and a RESTART), which was expected without a takeover notice. M8 added the notice (`CONNECTION_ENDING`), so this needs checking again.
+- Takeover by a second instance works after two fixes found by this check: `PROBE` now leaves from a per-instance port (3103666), and resting clients no longer send probes the C5 drops (858a883, 0508674). During a takeover the simulator still drops about 8 packets of the old PC (its remaining PINGs and a RESTART), which was expected without a takeover notice. M8 added the notice (`CONNECTION_ENDING`), so this needs checking again.
 - LAN discovery works.
 - Memory, 60 minutes at one sample per minute with DevTools closed (`target/mem2.csv`, not committed):
 
