@@ -1,6 +1,6 @@
 # LunaTrack — app plan
 
-**Status (2026-11-02):** M0 to M10 are done and merged to main, and so is the PC side of the hdl repo's production firmware plan up to its M8. The board exists and the app has run against it. What is left is under [Open / deferred](#open--deferred). The sections before the milestones record the original pre-hardware plan, corrected where a later milestone changed a decision; the specs in `spec/v2` win over them.
+**Status (2026-12-28):** M0 to M10 are done and merged to main, and so is the PC side of the hdl repo's production firmware plan up to its M8. The board exists and the app has run against it. What came after has [plans of its own](#later-work-with-plans-of-its-own). What is left is under [Open / deferred](#open--deferred). The sections before the milestones record the original pre-hardware plan, corrected where a later milestone changed a decision; the specs in `spec/v2` win over them.
 
 ## Context
 
@@ -269,6 +269,13 @@ Status: done and merged to main. These have no milestone number of their own in 
 - **Session administration (U4):** the encryption policy on Settings > Device, with what the PC requires stored per device and **Connect without encryption** as the deliberate way down; the sessions stored on the device, with revoking, in a popup on the device page.
 - **Firmware update (U3):** device information and the whole update on Settings > Update: file check, transfer, restart, reconnect and the self-test's verdict, in `Client::install_firmware`.
 
+## Later work with plans of its own
+
+- **Real tracking:** imported models, calibration of real input, output to VRCFaceTracking and guided calibration in the headset, in [docs/real-tracking/](docs/real-tracking/PLAN.md) with a plan per part beside it.
+- **Workbench redesign** of the pages and the shell: [docs/redesign/](docs/redesign/PLAN.md).
+- **Calibration preview** on a 3D avatar: [docs/preview/](docs/preview/PLAN.md).
+- **Onboarding:** the first run with the safety notice, the tutorial, the guides, the licences and the README, in [docs/onboarding/](docs/onboarding/PLAN.md).
+
 ## Verification commands
 
 - `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --check`
@@ -281,5 +288,4 @@ Status: done and merged to main. These have no milestone number of their own in 
 - The encryption policy control once stayed disabled across reconnects until the app restarted, with no error or panic in the terminal, and it could not be reproduced. Its row now says what holds it, so the next occurrence names the cause.
 - A deband or dither filter on decoded frames, only if banding is found to hurt tracking.
 - Camera data authentication: the amended v2 encrypts records (confidentiality only); authenticity would need a new record format.
-- Frame-rate target and recording/export are deferred.
-- UI: the calibration preview and its popup, CONFIGURE-backed frame rate and tracking pause, and a bundle-identifier change (needs a migration of the app-data directory).
+- UI: tracking pause, and a bundle-identifier change (needs a migration of the app-data directory).

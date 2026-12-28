@@ -7,8 +7,8 @@ cameras, import models, calibrate, and send the values to VRCFaceTracking. A new
 "guide" the model settings mention doesn't exist. The safety notice, the model guide and the third-party notices that
 [`real-tracking/PLAN.md`](../real-tracking/PLAN.md) put off belong to the same first hour, so they are done here.
 
-At the end a new user reads the safety notice, follows the tutorial and sees values arrive in VRCFaceTracking, and every
-licence of what ships can be read in the app.
+At the end a new user reads the safety notice, follows the tutorial and sees values arrive in VRCFaceTracking, and the
+licences of what ships come with the app.
 
 ## Decisions
 
@@ -122,10 +122,14 @@ In the browser, `?mock=first` starts with the welcome and `?mock=notice` is a PC
 - Settings > About (`AboutSection.svelte`) shows the version, the three guides, the project's licence and the list above.
 - `LICENSE` is Apache-2.0 for "LunaTrack contributors", also in `package.json` and every crate.
 
-**O7: docs.** `frontend.md`, `design.md`, `app-backend.md` and the plans that mention this work.
+**O7: docs.** `frontend.md` (section 6), `design.md` (section 8), `app-backend.md` (sections 11.4, 11.5 and 11.8) and the
+plans that mention this work. `README.md` and `README.ko.md` say what LunaTrack is, what it needs, how to build it and where to
+read on; they replace the one of the Tauri template.
 
 ## Later
 
+- The wording of the tutorial, the guides, the safety notice and the README, which the user goes through last.
+- The default values of the camera settings.
 - The model guide written out once the fine-tuned eye model is public: which to choose, tested versions with their
   hashes, and pictures of good crops.
 - Links to the safety notice from the other parts of the project once they are public.

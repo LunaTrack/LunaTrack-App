@@ -22,8 +22,8 @@ beside the executable.
   `target/onnxruntime/`. The first build needs a network connection and about 215 MB of
   download. `cargo clean` removes them.
 - **Bundling:** `src-tauri/build.rs` copies them to the git-ignored `src-tauri/runtime/`,
-  and `src-tauri/tauri.windows.conf.json` bundles them. `tauri_build` also puts the DLLs
-  beside the executable in development builds.
+  the licence files to `licenses/` in it, and `src-tauri/tauri.windows.conf.json` bundles
+  them. `tauri_build` also puts the DLLs beside the executable in development builds.
 - **Tests and examples** run from cargo's own folders, so they call
   `runtime::set_library_dir` with the `TRACKING_RUNTIME_DIR` value from the build script.
 - **Installer size:** the two DLLs add 36 MB on disk, and about 12.5 MiB to the
