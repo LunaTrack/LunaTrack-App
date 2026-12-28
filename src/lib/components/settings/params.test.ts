@@ -25,7 +25,7 @@ const [captureText, deviceText] = spec.split('## Device domain')
 
 /** A parameter as the backend describes it. */
 function specOf(id: number, stopped: boolean): ConfigParamSpec {
-    return { id, name: '', kind: 'camera', min: 0, max: 1, default: 0, stopped, readOnly: false }
+    return { id, name: '', kind: 'camera', min: 0, max: 1, default: 0, faceDefault: 0, stopped, readOnly: false }
 }
 
 describe('parameter metadata', () => {

@@ -127,18 +127,33 @@ async fn set(client: &Client, entries: Vec<ConfigEntry>) -> Configure {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_profile_wins_on_connect_and_a_new_device_gives_its_values() {
     // Property: a device without a profile keeps its values and they become
-    // the profile; later the profile's values replace what the device runs.
+    // the profile, apart from the face camera's flicker, which this app has its
+    // own default for; later the profile's values replace what the device runs.
     let dir = TempDir::new("profile-sync");
     let (_sim, client) = connected_pair(&dir).await;
     let device = client.session().device_id.expect("device id");
     let profiles = CaptureProfiles::new(&dir.0);
 
-    // First sight: the device's values are adopted, nothing is sent.
+    // First sight: the device's values are adopted, only the flicker is sent.
     set(&client, vec![ConfigEntry::numeric(cp::GAIN, 0, 32)]).await;
     profiles.begin(&device);
     assert!(profiles.sync(&client, &device).await);
     assert_eq!(profiles.view().sync, SyncPhase::Synced);
-    assert_eq!(read_all(&client).await.expect("read")[&(cp::GAIN, 0)], 32);
+
+    let first = read_all(&client).await.expect("read");
+    assert_eq!(first[&(cp::GAIN, 0)], 32);
+    assert_eq!(first[&(cp::ANTI_BANDING, 0)], 0);
+    assert_eq!(first[&(cp::ANTI_BANDING, 2)], 60);
+
+    // Turned off by the user, it stays off on the next push.
+    let reply = set(&client, vec![ConfigEntry::numeric(cp::ANTI_BANDING, 2, 0)]).await;
+    assert!(profiles.adopt_reply(&reply.entries));
+    profiles.begin(&device);
+    assert!(profiles.sync(&client, &device).await);
+    assert_eq!(
+        read_all(&client).await.expect("read")[&(cp::ANTI_BANDING, 2)],
+        0
+    );
 
     // This PC changes values; the device then loses them, as after a restart
     // with another PC's settings.

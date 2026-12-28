@@ -4,7 +4,8 @@
 use std::collections::BTreeMap;
 
 use lunatrack_lib::profile::{
-    DeviceCopy, ProfileBook, Values, needs_restart, push_requests, saved_keys, saved_values,
+    DeviceCopy, ProfileBook, Values, first_values, needs_restart, push_requests, saved_keys,
+    saved_values,
 };
 use protocol::{ConfigEntry, TARGET_GLOBAL, capture_param as cp};
 
@@ -106,6 +107,42 @@ fn values_only_the_device_has_are_left_alone() {
     profile.remove(&(cp::DENOISE, 0));
 
     assert!(push_requests(&profile, &device).is_empty());
+}
+
+#[test]
+fn a_new_device_gets_the_apps_own_defaults_of_the_face_camera() {
+    // Property: only the face camera's flicker differs from the factory. A value
+    // the profile or the device already has stays, and so does a firmware without
+    // the parameter.
+    let face = (cp::ANTI_BANDING, 2);
+    let none = Values::new();
+
+    assert_eq!(
+        first_values(&none, &defaults()),
+        BTreeMap::from([(face, 60)])
+    );
+    assert!(first_values(&BTreeMap::from([(face, 0)]), &defaults()).is_empty());
+
+    let mut chosen = defaults();
+    chosen.insert(face, 50);
+    assert!(first_values(&none, &chosen).is_empty());
+
+    chosen.remove(&face);
+    assert!(first_values(&none, &chosen).is_empty());
+}
+
+#[test]
+fn the_parameter_table_names_the_face_cameras_default() {
+    // Property: Reset in the UI reads the same default a new device gets.
+    for spec in lunatrack_lib::config::param_specs().capture {
+        let expected = if spec.id == cp::ANTI_BANDING {
+            60
+        } else {
+            spec.default
+        };
+
+        assert_eq!(spec.face_default, expected, "{}", spec.name);
+    }
 }
 
 #[test]

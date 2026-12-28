@@ -4,9 +4,11 @@
 //! The PC is the source of truth for the capture domain. Each connection, and
 //! each AG32 restart, reads the device's values and sends the ones that differ
 //! from the profile, before capture can start. A device the PC has no profile
-//! for gives its values to a new one. Every change the device accepts from
-//! this PC goes into the profile, so the device's flash is written only when
-//! the user asks for it ("Save to device") or turns on saving automatically.
+//! for gives its values to a new one, except where it runs a factory default
+//! this app has its own for (the face camera's mains flicker). Every change the
+//! device accepts from this PC goes into the profile, so the device's flash is
+//! written only when the user asks for it ("Save to device") or turns on saving
+//! automatically.
 //!
 //! The protocol cannot read what the device has saved, so the profile records
 //! what this PC last saved there. That record is wrong only when another PC
@@ -31,6 +33,7 @@ use protocol::{
 use serde::{Deserialize, Serialize};
 use tokio::sync::RwLock;
 
+use crate::config::{FACE_CAMERA, FACE_DEFAULTS};
 use crate::settings::CameraCrop;
 use crate::state::lock;
 
@@ -179,6 +182,24 @@ pub fn saved_values(entries: &[ConfigEntry]) -> Values {
                 value,
             } if keys.contains(&(*param, *target)) => Some(((*param, *target), *value)),
             _ => None,
+        })
+        .collect()
+}
+
+/// The app's own defaults for a device: those `profile` has no value for and
+/// `device` still runs at the factory default. Another value there was somebody's
+/// choice, and stays.
+pub fn first_values(profile: &Values, device: &Values) -> Values {
+    FACE_DEFAULTS
+        .iter()
+        .map(|&(param, value)| ((param, FACE_CAMERA), value))
+        .filter(|(key, _)| {
+            let factory = CAPTURE_PARAMS
+                .iter()
+                .find(|def| def.id == key.0)
+                .map(|def| def.default);
+
+            !profile.contains_key(key) && factory.is_some() && device.get(key).copied() == factory
         })
         .collect()
 }
@@ -722,8 +743,8 @@ impl CaptureProfiles {
     }
 
     /// Reads the device and sends what differs from its profile; a device
-    /// without one gives its values to a new profile. Returns whether the
-    /// device now runs the profile.
+    /// without one gives its values to a new profile, apart from
+    /// [`first_values`]. Returns whether the device now runs the profile.
     ///
     /// The phase stays as it is meanwhile, so a retry in the background does not
     /// make the UI flicker.
@@ -777,12 +798,15 @@ impl CaptureProfiles {
     ) -> Result<Values, ClientError> {
         let have = read_all(client).await?;
 
-        // A device seen for the first time wants nothing and keeps its settings.
+        // A device seen for the first time keeps its settings, apart from the
+        // factory defaults this app has its own for.
         let mut wanted = lock(&self.book)
             .devices
             .get(device)
             .map(DeviceProfile::values)
             .unwrap_or_default();
+        let first = first_values(&wanted, &have);
+        wanted.extend(&first);
         wanted.extend(extra);
 
         let mut refused = Vec::new();
@@ -800,6 +824,7 @@ impl CaptureProfiles {
         taken.retain(|key, _| {
             key.0 != cp::TEST_PATTERN && (refused.contains(key) || !wanted.contains_key(key))
         });
+        taken.extend(first.into_iter().filter(|(key, _)| !refused.contains(key)));
 
         let mut book = lock(&self.book);
         if book.adopt(device, &taken) {

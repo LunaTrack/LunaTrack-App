@@ -1,6 +1,7 @@
 import type { ConfigItem, ConfigKey, ConfigParamSpec } from '$lib/api/types'
 import { CP, paramsOf } from '$lib/components/settings/params'
 import { TARGET_GLOBAL } from '$lib/state/config'
+import { FACE_STREAM } from '$lib/state/frames.svelte'
 
 /** Exposure: what the sensor collects. Flicker belongs here, since it only works with automatic exposure. */
 export const EXPOSURE_PARAMS: readonly number[] = [CP.AEC_ENABLE, CP.AEC_TARGET, CP.GAIN, CP.EXPOSURE_US, CP.ANTI_BANDING]
@@ -102,6 +103,6 @@ export function resetItems(
 
         if (!spec || spec.readOnly || spec.kind === 'text' || blocked(spec)) return []
 
-        return [{ param, target, value: spec.default }]
+        return [{ param, target, value: target === FACE_STREAM ? spec.faceDefault : spec.default }]
     })
 }

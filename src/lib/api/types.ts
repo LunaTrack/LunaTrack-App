@@ -271,6 +271,8 @@ export interface ConfigParamSpec {
     min: number
     max: number
     default: number
+    /** Default of the face camera, where this app has its own; else the same as `default`. */
+    faceDefault: number
     /** A change needs capture stopped. */
     stopped: boolean
     readOnly: boolean

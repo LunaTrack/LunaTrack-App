@@ -1,6 +1,7 @@
 import type { ConfigDomain, ConfigItem, ConfigParamSpec, ConfigParamSpecs, RestartResult } from '../api/types'
 import { CP } from '../components/settings/params'
 import { configKey, TARGET_GLOBAL } from '../state/config'
+import { FACE_STREAM } from '../state/frames.svelte'
 
 type Args = Record<string, unknown>
 
@@ -46,6 +47,7 @@ const SPECS: ConfigParamSpecs = {
         min,
         max,
         default: initial,
+        faceDefault: name === 'ANTI_BANDING' ? 60 : initial,
         stopped: flags.includes('stopped'),
         readOnly: flags.includes('readOnly')
     })),
@@ -59,7 +61,11 @@ export function createMockConfig() {
     for (const spec of SPECS.capture) {
         const targets = spec.kind === 'global' ? [TARGET_GLOBAL] : [0, 1, 2]
 
-        for (const target of targets) values.set(configKey(spec.id, target), { param: spec.id, target, value: spec.default })
+        for (const target of targets) {
+            const value = target === FACE_STREAM ? spec.faceDefault : spec.default
+
+            values.set(configKey(spec.id, target), { param: spec.id, target, value })
+        }
     }
 
     const write = (items: ConfigItem[]): ConfigItem[] => {

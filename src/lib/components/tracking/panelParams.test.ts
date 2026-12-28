@@ -48,6 +48,7 @@ describe('resetItems', () => {
         min: 0,
         max: 100,
         default: id * 10,
+        faceDefault: id * 10,
         stopped: false,
         readOnly: false,
         ...patch
@@ -69,6 +70,19 @@ describe('resetItems', () => {
         )
 
         expect(items).toEqual([{ param: 1, target: 2, value: 10 }])
+    })
+
+    it('gives the face camera its own default, and the eyes the factory one', () => {
+        const flicker = spec(CP.ANTI_BANDING, { default: 0, faceDefault: 60 })
+        const valueFor = (target: number) =>
+            resetItems(
+                [CP.ANTI_BANDING],
+                target,
+                () => flicker,
+                () => false
+            )[0].value
+
+        expect([0, 1, 2].map(valueFor)).toEqual([0, 0, 60])
     })
 })
 

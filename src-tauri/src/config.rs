@@ -2,8 +2,19 @@
 //! values and a typed refusal.
 
 use client::{ClientError, NO_DETAIL, RestartOutcome};
-use protocol::{CAPTURE_PARAMS, ConfigEntry, DEVICE_PARAMS, ParamDef, ParamKind, TARGET_STRING};
+use protocol::{
+    CAPTURE_PARAMS, ConfigEntry, DEVICE_PARAMS, ParamDef, ParamKind, TARGET_STRING,
+    capture_param as cp,
+};
 use serde::{Deserialize, Serialize};
+
+/// The face camera. Cameras 0 and 1 are the eyes.
+pub const FACE_CAMERA: u8 = 2;
+
+/// Capture values this app prefers over the factory defaults for the face
+/// camera, by parameter. It sees room light, which flickers with the mains; the
+/// eye cameras have only their IR LEDs and stay at the factory default.
+pub const FACE_DEFAULTS: [(u8, i32); 1] = [(cp::ANTI_BANDING, 60)];
 
 /// The two configure commands of the protocol.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -116,6 +127,10 @@ pub struct ConfigParamSpec {
     /// Factory default.
     pub default: i32,
 
+    /// Default of the face camera: the factory one, unless [`FACE_DEFAULTS`]
+    /// has another.
+    pub face_default: i32,
+
     /// A change needs capture stopped.
     pub stopped: bool,
 
@@ -136,6 +151,7 @@ impl From<&ParamDef> for ConfigParamSpec {
             min: def.min,
             max: def.max,
             default: def.default,
+            face_default: def.default,
             stopped: def.stopped,
             read_only: def.read_only,
         }
@@ -152,10 +168,20 @@ pub struct ConfigParamSpecs {
     pub device: Vec<ConfigParamSpec>,
 }
 
-/// The table the protocol crate holds, for the frontend.
+/// The table the protocol crate holds, for the frontend, with this app's own
+/// defaults of the face camera.
 pub fn param_specs() -> ConfigParamSpecs {
+    let mut capture: Vec<ConfigParamSpec> =
+        CAPTURE_PARAMS.iter().map(ConfigParamSpec::from).collect();
+
+    for spec in &mut capture {
+        if let Some((_, value)) = FACE_DEFAULTS.iter().find(|(param, _)| *param == spec.id) {
+            spec.face_default = *value;
+        }
+    }
+
     ConfigParamSpecs {
-        capture: CAPTURE_PARAMS.iter().map(ConfigParamSpec::from).collect(),
+        capture,
         device: DEVICE_PARAMS.iter().map(ConfigParamSpec::from).collect(),
     }
 }
