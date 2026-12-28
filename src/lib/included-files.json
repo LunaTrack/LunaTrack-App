@@ -1,0 +1,59 @@
+[
+    {
+        "name": "ONNX Runtime",
+        "license": "MIT",
+        "url": "https://github.com/microsoft/onnxruntime",
+        "text": "/licenses/onnxruntime.txt",
+        "dll": true
+    },
+    {
+        "name": "DirectML",
+        "license": "Microsoft Software License",
+        "url": "https://www.nuget.org/packages/Microsoft.AI.DirectML",
+        "text": "/licenses/directml.txt",
+        "dll": true
+    },
+    {
+        "name": "OpenVR",
+        "license": "BSD-3-Clause",
+        "url": "https://github.com/ValveSoftware/openvr",
+        "text": "/licenses/openvr.txt",
+        "dll": true
+    },
+    {
+        "name": "WebView2 Loader",
+        "license": "BSD-3-Clause",
+        "url": "https://www.nuget.org/packages/Microsoft.Web.WebView2",
+        "text": "/licenses/webview2-loader.txt"
+    },
+    {
+        "name": "Rust standard library",
+        "license": "MIT OR Apache-2.0",
+        "url": "https://github.com/rust-lang/rust",
+        "text": "/licenses/rust-std.txt"
+    },
+    {
+        "name": "Pretendard",
+        "license": "OFL-1.1",
+        "url": "https://github.com/orioncactus/pretendard",
+        "text": "/fonts/LICENSE-Pretendard.txt"
+    },
+    {
+        "name": "Gmarket Sans",
+        "license": "OFL-1.1",
+        "url": "https://corp.gmarket.com/fonts/",
+        "text": "/fonts/LICENSE-GmarketSans.txt"
+    },
+    {
+        "name": "Colour palettes (Catppuccin, Rosé Pine, Gruvbox)",
+        "license": "MIT",
+        "url": "https://github.com/catppuccin/palette",
+        "text": "/licenses/color-palettes.txt"
+    },
+    {
+        "name": "Preview avatar (52blendshapes-for-VRoid-face)",
+        "license": "Free use",
+        "url": "https://github.com/hinzka/52blendshapes-for-VRoid-face",
+        "text": "/licenses/preview-avatar.txt"
+    }
+]

@@ -229,6 +229,25 @@ fn old_file_loads_with_empty_pane_sizes_and_advanced_items() {
 }
 
 #[test]
+fn confirmed_safety_notice_loads_back_and_starts_unconfirmed() {
+    // Property: a file from before the notice existed counts as not confirmed, so the
+    // notice shows once, and a confirmed version survives a restart.
+    let dir = TempDir::new("safety_notice");
+    std::fs::write(dir.0.join("ui_settings.json"), r#"{ "locale": "ko" }"#).expect("writes");
+
+    let old = UiSettings::load(&dir.0);
+    assert_eq!(old.safety_notice, 0);
+
+    let confirmed = UiSettings {
+        safety_notice: 2,
+        ..old
+    };
+    confirmed.save(&dir.0).expect("saves");
+
+    assert_eq!(UiSettings::load(&dir.0), confirmed);
+}
+
+#[test]
 fn pane_sizes_and_advanced_items_are_cleaned() {
     // Property: a size that cannot lay out a pane is dropped, and an item is
     // listed once, so the UI can toggle it by id.
@@ -249,6 +268,46 @@ fn pane_sizes_and_advanced_items_are_cleaned() {
     assert_eq!(settings.pane_sizes["rail"], 184.0);
     assert_eq!(settings.advanced_items, ["a", "b"]);
     assert_eq!(settings.collapsed_groups, ["g"]);
+}
+
+#[test]
+fn tutorial_progress_loads_back_unchanged() {
+    // Property: a tutorial left halfway goes on at the same step after a restart, with
+    // what became of the steps before it.
+    let dir = TempDir::new("tutorial");
+    let settings = UiSettings {
+        tutorial: "running".to_owned(),
+        tutorial_step: "models".to_owned(),
+        tutorial_marks: [
+            ("capture".to_owned(), "done".to_owned()),
+            ("cameras".to_owned(), "skipped".to_owned()),
+        ]
+        .into(),
+        ..UiSettings::default()
+    };
+
+    settings.save(&dir.0).expect("saves");
+
+    assert_eq!(UiSettings::load(&dir.0), settings);
+}
+
+#[test]
+fn unknown_tutorial_values_are_dropped() {
+    // Property: a state this version doesn't know counts as never started, and an
+    // unknown mark is left out, while the rest of the file still loads.
+    let dir = TempDir::new("tutorial_unknown");
+    std::fs::write(
+        dir.0.join("ui_settings.json"),
+        r#"{ "fontScale": 1.1, "tutorial": "paused", "tutorialMarks": { "connect": "done", "capture": "later" } }"#,
+    )
+    .expect("writes");
+
+    let settings = UiSettings::load(&dir.0);
+
+    assert_eq!(settings.font_scale, 1.1);
+    assert_eq!(settings.tutorial, "new");
+    assert_eq!(settings.tutorial_marks.len(), 1);
+    assert_eq!(settings.tutorial_marks["connect"], "done");
 }
 
 #[test]

@@ -12,6 +12,8 @@
     import { config, ConfigDraft, paramSpecs } from '$lib/state/config.svelte'
     import { profile } from '$lib/state/profile.svelte'
     import { settings } from '$lib/state/settings.svelte'
+    import { tutorial } from '$lib/state/tutorial.svelte'
+    import { tourTarget } from '$lib/tutorial/targets'
     import { Button, ConfirmButton, Collapsible, Segmented, Separator } from '$lib/ui'
     import {
         CAMERA_DEV_APPLIED,
@@ -115,6 +117,13 @@
         return () => clearInterval(timer)
     })
 
+    // The tutorial shows what can be tuned for each camera, starting with the first
+    const toured = $derived(tutorial.instruction?.target === 'cameraSettings')
+
+    $effect(() => {
+        if (toured) untrack(() => choose(0))
+    })
+
     /** What Reset writes for the shown target: what the panel shows and the device takes right now. */
     const resets = $derived(
         resetItems(
@@ -150,7 +159,7 @@
     }
 </script>
 
-<aside class="panel" aria-label={m.tracking_panel_label()}>
+<aside class="panel" aria-label={m.tracking_panel_label()} {@attach tourTarget('cameraSettings')}>
     <div class="head">
         <div class="target">
             <Segmented

@@ -7,6 +7,7 @@
     import { captureAvailability } from '$lib/state/reducer'
     import { settings } from '$lib/state/settings.svelte'
     import { sessionSummary, statusLabel } from '$lib/state/status'
+    import { tourTarget } from '$lib/tutorial/targets'
     import { Badge, Button } from '$lib/ui'
 
     type Kind = 'start' | 'stop' | 'restart'
@@ -53,6 +54,7 @@
             busy={running === 'start'}
             disabled={off('start', available.start)}
             onclick={() => run('start', startCapture)}
+            {@attach tourTarget('captureStart')}
         >
             {m.tracking_start()}
         </Button>

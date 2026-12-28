@@ -2,6 +2,7 @@
     import Check from '@lucide/svelte/icons/check'
     import ChevronDown from '@lucide/svelte/icons/chevron-down'
     import { Select } from 'bits-ui'
+    import type { Attachment } from 'svelte/attachments'
 
     interface Props {
         /** The value of the chosen option. */
@@ -13,6 +14,8 @@
         placeholder?: string
         /** Called with the value of the option the user chose. */
         onValueChange?: (value: string) => void
+        /** An attachment goes to the button that opens the list. */
+        [attachment: symbol]: Attachment | false | undefined
     }
 
     let {
@@ -21,14 +24,15 @@
         disabled = false,
         'aria-label': ariaLabel,
         placeholder = '',
-        onValueChange
+        onValueChange,
+        ...rest
     }: Props = $props()
 
     const selected = $derived(options.find(option => option.value === value))
 </script>
 
 <Select.Root type="single" bind:value items={options} {disabled} {onValueChange}>
-    <Select.Trigger class="lt-select-trigger" aria-label={ariaLabel}>
+    <Select.Trigger {...rest} class="lt-select-trigger" aria-label={ariaLabel}>
         <span class="lt-select-value" class:placeholder={!selected}>{selected?.label ?? placeholder}</span>
         <ChevronDown size="1em" aria-hidden="true" />
     </Select.Trigger>

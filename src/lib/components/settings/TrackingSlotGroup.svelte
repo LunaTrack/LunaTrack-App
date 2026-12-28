@@ -1,9 +1,11 @@
 <script lang="ts">
     import type { ModelInfo, ModelKind, Processor, SlotStats, SlotView, TrackingSlot } from '$lib/api/types'
+    import GuideButton from '$lib/components/shell/GuideButton.svelte'
     import { m } from '$lib/paraglide/messages'
     import { kindsOfSlot } from '$lib/state/tracking'
     import { tracking } from '$lib/state/tracking.svelte'
     import { settings } from '$lib/state/settings.svelte'
+    import { tourTarget } from '$lib/tutorial/targets'
     import { Button, ConfirmButton, Dialog, NumberStepper, Segmented, Select } from '$lib/ui'
     import SettingBlock from './SettingBlock.svelte'
     import SettingGroup from './SettingGroup.svelte'
@@ -106,6 +108,7 @@
                         options={modelOptions}
                         aria-label={m.track_model()}
                         onValueChange={selectModel}
+                        {@attach slot === 'eye' && tourTarget('eyeModel')}
                     />
 
                     <ConfirmButton
@@ -125,7 +128,15 @@
 
         <SettingRow label={m.track_import_row()}>
             {#snippet children()}
-                <Button disabled={!tracking.state?.usable} onclick={openImport}>{m.track_import()}</Button>
+                <GuideButton id="models" {@attach tourTarget(slot === 'eye' ? 'eyeGuide' : 'faceGuide')} />
+
+                <Button
+                    disabled={!tracking.state?.usable}
+                    onclick={openImport}
+                    {@attach tourTarget(slot === 'eye' ? 'eyeImport' : 'faceImport')}
+                >
+                    {m.track_import()}
+                </Button>
             {/snippet}
         </SettingRow>
 
@@ -268,7 +279,7 @@
 
 <Dialog bind:open={importing} title={m.track_import_title()}>
     {#if slot === 'eye'}
-        <div class="kind">
+        <div class="kind" {@attach tourTarget('eyeKind')}>
             <span>{m.track_import_kind()}</span>
 
             <Segmented
@@ -285,8 +296,12 @@
     <p class="notice">{m.track_import_licence()}</p>
 
     {#snippet actions()}
+        <div class="guide"><GuideButton id="models" {@attach slot === 'eye' && tourTarget('fileGuide')} /></div>
+
         <Button onclick={() => (importing = false)}>{m.common_cancel()}</Button>
-        <Button variant="primary" onclick={chooseFile}>{m.track_import_choose()}</Button>
+        <Button variant="primary" onclick={chooseFile} {@attach slot === 'eye' && tourTarget('eyeFile')}>
+            {m.track_import_choose()}
+        </Button>
     {/snippet}
 </Dialog>
 
@@ -322,6 +337,11 @@
         margin-bottom: var(--s-3);
         font-size: var(--fs-sm);
         color: var(--ink-dim);
+    }
+
+    /* Apart from the buttons that end the dialog */
+    .guide {
+        margin-right: auto;
     }
 
     .notice {

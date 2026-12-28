@@ -14,6 +14,12 @@ export interface CameraCrop {
     angleDeg: number
 }
 
+/** Where the user is with the tutorial; `new` never started it (`settings::TUTORIAL_STATES`). */
+export type TutorialState = 'new' | 'running' | 'skipped' | 'done'
+
+/** How a tutorial step the user left behind ended (`settings::TUTORIAL_MARKS`). */
+export type TutorialMark = 'done' | 'skipped'
+
 export interface UiSettings {
     /** Multiplier of the base font size, 0.85 to 1.3. */
     fontScale: number
@@ -39,6 +45,14 @@ export interface UiSettings {
     advancedSnapshots: Record<string, AdvancedSnapshot>
     /** Groups of the calibration list that were left collapsed, by group id. */
     collapsedGroups: string[]
+    /** Where the user is with the tutorial. */
+    tutorial: TutorialState
+    /** The tutorial step to show, by its id in $lib/tutorial/steps; empty before the first start. */
+    tutorialStep: string
+    /** How each tutorial step left behind ended, by step id. */
+    tutorialMarks: Record<string, TutorialMark>
+    /** Version of the safety notice the user confirmed; 0 before the first time. */
+    safetyNotice: number
 }
 
 /** One device as seen by the client (`DeviceView`). */

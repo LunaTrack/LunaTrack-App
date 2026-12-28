@@ -149,7 +149,7 @@ Work on `feature/real-tracking` in the PC repo only; no firmware change. Stop af
 - **Tests:** preprocessing golden vectors from the formula, channel order and output mapping through fixtures, NaN dropped, generation counter, staleness marks one eye inactive, NEXT black-frame path.
 - Optional real-model tests run when `LUNATRACK_MODEL_DIR` is set, and otherwise skip.
 
-### T4: Model store, commands, Settings > Tracking (done; first-run notice and About links wait for the safety notice)
+### T4: Model store, commands, Settings > Tracking (done; the first-run notice and About came with [onboarding](../onboarding/PLAN.md))
 - `store.rs` copies imports to the models folder. `tracking.json` holds models (id, type, display name, source file name, size, date), slot choices, per-slot processor and threads, flips, benchmarks and output settings. Same temp-then-rename pattern and `.corrupt` handling as `calibration.json`; `#[serde(default)]` throughout.
 - **Commands,** in **both** handler lists in `lib.rs`: `get_tracking_state`, `import_model`, `remove_model`, `select_model`, `set_slot_options`, `get_tracking_stats`. Use the Rust-side dialog as in `choose_firmware` (`commands.rs:434`), so no capability change. Mirror types in `src/lib/api/types.ts` and `commands.ts`, and add mock handlers.
 - **UI:** new `tracking` section: entry in `SECTIONS`, and an explicit branch in `settings/[section]/+page.svelte`, because its `{:else}` renders Developer. Update `sections.test.ts:25`.
@@ -188,14 +188,14 @@ Work on `feature/real-tracking` in the PC repo only; no firmware change. Stop af
 - **Auto rule, per slot:** CPU if its p95 fits half a frame period (20 ms at 24.6 fps), otherwise GPU if faster, otherwise CPU. First use of a model benchmarks once. The user can rerun during a game, because a GPU under VR load behaves differently from an idle one, and can always choose manually.
 - **UI:** a **Measure performance** button and results table per panel.
 
-### T8: Guide and hardening (deferred: no tracking features; merged to main without it)
+### T8: Guide and hardening (the guide and the notices are done with [onboarding](../onboarding/PLAN.md); the soak is open)
 - `docs/tracking.md`: architecture and profiling numbers.
-- User guide `docs/tracking-models.md`:
+- User guide, now `docs/guide/models.md` and `docs/guide/vrcfacetracking.md`:
   - compatible types, exact tested upstream versions, where to download
   - upstream licence terms: non-commercial, no sale with hardware
   - import steps and CPU requirement
   - VRCFT module install, including `IsEyeSupported`
-- Third-party notices for ONNX Runtime and DirectML in the bundle.
+- Third-party notices for everything in the bundle (`docs/app-backend.md` section 11.5).
 - Update `plan.md` and `docs/app-backend.md`.
 - Soak: 1 hour against the sim with all slots running, watching memory, thread count and rate.
 
@@ -246,7 +246,7 @@ Finished boards for the user's 3 friends stay undecided until the National Radio
 ### Licences
 | Repo or part | Licence |
 |---|---|
-| PC repo | Apache-2.0 (update `"license"` in `package.json`) |
+| PC repo | Apache-2.0 (done: `LICENSE`, `package.json` and every crate) |
 | C5 repo, and AG32 firmware in the hdl repo | Apache-2.0 |
 | RTL and PCB files in the hdl repo | CERN-OHL-P-2.0 |
 | 3D repo's own parts | CERN-OHL-P-2.0 |
@@ -268,13 +268,13 @@ The hdl repo holds both kinds, so its root licence file states which folders use
 - Review existing parts, such as `parts/test_bracket.py`, for any template-derived geometry.
 
 ### Safety Notice
-`SAFETY.md` in the PC repo, also linked from the other repos.
+`SAFETY.md` in the PC repo (done, with `SAFETY.ko.md`), also linked from the other repos (open).
 
 Safety covers IR LEDs near the eyes, stopping on warmth or irritation, and not modifying the LED hardware or the firmware's `LED_DUTY` cap.
 
-- **No compliance claim yet:** the user will redo and record the IEC 62471 and ICNIRP calculation later. Until then no public text says "compliant", and afterwards "calculated against" unless it was tested.
+- **No compliance claim:** `SAFETY.md` has the calculation against the IEC 62471 exempt-group limits (done). It is calculated and not measured, so no public text says "compliant".
 
-### App changes (added to T4)
+### App changes (done with [onboarding](../onboarding/PLAN.md))
 - First-run screen with the safety notice and an "I understand" button, stored in `UiSettings` with the notice's version, shown again when that version changes. It restricts no licence rights, and self-built copies may remove it, which is why the file exists too.
 - Import dialog notice: the model has its own licence and the user is responsible for following it.
 - About section linking the licence, safety notice and third-party notices.

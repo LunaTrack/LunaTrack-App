@@ -4,6 +4,7 @@
     import { isEncryptionRefusedError, isInUseError, pair } from '$lib/api/commands'
     import { m } from '$lib/paraglide/messages'
     import { Action } from '$lib/state/action.svelte'
+    import { tourTarget } from '$lib/tutorial/targets'
     import { Button, Dialog, Field, TextInput } from '$lib/ui'
 
     interface Props {
@@ -83,7 +84,7 @@
 </script>
 
 <Dialog bind:open title={m.devices_pair_title({ name: deviceName })}>
-    <form id="pair-form" onsubmit={submit}>
+    <form id="pair-form" onsubmit={submit} {@attach tourTarget('deviceKey')}>
         <Field label={m.devices_pair_key_label()} hint={m.devices_pair_key_hint()} error={action.error}>
             {#snippet children({ id })}
                 <div class="key">
@@ -115,17 +116,26 @@
     </form>
 
     {#if confirming}
-        <p class="confirm">{holder === null ? m.devices_takeover_body() : m.devices_takeover_body_named({ holder })}</p>
+        <p class="confirm" {@attach tourTarget('deviceKeyNote')}>
+            {holder === null ? m.devices_takeover_body() : m.devices_takeover_body_named({ holder })}
+        </p>
     {/if}
 
     {#if plaintext}
-        <p class="confirm">{m.devices_pair_plaintext_body()}</p>
+        <p class="confirm" {@attach tourTarget('deviceKeyNote')}>{m.devices_pair_plaintext_body()}</p>
     {/if}
 
     {#snippet actions()}
         <Button onclick={() => (open = false)}>{m.common_cancel()}</Button>
 
-        <Button type="submit" form="pair-form" variant="primary" busy={action.pending} disabled={key.length === 0}>
+        <Button
+            type="submit"
+            form="pair-form"
+            variant="primary"
+            busy={action.pending}
+            disabled={key.length === 0}
+            {@attach tourTarget('deviceKeySubmit')}
+        >
             {#if confirming}
                 {m.devices_takeover_confirm()}
             {:else if plaintext}

@@ -5,7 +5,8 @@
     interface Props extends Omit<HTMLButtonAttributes, 'children'> {
         /** Primary acts (gold), the others are progressively quieter. */
         variant?: 'primary' | 'secondary' | 'quiet' | 'danger'
-        size?: 'sm' | 'md'
+        /** `lg` is for the tutorial's screens, whose text is as large. */
+        size?: 'sm' | 'md' | 'lg'
         /** Shows a spinner and ignores clicks while an action runs. */
         busy?: boolean
         icon?: Snippet
@@ -58,6 +59,11 @@
         &.sm {
             padding: var(--s-1) var(--s-3);
             font-size: var(--fs-sm);
+        }
+
+        &.lg {
+            padding: var(--s-3) var(--s-6);
+            font-size: var(--fs-lg);
         }
 
         &.primary {

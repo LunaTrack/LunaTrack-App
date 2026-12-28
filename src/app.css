@@ -64,6 +64,29 @@
     --s-8: 32px;
 
     --header-h: 36px;
+
+    /*
+     * The tutorial darkens the app and writes on the dark, so these do not follow the palette. Only the shade does, which
+     * is for words that must lie on something lit: it looks like the darkened page around it.
+     */
+    --tour-dark: rgb(5 4 14);
+    --tour-veil: rgb(5 4 14 / 0.76);
+    --tour-shade: color-mix(in srgb, var(--tour-dark) 76%, var(--night));
+
+    /* Lies over the veil, and 0.92 dark with it */
+    --tour-screen: rgb(5 4 14 / 0.67);
+
+    --tour-line: rgb(255 255 255 / 0.8);
+    --tour-ink: white;
+    --tour-ink-dim: rgb(255 255 255 / 0.86);
+
+    /* An eye in a picture is white with a dark pupil in every palette */
+    --eye-white: #f1eef6;
+    --eye-dark: #12111b;
+
+    /* Height the tutorial's row of icons takes at the bottom of the window; the row sets it while it is there */
+    --tour-room: 0px;
+
     --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
 }
 
@@ -208,7 +231,16 @@ textarea {
 ::view-transition-old(root),
 ::view-transition-new(root),
 ::view-transition-old(page),
-::view-transition-new(page) {
+::view-transition-new(page),
+::view-transition-group(tutorial-veil),
+::view-transition-old(tutorial-veil),
+::view-transition-new(tutorial-veil),
+::view-transition-group(tutorial),
+::view-transition-old(tutorial),
+::view-transition-new(tutorial),
+::view-transition-group(tutorial-screen),
+::view-transition-old(tutorial-screen),
+::view-transition-new(tutorial-screen) {
     animation-duration: 120ms;
     animation-timing-function: var(--ease);
 }

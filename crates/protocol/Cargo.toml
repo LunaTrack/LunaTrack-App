@@ -4,6 +4,7 @@ version = "0.1.0"
 description = "Wire formats for the LunaTrack data record (v2) and client-to-server (PC to C5) UDP control (v2)"
 edition = "2024"
 publish = false
+license.workspace = true
 
 [dependencies]
 aes = "0.9"

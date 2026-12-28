@@ -17,7 +17,9 @@
     import { encryption } from '$lib/state/encryption.svelte'
     import { startup } from '$lib/state/startup.svelte'
     import { deviceStatus } from '$lib/state/status'
+    import { tutorial } from '$lib/state/tutorial.svelte'
     import { update } from '$lib/state/update.svelte'
+    import { tourTarget } from '$lib/tutorial/targets'
     import { Button, SplitPane } from '$lib/ui'
 
     const search = new Action()
@@ -127,7 +129,7 @@
 
 <SplitPane id="devices.list" defaultSize={280} min={260} max={420} label={m.devices_list_resize()}>
     {#snippet pane()}
-        <div class="list">
+        <div class="list" {@attach tourTarget('deviceList')}>
             {#if startup.warning}
                 <p class="problem">{startup.warning}</p>
             {/if}
@@ -144,7 +146,7 @@
                 {/each}
             </div>
 
-            <div class="search">
+            <div class="search" {@attach tourTarget('deviceSearch')}>
                 <Button busy={search.pending} onclick={() => search.runToast(probe)}>
                     {#snippet icon()}<RefreshCw size="1.1em" aria-hidden="true" />{/snippet}
                     {m.devices_search_again()}
@@ -172,6 +174,8 @@
 
             <h2>{m.devices_empty_title()}</h2>
             <p>{m.devices_empty_body()}</p>
+
+            <Button onclick={() => tutorial.openSetup()} {@attach tourTarget('deviceSetup')}>{m.devices_empty_setup()}</Button>
         </div>
     {/if}
 </SplitPane>

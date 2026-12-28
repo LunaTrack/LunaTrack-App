@@ -3,6 +3,7 @@ name = "vr"
 version = "0.1.0"
 edition = "2024"
 publish = false
+license.workspace = true
 description = "Head-locked SteamVR overlays through Valve's OpenVR runtime, loaded at run time"
 # Lets the app's build script read where the DLL is, as DEP_LUNATRACK_OPENVR_DIR.
 links = "lunatrack_openvr"

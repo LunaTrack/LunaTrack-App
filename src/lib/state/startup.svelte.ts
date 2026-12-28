@@ -5,6 +5,7 @@ import { listenClientEvents, listenProfile } from '../api/events'
 import { subscribeFrames, unsubscribeFrames } from '../api/frames'
 import { app } from './app.svelte'
 import { client } from './client.svelte'
+import { firstRun } from './firstRun.svelte'
 import { pushFrame } from './frames.svelte'
 import { profile } from './profile.svelte'
 import { settings } from './settings.svelte'
@@ -132,6 +133,7 @@ class StartupStore {
         // Torn down during the subscribe call: dispose() ran before `subscribed` was set, so undo it here.
         if (this.disposed) return void unsubscribeFrames().catch(() => {})
 
+        firstRun.greetIn(navigator.language)
         this.done = true
     }
 }

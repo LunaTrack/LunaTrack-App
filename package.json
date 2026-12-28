@@ -1,7 +1,7 @@
 {
   "name": "lunatrack",
   "version": "0.1.0",
-  "description": "",
+  "description": "Eye and face tracking for VRChat with the LunaTrack tracker",
   "type": "module",
   "scripts": {
     "dev": "vite dev",
@@ -12,18 +12,21 @@
     "check": "pnpm paraglide && svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
     "check:watch": "pnpm paraglide && svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --watch",
     "tauri": "tauri",
+    "notices": "node scripts/gen_notices.mjs",
     "tauri:dev:sim": "tauri dev --features embedded-sim",
     "test": "vitest run",
     "format": "prettier --write \"src/**/*.{ts,svelte}\"",
     "format:check": "prettier --check \"src/**/*.{ts,svelte}\""
   },
-  "license": "MIT",
+  "license": "Apache-2.0",
   "dependencies": {
     "@lucide/svelte": "^1.59.0",
     "@pixiv/three-vrm": "^3.6.1",
     "@tauri-apps/api": "^2",
+    "@tauri-apps/plugin-opener": "^2.7.3",
     "bits-ui": "^2.19.5",
     "d3-scale": "4.0.2",
+    "marked": "^18.4.4",
     "three": "^0.187.0"
   },
   "devDependencies": {

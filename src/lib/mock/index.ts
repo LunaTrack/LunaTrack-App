@@ -1,5 +1,6 @@
 // Dev-only: lets `pnpm dev` run in a plain browser by standing in for the Tauri backend.
-// It mocks the old firmware: it has no device configuration, firmware update or session administration.
+// It mocks the old firmware: it has no device configuration, firmware update or session administration. Only the
+// tracker of `?mock=first` has capture settings.
 
 // The query is read now: SvelteKit redirects `/` to `/devices` and drops it before the layout mounts.
 const scenario = import.meta.env.DEV ? new URLSearchParams(location.search).get('mock') : null

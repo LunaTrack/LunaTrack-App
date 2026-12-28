@@ -1,4 +1,5 @@
 <script lang="ts">
+    import AboutSection from '$lib/components/settings/AboutSection.svelte'
     import AppearanceSection from '$lib/components/settings/AppearanceSection.svelte'
     import CalibrationSection from '$lib/components/settings/CalibrationSection.svelte'
     import DeveloperSection from '$lib/components/settings/DeveloperSection.svelte'
@@ -36,8 +37,10 @@
                     <CalibrationSection />
                 {:else if data.section === 'tracking'}
                     <TrackingSection />
-                {:else}
+                {:else if data.section === 'developer'}
                     <DeveloperSection />
+                {:else}
+                    <AboutSection />
                 {/if}
             </div>
         </div>

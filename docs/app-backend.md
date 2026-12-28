@@ -757,6 +757,8 @@ Every command is registered in `lib.rs` through `tauri::generate_handler!`. The 
 | `start_update` | `channel: Channel<UpdatePhase>` | `void` | Starts the update of the chosen file on a task of its own and returns. The channel gets each phase. Rejects when no file is chosen or an update runs. |
 | `cancel_update` | none | `void` | Asks the running update to cancel, which works until the device holds a verified image. The final phase says how it went. |
 | `get_network_info` | none | `{ discoveryAddr: string; controlAddr: string; dataPort: number }` | Addresses as bound, for example `0.0.0.0:47530`. |
+| `get_ui_settings` | none | `UiSettings` (`src-tauri/src/settings.rs`; mirrored in `src/lib/api/types.ts`) | Works when the client did not start. See section 11.8. |
+| `set_ui_settings` | `settings: UiSettings` | `UiSettings` | Forces every field into its valid range, saves the file and returns what was stored. |
 | `subscribe_frames` | `channel: Channel<ArrayBuffer>` | `void` | Replaces the earlier subscriber. Frame layout in 10.4. |
 | `unsubscribe_frames` | none | `void` | Drops the current channel; frames are discarded until the next `subscribe_frames`. Succeeds when nobody is subscribed. |
 | `subscribe_landmarks` | `channel: Channel<{ camera: number; points: [number, number][] \| null }[]>` | `void` | Replaces the earlier subscriber. A thread sends the cameras whose landmarks changed, at most every 33 ms, until `unsubscribe_landmarks`, a new subscription or a failed send. See `docs/tracking.md`. |
@@ -857,7 +859,9 @@ Scripts in [`package.json`](../package.json) that matter for M5 and M6:
 - `tauri` passes arguments to the Tauri CLI.
 - `tauri:dev:sim` runs `tauri dev --features embedded-sim`, the desktop app with the embedded simulator.
 
-`tauri.conf.json` runs `pnpm dev` before a dev build and `pnpm build` before a release build.
+- `notices` writes the licences that an installer needs (section 11.5).
+
+`tauri.conf.json` runs `pnpm dev` before a dev build, and `pnpm notices` and `pnpm build` before a release build.
 
 ## 11. Tauri layer internals
 
@@ -908,11 +912,21 @@ The client's `Drop` aborts the tasks and joins the receiver threads, which may b
 
 ### 11.4 Capabilities
 
-[`capabilities/default.json`](../src-tauri/capabilities/default.json) grants `core:default` to the `main` window and nothing else. The app's own commands are registered through `generate_handler!` and are not listed in the capability file. This review did not check Tauri's default rules for app commands beyond that. `tauri.conf.json` sets `"csp": null`, so no content security policy applies to the M6 page. That is open (section 14).
+[`capabilities/default.json`](../src-tauri/capabilities/default.json) grants the `main` window `core:default`, what the frameless window needs (dragging, minimize, maximize, close, show, focus and the background colours), and `opener:allow-open-url` for a short list of addresses: the two projects whose models the guides link to, the VRCFaceTracking documentation and its Steam page. Any other address is refused, so a new link in a guide needs an entry here. The plugin's own click handler is turned off in `lib.rs`; the frontend asks for each link (`links.ts`). The dialog plugin is used from Rust only and needs no permission. The app's own commands are registered through `generate_handler!` and are not listed in the capability file. This review did not check Tauri's default rules for app commands beyond that. `tauri.conf.json` sets `"csp": null`, so no content security policy applies to the M6 page. That is open (section 14).
 
-### 11.5 Template leftovers
+### 11.5 Bundled files and licences
 
-The `greet` command and the opener plugin of the Tauri template are gone. There is no `tauri-plugin-opener` in `Cargo.toml`, nothing registers an opener plugin in `lib.rs`, and the capability file has no opener permission. `Cargo.toml` still lists `authors = ["you"]` and the template description, which are cosmetic.
+`build.rs` copies the DLLs that the `tracking` and `vr` crates fetched to `src-tauri/runtime/`, and their licences to `runtime/licenses/`, both git-ignored. `tauri.windows.conf.json` bundles the DLLs by name and the licences as a folder, so an installed app has a `licenses/` folder beside it. The project's own `LICENSE` goes there as well.
+
+`pnpm notices` (`scripts/gen_notices.mjs`) adds `THIRD-PARTY-NOTICES.txt` to that folder: the licences of every crate and JavaScript package that ends up in the app. `pnpm tauri build` runs it first, so it always fits what is built and is not committed. It stops the build on a licence that is not in its list yet, and on a package without a licence text; both want a person to look. A development build has the folder without that file.
+
+### 11.8 UI settings
+
+`ui_settings.json` in the state directory holds what the user can change about the UI, and what the UI wants to remember: pane sizes, crops, the Advanced switches, the tutorial (`tutorial`, `tutorialStep`, `tutorialMarks`) and the confirmed version of the safety notice (`safetyNotice`). The backend stores it and mostly does not interpret it; exceptions are the crops, which the models use, and `saveGazeRuns`.
+
+- **Reading.** Missing fields take their defaults and unknown ones are ignored, so files of older and newer versions load. `normalized()` forces every field into its range.
+- **Choices are strings, not enums.** The locale, the palette and the tutorial's state are checked against a list in `normalized()`. With an enum, one value that this version doesn't know would fail the whole file, and every setting would fall back to its default.
+- **Ids belong to the UI.** Tutorial steps and calibration items are stored as they come, so renaming one in the frontend loses what was stored for it.
 
 ### 11.6 Logging
 

@@ -4,6 +4,7 @@
     import { Switch } from '$lib/ui'
     import SettingGroup from './SettingGroup.svelte'
     import SettingRow from './SettingRow.svelte'
+    import TutorialGroup from './TutorialGroup.svelte'
     import VrGroup from './VrGroup.svelte'
 </script>
 
@@ -22,3 +23,5 @@
 </SettingGroup>
 
 <VrGroup />
+
+<TutorialGroup />

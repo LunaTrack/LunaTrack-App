@@ -1,4 +1,4 @@
-# Svelte frontend: code review notes (M6, updated for M8, M9 and the Workbench redesign)
+# Svelte frontend: code review notes (M6, updated for M8, M9, the Workbench redesign and onboarding)
 
 A reviewer's guide to the Svelte 5 frontend in [`src/`](../src): the API layer, the state stores, the components and the one route. It is checked against the source and the unit tests. The Tauri side it calls is described in [`app-backend.md`](app-backend.md), whose section 10 is the IPC contract this frontend implements. Sections 10.3 and 10.4 there are the reference for events and frames.
 
@@ -16,7 +16,7 @@ The app is a SvelteKit SPA with `ssr = false` and `adapter-static` (see [`src/ro
 
 | Path | Role |
 | --- | --- |
-| [`src/routes/`](../src/routes) | One folder per page: `devices`, `tracking`, `calibration` (`[item]`, whose bare address opens the first item) and `settings/[section]`. `+layout.svelte` owns startup (`state/startup.svelte.ts`) and the shell, and mounts the look-around overlay and the toasts. |
+| [`src/routes/`](../src/routes) | One folder per page: `devices`, `tracking`, `calibration` (`[item]`, whose bare address opens the first item) and `settings/[section]`. `+layout.svelte` owns startup (`state/startup.svelte.ts`) and the shell, and mounts the toasts, the automatic calibration overlay, the first run, the tutorial and the guide dialog. |
 | [`src/routes/+layout.ts`](../src/routes/+layout.ts) | `ssr = false`: SPA mode, no server rendering. |
 | [`src/app.html`](../src/app.html) | The SvelteKit HTML shell. |
 | [`src/lib/api/types.ts`](../src/lib/api/types.ts) | TypeScript mirrors of the Rust serde types, plus `NO_FAULTS`. |
@@ -33,7 +33,10 @@ The app is a SvelteKit SPA with `ssr = false` and `adapter-static` (see [`src/ro
 | [`src/lib/avatar/`](../src/lib/avatar) | The avatar preview: `mapping.ts` (values to a pose), `rig.ts` and `orbit.ts` (eye bones, shape keys, the mouse view), `scene.ts` (three.js), and `client.ts`, `protocol.ts` and `scene.worker.ts` around the drawing worker. |
 | [`src/lib/state/action.svelte.ts`](../src/lib/state/action.svelte.ts) | `Action`: pending and error state for one user action. |
 | [`src/lib/render.ts`](../src/lib/render.ts) | `grayToRgba`: expands grayscale pixels into a reused RGBA buffer. |
-| [`src/lib/components/`](../src/lib/components) | Components by area: `shell/`, `devices/`, `tracking/`, `calibration/`, `settings/` (section 6). |
+| [`src/lib/components/`](../src/lib/components) | Components by area: `shell/`, `devices/`, `tracking/`, `calibration/`, `settings/`, `tutorial/` (section 6). |
+| [`src/lib/tutorial/`](../src/lib/tutorial) | The tutorial without its looks: `steps.ts` (the steps and what finishes them), `bubbles.ts` (which instruction is next), `targets.ts` (the elements it can point at), `spotlight.ts` (the geometry of the highlight), `setup.ts` (the pages of the setup guide). |
+| [`src/lib/state/tutorial.svelte.ts`](../src/lib/state/tutorial.svelte.ts), [`firstRun.svelte.ts`](../src/lib/state/firstRun.svelte.ts), [`guide.svelte.ts`](../src/lib/state/guide.svelte.ts) | `tutorial`, `firstRun` and `guide`: where the user is with the tutorial, what covers the app before the safety notice is confirmed, and which guide is open. |
+| [`src/lib/guides.ts`](../src/lib/guides.ts), [`links.ts`](../src/lib/links.ts), [`notices.ts`](../src/lib/notices.ts) | The Markdown guides that ship with the app, links that open in the browser, and the licences of the included files. |
 | [`src/lib/ui/`](../src/lib/ui) | Shared primitives, listed in `design.md` section 6. |
 | [`src/lib/state/sim.svelte.ts`](../src/lib/state/sim.svelte.ts) | `sim`: the embedded simulator's key, address and faults, kept across pages. |
 | [`src/lib/state/calibration.svelte.ts`](../src/lib/state/calibration.svelte.ts) | `calibration`: layout, calibration, filter specs, the live snapshot, the running job, edits and watching (section 4.9). |
@@ -181,7 +184,7 @@ The `watchItem` helper in `components/calibration/watch.svelte.ts` watches an it
 
 > **Superseded since M6.** The sequence now lives in [`startup.svelte.ts`](../src/lib/state/startup.svelte.ts), is started by `+layout.svelte`, and shows a splash screen. The steps and their order below still hold; the Refresh button no longer exists, and `app.startupError` ends the start before any page renders.
 
-[`+page.svelte`](../src/routes/+page.svelte) runs the following in `onMount`. The order matters, and each step has a reason.
+The M6 page ran the following in `onMount`. The order matters, and each step has a reason.
 
 1. **Build info first.** `app.loadBuildInfo()` is the only command that works when the Rust client did not start. If the call itself fails, its message is shown and the page stops.
 2. **Startup-error gate.** If `buildInfo.startupError` is set, the page stops here. The banner and version show, and no other command is sent. Later the template hides every panel (`{#if app.startupError === null}`).
@@ -217,9 +220,18 @@ Components read the stores directly. The M6 panels (`StartupBanner`, `DevicesPan
   - Advanced renders `AdvancedPane`: every side stacked, each with a Range/Graph switch and one `AxisPanel` per axis with `FilterControls`, the range or the `CurveEditor`, and the clamp.
   - Simple and Advanced are separate. Simple holds nothing it does not show, so switching back asks first if the item has a graph fit, custom filter or changed clamp, then turns those off. `advancedSnapshot` keeps them in `advancedSnapshots` in the UI settings and `restoreEdits` brings them back on returning to Advanced; a range edited on Simple is kept. `advancedItems` remembers each item's switch. These helpers are in `state/calibration.ts`.
   - `FilterControls` builds the filter mode, strength and "Fine tune" from the parameter specs. It is shared with Settings.
-  - `CurveEditor` draws curves sampled by Rust (`sample_curve`); `curve-edit.ts` holds the pure point editing (insert, move, remove, nudge, minimum gap). `LookAroundOverlay` is mounted in the root layout and makes the rest of the app inert while the job runs.
+  - `CurveEditor` draws curves sampled by Rust (`sample_curve`); `curve-edit.ts` holds the pure point editing (insert, move, remove, nudge, minimum gap). `AutoCalibrateOverlay` is mounted in the root layout and makes the rest of the app inert while the job runs.
   - Settings > Calibration (`CalibrationSection`) holds the engine rate, the filter defaults and the gaze action durations. Settings > Developer shows the synthetic tracker rate and the engine tick time (`CalibrationEngineGroup`).
-- **Settings** (`routes/settings/[section]`, `components/settings/`). App-level only. `sections.ts` lists the slugs (General, Appearance, Calibration, Tracking, Developer); the route's `+page.ts` redirects an unknown one to General. General (`GeneralSection`) holds saving the camera settings to the device automatically and the SteamVR connection (`VrGroup`). Appearance applies the text size at once through `settings.preview` and saves it debounced. Developer always shows the **Developer mode** switch (`developerMode` in the UI settings, off by default); the bound addresses, the simulator, faults (presets in `faults.ts`, plus fine-tune sliders, sent debounced), the statistics table, the calibration engine group (with **Keep gaze runs**, `saveGazeRuns`, which writes the gaze run records only while developer mode is on too) and the 500-line log render only when it is on. The simulator and fault controls also need `buildInfo.embeddedSim`.
+- **Settings** (`routes/settings/[section]`, `components/settings/`). App-level only. `sections.ts` lists the slugs (General, Appearance, Calibration, Tracking, Developer, About); the route's `+page.ts` redirects an unknown one to General. General (`GeneralSection`) holds saving the camera settings to the device automatically, the SteamVR connection (`VrGroup`) and starting the tutorial again (`TutorialGroup`). Appearance applies the text size at once through `settings.preview` and saves it debounced. Developer always shows the **Developer mode** switch (`developerMode` in the UI settings, off by default); the bound addresses, the simulator, faults (presets in `faults.ts`, plus fine-tune sliders, sent debounced), the statistics table, the calibration engine group (with **Keep gaze runs**, `saveGazeRuns`, which writes the gaze run records only while developer mode is on too) and the 500-line log render only when it is on. The simulator and fault controls also need `buildInfo.embeddedSim`.
+- **First run** (`shell/FirstRun`, `state/firstRun.svelte.ts`). Covers the app until the safety notice is confirmed: `open` compares `safetyNotice` in the UI settings with `SAFETY_NOTICE_VERSION` in `guides.ts`, so raising that number shows the notice to everybody again. Someone new (no paired device, tutorial never started) is welcomed first, in the language of the PC, and goes on to the setup guide after confirming.
+- **Tutorial** (`components/tutorial/`, `state/tutorial.svelte.ts`, `lib/tutorial/`). What the user sees and why is in [`onboarding/PLAN.md`](onboarding/PLAN.md); how it looks is in `design.md` section 8.
+  - **State.** `tutorial`, `tutorialStep` and `tutorialMarks` in the UI settings keep the state, the step and how the steps left behind ended, so the tutorial goes on after a restart. The rest is in the store and not in the components, which a language change rebuilds. `opening` says which screen covers the app, and `instruction` what the highlight points at.
+  - **Steps.** `TUTORIAL_STEPS` lists each step with its page, what finishes it (`done`, a pure function of the client, tracking and calibration state) and its instructions (`bubbles`). `pickBubble` takes the first instruction whose target is on screen and whose `when` still holds, so nothing has to follow what the user pressed. Step ids are stored and must not change.
+  - **Targets.** An element registers with `{@attach tourTarget('captureStart')}` and leaves when it unmounts. To add an instruction: a name in `TourTarget`, the attachment on the element, and an entry in `steps.ts`.
+  - **Components.** `DeviceSetup` is the full-window guide with its pages in `setup/`. `StepScreen` opens a step, asks before stopping and checks SteamVR. `TourHighlight` draws the veil, the words and the arrow, with `PointerDemo` on the target. `StepRow` is the row of icons.
+  - **With dialogs.** The highlight lies over dialogs and leads through them. Its elements carry `data-tour-layer`, and `Dialog` ignores presses in it; without that, pressing Next would count as a press outside and close the crop popup.
+- **Guides** (`shell/GuideDialog`, `shell/GuideButton`, `guides.ts`, `links.ts`). `SAFETY.md` and `docs/guide/*.md` are imported with `?raw` and turned into HTML by `marked`. The HTML is not cleaned, so this is only for files of this repository. The dialog is mounted once in the layout, and `guide.open(id)` shows a document from anywhere. `externalLinks` opens links in the browser through `tauri-plugin-opener`, which allows only the addresses in the capability (app-backend.md section 11.4). A new guide needs both languages, and a new link its address there; `guides.test.ts` checks both.
+- **About** (`settings/AboutSection`, `NoticesDialog`, `LicenseText`). The version, the guides, `LICENSE`, and the files and libraries of others in the app (`included-files.json`), whose licence texts are fetched when one is opened. The notices of the crates and JavaScript packages are not in the app but in the installed `licenses/` folder (app-backend.md section 11.5).
 - **Firmware update and device information** (`state/update.ts`, `state/update.svelte.ts`, `components/settings/UpdateGroup`, `DeviceInfoGroup`, `updateText.ts`). Both are on the Firmware tab of Devices (`FirmwareTab`), without a developer gate, though the device information keeps its low-level rows for developer mode. The store lives outside the page, and the backend runs the update on its own task, so changing pages does not disturb it. The update group stays on the page through the restart, while there is no connection. **Update** needs capture exactly `stopped`. Warnings for the same build or an older release never block; two builds of one release cannot be ordered and get none. Success shows only on *confirmed*. How an update ended shows in a popup (`shell/UpdateResultDialog`), mounted in the layout so it appears on any page; closing it clears the phase. A cancel stays a line in the update group, since the user asked for it.
 - **Data encryption** (`state/encryption.ts`, `state/encryption.svelte.ts`, `components/settings/EncryptionGroup`). Off, Allowed and Always on the Wi-Fi and encryption tab of Devices (`NetworkTab`). While the control is disabled, its row says why (`policyBlock`). A raise applies at once and lowering asks first; the backend sets and saves the policy and what this PC requires, and replaces a connection that no longer fits. The form stays, disabled, while that happens and while a connection comes back by itself, so the tab keeps its scroll position. The store outside it keeps the result: a connection that did not come back shows on the page without one, and the next connection clears it. A row offers asking again when this PC stopped asking and the device would encrypt. A device that answers plaintext to a PC requiring encryption gets a notice and **Connect without encryption** in the detail header; `PairDialog` asks the same when pairing.
 - **Paired PCs** (`components/devices/SessionTable`), the stored sessions of the protocol. The Paired PCs tab of Devices (`SessionsTab`) shows them for the connected device: short id, last connection, a mark on this PC's row, and revoking one or all others. Forget is local to this PC and says so.
@@ -236,7 +248,7 @@ Components read the stores directly. The M6 panels (`StartupBanner`, `DevicesPan
 The path from a received frame to the screen is:
 
 1. The Tauri channel delivers an `ArrayBuffer`. `parseFrame` builds a `FrameMessage` whose pixels are a view into that buffer.
-2. `pushFrame` stores it as the stream's latest frame, marks it fresh, and ticks the meter.
+2. `pushFrame` stores it as the stream's latest frame, and marks it fresh.
 3. Each `CameraView` runs a `requestAnimationFrame` loop while mounted. Every tick calls its reader's `next()`. If nothing is fresh, the tick returns at once.
 4. For a new frame, `grayToRgba(frame.pixels, image.data)` writes RGBA in place. Each gray value is copied into R, G and B, and alpha is 255.
 5. `putImageData` draws the 224 x 224 image onto the canvas. Only then are `epoch` and `frameIndex` updated, so the caption shows the frame that is on screen.
@@ -247,14 +259,13 @@ The `ImageData` is created once per canvas mount, in the `$effect`, and reused f
 
 ### 8.1 Unit tests
 
-Seventeen test files cover the pure modules. Vitest picks them up from `src/**/*.test.ts` (`include` in [`vite.config.js`](../vite.config.js)). None of them needs a Tauri runtime: the frames test mocks `@tauri-apps/api/core`.
+The tests cover the pure modules and the stores. Vitest picks them up from `src/**/*.test.ts` (`include` in [`vite.config.js`](../vite.config.js)). None of them needs a Tauri runtime: the frames test mocks `@tauri-apps/api/core`.
 
 | File | Properties checked |
 | --- | --- |
 | [`src/lib/api/frames.test.ts`](../src/lib/api/frames.test.ts) | Header fields come from the documented offsets and byte order; pixels are a zero-copy view at offset 12 of the same buffer; a u64 above 2^53 stays exact; epoch uses all 16 bits; any size other than 50 188 bytes is rejected (four sizes). |
 | [`src/lib/render.test.ts`](../src/lib/render.test.ts) | Gray expands to opaque RGBA; only the source pixels are written, so a larger reused buffer keeps its other bytes; a too-small destination throws. |
 | [`src/lib/state/log.test.ts`](../src/lib/state/log.test.ts) | Lines keep arrival order below capacity; the oldest lines are dropped past capacity; the default capacity is 500; the input is not mutated. |
-| [`src/lib/state/rate.test.ts`](../src/lib/state/rate.test.ts) | The rate is events per second over the closed window; sampling starts a fresh window; a zero-length window gives 0. |
 | [`src/lib/state/reducer.test.ts`](../src/lib/state/reducer.test.ts) | Each event type changes only its own field; the log is bounded at 500 with the newest line last; JSON-shaped events parse into the typed values; `captureAvailability` disables everything when not connected and offers Start, Stop and Restart as in section 4.2. |
 
 The M8 additions, all pure:
@@ -301,7 +312,18 @@ The stores that talk to the backend are tested with the commands mocked:
 | `src/lib/state/settings.store.test.ts` | Settings are saved one after another with the newest values, a late answer never takes back a newer change, and a failed save does not stop the next. |
 | `src/lib/state/tracking.store.test.ts` | A failed action or poll shows its error, a calibration swap is announced once, and a poll that an action overtook is dropped. |
 
-`pnpm test` runs 407 test cases in 47 files.
+The onboarding work adds:
+
+| File | Properties checked |
+| --- | --- |
+| `src/lib/tutorial/{steps,bubbles,setup}.test.ts` | What finishes each step and what does not, the next step after skipped ones, which instruction is next (inside a dialog before the button behind it, camera after camera), and which devices the setup guide counts as found. |
+| `src/lib/tutorial/spotlight.test.ts` | The words stay in the window, off their target and off what else is lit while there is room; the arrow ends outside the target and never crosses the words. |
+| `src/lib/state/tutorial.store.test.ts` | The tutorial goes on after a restart, opens each step with its screen, changes the page only when the user starts, waits for SteamVR where a step needs it, and asks before it stops. |
+| `src/lib/state/firstRun.store.test.ts` | A new user is welcomed in the language of the PC and goes on to the setup guide, a PC in use sees only the notice, and a newer notice comes back. |
+| `src/lib/guides.test.ts` | The guides have the same parts, points and links in every language, and link only to what the app may open. The safety notice claims no compliance with a standard. |
+| `src/lib/notices.test.ts` | Every included file has a licence, an address and a text, and those of the DLLs equal what the build fetched. |
+
+`pnpm test` runs 521 test cases in 56 files.
 
 ### 8.2 Commands
 
@@ -312,6 +334,7 @@ Run these from the repository root. The scripts are in [`package.json`](../packa
 | `pnpm check` | `svelte-kit sync`, then `svelte-check` with `tsconfig.json` | Type and Svelte checks. `check:watch` keeps it running. |
 | `pnpm test` | `vitest run` | The test files in section 8.1. |
 | `pnpm build` | `vite build` | Static build into the adapter output. Tauri runs it before a release build. |
+| `pnpm notices` | `scripts/gen_notices.mjs` | Writes the licences of the crates and packages for an installer. `pnpm tauri build` runs it by itself. |
 | `pnpm format:check` | `prettier --check "src/**/*.{ts,svelte}"` | Formatting only. `pnpm format` writes the fixes. |
 
 Formatting follows [`.prettierrc`](../.prettierrc): four-space indent, no semicolons, single quotes, no trailing commas, `arrowParens: avoid`, print width 130, LF line endings, and the Svelte plugin for `.svelte` files.
@@ -324,7 +347,7 @@ The UI calls Tauri commands, so it must run inside the Tauri window. A plain bro
 - **With the embedded simulator:** `pnpm tauri:dev:sim`, which runs `tauri dev --features embedded-sim`. The controls appear, and the three `sim` commands are registered.
 
 - **Browser mock (dev only):** run `pnpm dev` and open http://localhost:1420/ in a browser. Outside Tauri the layout installs a fake backend from `src/lib/mock/` (three devices, live synthetic frames and stats, and a calibration backend that reads the default layout from `crates/calib/schema`; it is not part of production builds).
-- **Mock scenarios:** add `?mock=empty` (no devices), `?mock=fail` (the client did not start) or `?mock=slow` (every command delayed, to see the splash screen).
+- **Mock scenarios:** add `?mock=empty` (no devices), `?mock=fail` (the client did not start), `?mock=slow` (every command delayed, to see the splash screen), `?mock=first` (a new PC: no device until a search, LEDs off, SteamVR not running), `?mock=first-novr` (the same without SteamVR) or `?mock=notice` (a PC in use that has not confirmed the safety notice).
 
 A typical simulator session, from [`app-backend.md` section 10.6](app-backend.md#106-embedded-simulator-embedded-sim-feature):
 

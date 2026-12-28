@@ -2,12 +2,15 @@ import type { VrStatus, VrTest } from '../api/types'
 
 type Args = Record<string, unknown>
 
+/** How long the fake SteamVR takes to start. */
+const START_MS = 1500
+
 /**
- * SteamVR handlers. `?mock=novr` pretends SteamVR isn't installed; otherwise it is, and connecting always works, with a
- * typical eye distance.
+ * SteamVR handlers. Connecting always works, with a typical eye distance.
+ *
+ * @param installed Whether to pretend SteamVR is on this PC.
  */
-export function createVrHandlers(): Record<string, (args: Args) => unknown> {
-    const installed = new URLSearchParams(location.search).get('mock') !== 'novr'
+export function createVrHandlers(installed: boolean): Record<string, (args: Args) => unknown> {
     const status: VrStatus = {
         runtime: installed ? 'installed' : 'missing',
         hmdPresent: installed,
@@ -21,7 +24,9 @@ export function createVrHandlers(): Record<string, (args: Args) => unknown> {
 
     return {
         get_vr_status: () => ({ ...status }),
-        connect_vr: () => {
+        connect_vr: async () => {
+            await new Promise(resolve => setTimeout(resolve, START_MS))
+
             if (status.runtime === 'installed')
                 Object.assign(status, { connected: true, ipdMm: 63.5, error: null, autoConnect: true })
 

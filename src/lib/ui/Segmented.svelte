@@ -5,10 +5,12 @@
         value: string
         options: { value: string; label: string; disabled?: boolean }[]
         disabled?: boolean
+        /** `lg` goes with `Button`'s, on the screens whose text is as large. */
+        size?: 'md' | 'lg'
         'aria-label'?: string
     }
 
-    let { value = $bindable(), options, disabled = false, 'aria-label': label }: Props = $props()
+    let { value = $bindable(), options, disabled = false, size = 'md', 'aria-label': label }: Props = $props()
 </script>
 
 <!-- A single-choice group cannot be cleared: pressing the selected segment keeps it -->
@@ -17,7 +19,7 @@
     bind:value={() => value, v => v && (value = v)}
     aria-label={label}
     {disabled}
-    class="lt-segmented"
+    class={['lt-segmented', size === 'lg' && 'lt-segmented-lg']}
 >
     {#each options as option (option.value)}
         <ToggleGroup.Item value={option.value} disabled={option.disabled} class="lt-segment">{option.label}</ToggleGroup.Item>
@@ -35,6 +37,11 @@
         &[data-disabled] {
             opacity: 0.4;
         }
+    }
+
+    :global(.lt-segmented-lg .lt-segment) {
+        padding: var(--s-2) var(--s-6);
+        font-size: var(--fs-lg);
     }
 
     :global(.lt-segment) {

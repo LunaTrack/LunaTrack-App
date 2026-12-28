@@ -31,6 +31,12 @@ pub const SUPPORTED_PALETTES: [&str; 6] = [
     "rose-pine-dawn",
 ];
 
+/// Where the user is with the tutorial; the first is a user who never started it.
+pub const TUTORIAL_STATES: [&str; 4] = ["new", "running", "skipped", "done"];
+
+/// How a tutorial step the user left behind can have ended.
+pub const TUTORIAL_MARKS: [&str; 2] = ["done", "skipped"];
+
 /// Allowed width and height of a camera crop, in frame pixels. Past the frame's side
 /// the crop reaches outside the frame and shows the picture smaller.
 pub const CROP_SIDE_RANGE: (f32, f32) = (16.0, 448.0);
@@ -166,6 +172,19 @@ pub struct UiSettings {
 
     /// Groups of the calibration list that were left collapsed, by group id.
     pub collapsed_groups: Vec<String>,
+
+    /// Where the user is with the tutorial, one of [`TUTORIAL_STATES`].
+    pub tutorial: String,
+
+    /// The tutorial step to show. The steps are the UI's own, so any id is kept.
+    pub tutorial_step: String,
+
+    /// How each tutorial step left behind ended, by step id: one of [`TUTORIAL_MARKS`].
+    pub tutorial_marks: BTreeMap<String, String>,
+
+    /// Version of the safety notice the user confirmed; 0 before the first time. The UI
+    /// knows the current version and asks again when this one is older.
+    pub safety_notice: u32,
 }
 
 impl Default for UiSettings {
@@ -183,6 +202,10 @@ impl Default for UiSettings {
             advanced_items: Vec::new(),
             advanced_snapshots: BTreeMap::new(),
             collapsed_groups: Vec::new(),
+            tutorial: TUTORIAL_STATES[0].to_owned(),
+            tutorial_step: String::new(),
+            tutorial_marks: BTreeMap::new(),
+            safety_notice: 0,
         }
     }
 }
@@ -224,6 +247,13 @@ impl UiSettings {
         let mut seen = BTreeSet::new();
         self.collapsed_groups
             .retain(|group| seen.insert(group.clone()));
+
+        if !TUTORIAL_STATES.contains(&self.tutorial.as_str()) {
+            self.tutorial = Self::default().tutorial;
+        }
+
+        self.tutorial_marks
+            .retain(|_, mark| TUTORIAL_MARKS.contains(&mark.as_str()));
 
         self
     }

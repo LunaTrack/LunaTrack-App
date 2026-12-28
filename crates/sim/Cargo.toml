@@ -3,6 +3,7 @@ name = "sim"
 version = "0.1.0"
 edition = "2024"
 publish = false
+license.workspace = true
 description = "Fake ESP32-C5 (control v2 server plus camera data source) for testing the PC app before hardware exists"
 
 [lib]

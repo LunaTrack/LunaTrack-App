@@ -6,7 +6,7 @@
     "build": {
         "beforeDevCommand": "pnpm dev",
         "devUrl": "http://localhost:1420",
-        "beforeBuildCommand": "pnpm build",
+        "beforeBuildCommand": "pnpm notices && pnpm build",
         "frontendDist": "../build"
     },
     "app": {
@@ -31,6 +31,9 @@
     "bundle": {
         "active": true,
         "targets": "all",
+        "resources": {
+            "../LICENSE": "licenses/LunaTrack-LICENSE.txt"
+        },
         "icon": [
             "icons/32x32.png",
             "icons/128x128.png",

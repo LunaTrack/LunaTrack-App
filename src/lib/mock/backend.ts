@@ -14,8 +14,11 @@ import type {
     StatsView,
     UiSettings
 } from '../api/types'
+import { SAFETY_NOTICE_VERSION } from '../guides'
 import { DEFAULT_SETTINGS } from '../state/settings'
+import { CP } from '../components/settings/params'
 import { createCalibrationHandlers } from './calibration'
+import { createMockConfig } from './config'
 import { createRecordingHandlers } from './recording'
 import { createTrackingHandlers } from './tracking'
 import { createVrHandlers } from './vr'
@@ -71,38 +74,45 @@ const device = (patch: Partial<DeviceView> & Pick<DeviceView, 'deviceId' | 'name
 
 /**
  * Install a fake Tauri backend with a few canned devices. Scenarios, chosen by `?mock=`:
- * `empty` has no devices, `fail` is a client that did not start, `slow` delays every command.
+ * `empty` has no devices, `first` neither until a search finds a new tracker with its LEDs off, `fail` is a client that
+ * did not start, `slow` delays every command, `notice` has a paired device but nobody confirmed the safety notice yet.
+ * SteamVR is missing in `novr` and `first-novr`.
  *
  * @param scenario The query value, if any.
  */
 export function installBackend(scenario: string | null): void {
-    let devices: DeviceView[] =
-        scenario === 'empty'
-            ? []
-            : [
-                  device({
-                      deviceId: LUNA_ID,
-                      name: 'LunaTrack C5',
-                      addr: '192.168.4.21:4210',
-                      paired: true,
-                      connected: true,
-                      active: true
-                  }),
-                  device({ deviceId: DESK_ID, name: 'Desk C5', addr: '192.168.4.22:4210', paired: false }),
-                  device({ deviceId: SPARE_ID, name: 'Spare C5', addr: '192.168.4.23:4210', paired: true, active: true })
-              ]
+    const first = scenario === 'first' || scenario === 'first-novr'
+    const bare = scenario === 'empty' || first
+    const config = createMockConfig()
 
-    let session: SessionView =
-        scenario === 'empty'
-            ? { state: { kind: 'idle' }, deviceId: null, deviceName: null, encrypted: false }
-            : {
-                  state: { kind: 'connected', capture: 'running', epoch: 7 },
+    let devices: DeviceView[] = bare
+        ? []
+        : [
+              device({
                   deviceId: LUNA_ID,
-                  deviceName: 'LunaTrack C5',
-                  encrypted: true
-              }
+                  name: 'LunaTrack C5',
+                  addr: '192.168.4.21:4210',
+                  paired: true,
+                  connected: true,
+                  active: true
+              }),
+              device({ deviceId: DESK_ID, name: 'Desk C5', addr: '192.168.4.22:4210', paired: false }),
+              device({ deviceId: SPARE_ID, name: 'Spare C5', addr: '192.168.4.23:4210', paired: true, active: true })
+          ]
 
-    let settings: UiSettings = DEFAULT_SETTINGS
+    let session: SessionView = bare
+        ? { state: { kind: 'idle' }, deviceId: null, deviceName: null, encrypted: false }
+        : {
+              state: { kind: 'connected', capture: 'running', epoch: 7 },
+              deviceId: LUNA_ID,
+              deviceName: 'LunaTrack C5',
+              encrypted: true
+          }
+
+    let settings: UiSettings = {
+        ...DEFAULT_SETTINGS,
+        safetyNotice: first || scenario === 'notice' ? 0 : SAFETY_NOTICE_VERSION
+    }
     let maximized = false
     let channel: FrameChannel | null = null
     let landmarkChannel: LandmarkChannel | null = null
@@ -216,6 +226,11 @@ export function installBackend(scenario: string | null): void {
 
         probe: () => {
             log('info', 'Probe sent')
+
+            if (first && devices.length === 0) {
+                devices = [device({ deviceId: LUNA_ID, name: 'LunaTrack-1A2B', addr: '192.168.4.21:4210' })]
+            }
+
             publishDevices()
         },
         pair: args => {
@@ -294,9 +309,11 @@ export function installBackend(scenario: string | null): void {
         ...createCalibrationHandlers(),
         ...createTrackingHandlers(),
         ...createRecordingHandlers(),
-        ...createVrHandlers(),
+        ...createVrHandlers(scenario !== 'novr' && scenario !== 'first-novr'),
+        ...(first ? config.handlers : {}),
 
         'plugin:app|version': () => '0.1.0',
+        'plugin:opener|open_url': args => window.open(String(args.url), '_blank', 'noopener'),
         'plugin:window|is_maximized': () => maximized,
         'plugin:window|toggle_maximize': () => {
             maximized = !maximized
@@ -321,7 +338,12 @@ export function installBackend(scenario: string | null): void {
         if (!channel || !running) return
 
         frameIndex += 1
-        for (let stream = 0; stream < 3; stream++) channel.onmessage(renderFrame(stream, frameIndex, epoch))
+        for (let stream = 0; stream < 3; stream++) {
+            // A new tracker's pictures are dark until its LED is on, and washed out with too much of it
+            const light = first ? config.numeric(CP.LED_DUTY, stream) / 400 : 1
+
+            channel.onmessage(renderFrame(stream, frameIndex, epoch, light))
+        }
 
         // The eye cameras get an outline round their ellipse, as LEAP would place it on an uncropped picture
         // Now and then a frame shows what the quality gate refusing its gaze looks like.
@@ -365,8 +387,9 @@ function mockLandmarks(stream: number, index: number): [number, number][] {
  * @param stream Camera 0 to 2.
  * @param index Frame number; drives the motion.
  * @param epoch Capture epoch for the header.
+ * @param light How bright the scene is; 1 is right.
  */
-function renderFrame(stream: number, index: number, epoch: number): ArrayBuffer {
+function renderFrame(stream: number, index: number, epoch: number, light: number): ArrayBuffer {
     const buffer = new ArrayBuffer(FRAME_MESSAGE_BYTES)
 
     const view = new DataView(buffer)
@@ -382,7 +405,7 @@ function renderFrame(stream: number, index: number, epoch: number): ArrayBuffer 
             const distance = ((x - cx) / 38) ** 2 + ((y - cy) / 50) ** 2
             const face = distance < 1 ? 60 + 120 * (1 - distance) : 0
 
-            pixels[y * FRAME_SIDE + x] = Math.min(255, 30 + ((x + y) / (2 * FRAME_SIDE)) * 50 + face)
+            pixels[y * FRAME_SIDE + x] = Math.min(255, (30 + ((x + y) / (2 * FRAME_SIDE)) * 50 + face) * light)
         }
     }
 

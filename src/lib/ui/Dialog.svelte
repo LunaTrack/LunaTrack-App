@@ -13,18 +13,28 @@
         wide?: boolean
         /** As wide as its content, up to twice `wide` and more, for a form beside a large picture that sizes itself. Implies `wide`. */
         extraWide?: boolean
+        /** Over the tutorial and its screens, for what they lead to themselves. */
+        top?: boolean
     }
 
-    let { open = $bindable(), title, children, actions, wide = false, extraWide = false }: Props = $props()
+    let { open = $bindable(), title, children, actions, wide = false, extraWide = false, top = false }: Props = $props()
 
     const roomy = $derived(wide || extraWide)
+
+    /** The tutorial floats over dialogs and leads through them, so a press in it is not one outside the dialog. */
+    function keepOpenForTour(event: Event) {
+        if (event.target instanceof Element && event.target.closest('[data-tour-layer]')) event.preventDefault()
+    }
 </script>
 
 <Dialog.Root bind:open>
     <Dialog.Portal>
-        <Dialog.Overlay class="lt-overlay" />
+        <Dialog.Overlay class={['lt-overlay', top && 'lt-overlay-top']} />
 
-        <Dialog.Content class={['lt-dialog', roomy && 'lt-dialog-wide', extraWide && 'lt-dialog-extra-wide']}>
+        <Dialog.Content
+            class={['lt-dialog', roomy && 'lt-dialog-wide', extraWide && 'lt-dialog-extra-wide', top && 'lt-dialog-top']}
+            onInteractOutside={keepOpenForTour}
+        >
             <Dialog.Title class="lt-dialog-title">{title}</Dialog.Title>
 
             {#if roomy}
@@ -64,7 +74,8 @@
     :global(.lt-dialog) {
         position: fixed;
         z-index: 41;
-        top: 50%;
+        /* In the middle of what the tutorial's row of icons leaves of the window */
+        top: calc((100vh - var(--tour-room)) / 2);
         left: 50%;
         translate: -50% -50%;
         width: min(32rem, calc(100vw - 2 * var(--s-6)));
@@ -84,10 +95,19 @@
         }
     }
 
+    /* The tutorial reaches up to 55, and the automatic calibration starts at 60 */
+    :global(.lt-overlay-top) {
+        z-index: 56;
+    }
+
+    :global(.lt-dialog-top) {
+        z-index: 57;
+    }
+
     /* Wide enough for the largest crop area at normal text size */
     :global(.lt-dialog-wide) {
         width: min(46rem, calc(100vw - 2 * var(--s-6)));
-        max-height: calc(100vh - 2 * var(--s-6));
+        max-height: calc(100vh - var(--tour-room) - 2 * var(--s-6));
         grid-template-rows: auto minmax(0, 1fr);
         grid-template-columns: minmax(0, 1fr);
 

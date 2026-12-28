@@ -1,3 +1,4 @@
+import Info from '@lucide/svelte/icons/info'
 import Palette from '@lucide/svelte/icons/palette'
 import ScanEye from '@lucide/svelte/icons/scan-eye'
 import Settings2 from '@lucide/svelte/icons/settings-2'
@@ -19,7 +20,8 @@ export const SECTIONS: readonly Section[] = [
     { slug: 'appearance', icon: Palette, title: () => m.settings_appearance() },
     { slug: 'calibration', icon: SlidersHorizontal, title: () => m.settings_calibration() },
     { slug: 'tracking', icon: ScanEye, title: () => m.settings_tracking() },
-    { slug: 'developer', icon: Wrench, title: () => m.settings_developer() }
+    { slug: 'developer', icon: Wrench, title: () => m.settings_developer() },
+    { slug: 'about', icon: Info, title: () => m.settings_about() }
 ]
 
 /** The section a bare `/settings` opens, and the fallback for an unknown one. */
