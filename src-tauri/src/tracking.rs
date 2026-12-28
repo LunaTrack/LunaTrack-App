@@ -124,6 +124,10 @@ pub struct CalibrationSwapView {
 pub struct TrackingStateView {
     /// False when the app has no state folder, so nothing can be imported.
     pub usable: bool,
+
+    /// The user paused tracking: the models stay loaded but don't run. A slot's state
+    /// says nothing about it.
+    pub paused: bool,
     pub models: Vec<ModelEntry>,
     pub eye: SlotView,
     pub face: SlotView,
@@ -444,6 +448,14 @@ impl TrackingService {
         for (role, crop) in CameraRole::ALL.into_iter().zip(crops) {
             self.shared.tracker.set_crop(role, crop_of(crop));
         }
+    }
+
+    /// Pauses the models, or runs them again. Not saved, so the app always starts with
+    /// tracking on.
+    pub fn set_paused(&self, paused: bool) -> TrackingStateView {
+        self.shared.tracker.set_paused(paused);
+
+        self.state()
     }
 
     /// The source for the calibration engine, on the clock that starts at `zero`.
@@ -947,6 +959,7 @@ fn view(
 
     TrackingStateView {
         usable: store.is_some(),
+        paused: tracker.is_paused(),
         models: settings.models.clone(),
         eye,
         face,

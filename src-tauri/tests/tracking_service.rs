@@ -447,6 +447,35 @@ fn imported_face_model_runs_on_the_cpu() {
     service.shutdown();
 }
 
+// Pausing is reported beside a slot that still runs, and is over after a restart.
+#[test]
+fn pause_is_reported_and_not_saved() {
+    let folders = Folders::new();
+    let calibration = calibration_at(&folders);
+    let first = started(&folders);
+
+    first
+        .import(&fixture("face.onnx"), ModelKind::BabbleFace, &calibration)
+        .expect("import");
+    let state = wait_for(&first, |state| state["face"]["state"] == "running");
+    assert_eq!(state["paused"], false);
+
+    let paused = serde_json::to_value(first.set_paused(true)).expect("the state as JSON");
+    assert_eq!(paused["paused"], true);
+    assert_eq!(paused["face"]["state"], "running");
+    assert_eq!(
+        availability(&paused, "jaw_open", "center"),
+        Some("provided")
+    );
+
+    first.shutdown();
+
+    let second = started(&folders);
+    assert_eq!(json(&second)["paused"], false);
+
+    second.shutdown();
+}
+
 // A file of another type is refused with its message, and nothing in the state moves.
 #[test]
 fn wrong_type_import_leaves_the_state_unchanged() {
@@ -578,6 +607,7 @@ fn state_json_has_the_contract_names() {
         keys(&state),
         names(&[
             "usable",
+            "paused",
             "models",
             "eye",
             "face",
