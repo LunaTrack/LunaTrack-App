@@ -1,0 +1,12 @@
+The avatar in the calibration preview is based on the female model of
+"52blendshapes-for-VRoid-face" by hinzka, which is itself a changed VRoid
+Studio model:
+
+    https://github.com/hinzka/52blendshapes-for-VRoid-face
+
+Its author allows any use, commercial or not, as well as changes and
+redistribution, and asks for no credit. The author takes no responsibility for
+problems that come from using it.
+
+LunaTrack's version has another body and changed shape keys. Its file is
+marked CC0.

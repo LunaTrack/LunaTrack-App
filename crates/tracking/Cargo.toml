@@ -3,6 +3,7 @@ name = "tracking"
 version = "0.1.0"
 edition = "2024"
 publish = false
+license.workspace = true
 description = "Runs user-imported ONNX tracking models on decoded camera frames, independent of the UI"
 # Lets the app's build script read where the DLLs are, as DEP_LUNATRACK_ONNXRUNTIME_DIR.
 links = "lunatrack_onnxruntime"

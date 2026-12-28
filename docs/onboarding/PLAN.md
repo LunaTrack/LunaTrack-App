@@ -107,9 +107,20 @@ In the browser, `?mock=first` starts with the welcome and `?mock=notice` is a PC
 - Links open in the user's browser (`links.ts`, `tauri-plugin-opener`). The capability lists the few addresses that are
   allowed, and a test checks every link in the guides against it.
 
-**O6: notices and About.** The licences of everything that ships, collected by a script that fails on a licence not yet
-accepted; Settings > About with the version, the project licence, the safety notice, the guide and the notices;
-`LICENSE` (Apache-2.0).
+**O6: notices and About.** The licences of what others made, and the project's own.
+
+- The app only lists what is in it as a file or as a library of its own: the bundled DLLs, the WebView2 loader, the Rust
+  standard library, the fonts, the palettes and the preview avatar (`included-files.json`, `NoticesDialog.svelte`). Their
+  licence texts are in `static/licenses/` and beside the fonts. A test compares those of the DLLs with what the build fetched.
+- The crates and JavaScript packages are part of what is installed, so their licences have to come with it. `pnpm notices`
+  (`scripts/gen_notices.mjs`) writes them to `src-tauri/runtime/licenses/THIRD-PARTY-NOTICES.txt`, and the installer puts that
+  folder beside the app. `pnpm tauri build` runs it first, so the file is not committed and needs no update by hand.
+- Of a choice such as "MIT OR Apache-2.0" the file uses Apache-2.0, whose text is the same for everyone. For MIT it has the
+  terms once and each package's line of copyright. That brings it from 705 KB to 122 KB.
+- The script stops on a licence that is not on its list and on a package without a licence text, so that a person looks at
+  both. Texts that a package leaves out are in `scripts/notices/`.
+- Settings > About (`AboutSection.svelte`) shows the version, the three guides, the project's licence and the list above.
+- `LICENSE` is Apache-2.0 for "LunaTrack contributors", also in `package.json` and every crate.
 
 **O7: docs.** `frontend.md`, `design.md`, `app-backend.md` and the plans that mention this work.
 

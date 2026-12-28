@@ -2,6 +2,9 @@
 resolver = "3"
 members = ["src-tauri", "crates/protocol", "crates/codec", "crates/sim", "crates/client", "crates/calib", "crates/tracking", "crates/vr", "crates/hw-test-receiver"]
 
+[workspace.package]
+license = "Apache-2.0"
+
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
 [profile.release]
 codegen-units = 1

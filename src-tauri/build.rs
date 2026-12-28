@@ -12,7 +12,9 @@ const RUNTIME_FILES: [&str; 6] = [
 const OPENVR_FILES: [&str; 2] = ["openvr_api.dll", "openvr-LICENSE.txt"];
 
 /// Copies the files the `tracking` and `vr` crates fetched to where the config can
-/// name them without knowing the profile or the target folder.
+/// name them without knowing the profile or the target folder. The licences get a
+/// folder of their own, which is bundled whole: `pnpm notices` adds one more file to
+/// it for an installer.
 fn copy_runtime_files() {
     copy_files("DEP_LUNATRACK_ONNXRUNTIME_DIR", &RUNTIME_FILES);
     copy_files("DEP_LUNATRACK_OPENVR_DIR", &OPENVR_FILES);
@@ -29,10 +31,16 @@ fn copy_files(variable: &str, names: &[&str]) {
         std::path::Path::new("runtime"),
     );
 
-    std::fs::create_dir_all(destination).expect("cannot create src-tauri/runtime");
+    let licenses = destination.join("licenses");
+    std::fs::create_dir_all(&licenses).expect("cannot create src-tauri/runtime/licenses");
 
     for name in names {
-        let (from, to) = (source.join(name), destination.join(name));
+        let folder = if name.ends_with(".txt") {
+            &licenses
+        } else {
+            destination
+        };
+        let (from, to) = (source.join(name), folder.join(name));
 
         // Skipped when unchanged, so `tauri dev` has no new file time to react to.
         let size = |path: &std::path::Path| std::fs::metadata(path).map(|data| data.len()).ok();

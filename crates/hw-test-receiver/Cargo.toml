@@ -3,6 +3,7 @@ name = "hw-test-receiver"
 version = "0.1.0"
 edition = "2024"
 publish = false
+license.workspace = true
 description = "Board bring-up stage 7 receiver: checks and decodes the camera records the C5 hw-test firmware forwards, and saves frames as PNG"
 
 [dependencies]

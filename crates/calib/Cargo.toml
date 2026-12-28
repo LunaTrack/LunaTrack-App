@@ -3,6 +3,7 @@ name = "calib"
 version = "0.1.0"
 edition = "2024"
 publish = false
+license.workspace = true
 description = "Pure calibration pipeline (filter, center, map, clamp, L/R sync) for the PC app, independent of the UI and the device"
 
 [lib]

@@ -25,5 +25,5 @@ stage7_frames/
 *.onnx
 !/crates/tracking/tests/fixtures/*.onnx
 
-# ONNX Runtime and DirectML, copied here by src-tauri/build.rs for the bundle
+# The bundled DLLs and licences, put here by src-tauri/build.rs and `pnpm notices`
 /src-tauri/runtime/

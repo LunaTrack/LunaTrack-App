@@ -1,9 +1,11 @@
 [package]
 name = "lunatrack"
 version = "0.1.0"
-description = "A Tauri App"
-authors = ["you"]
+description = "Eye and face tracking for VRChat with the LunaTrack tracker"
+authors = ["LunaTrack contributors"]
+license.workspace = true
 edition = "2024"
+publish = false
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
