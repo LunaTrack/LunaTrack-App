@@ -248,6 +248,32 @@ fn confirmed_safety_notice_loads_back_and_starts_unconfirmed() {
 }
 
 #[test]
+fn update_checks_start_on_and_stay_off_once_turned_off() {
+    // Property: a file from before the update check existed gets the check and its popup,
+    // and each one the user turned off stays off after a restart.
+    let dir = TempDir::new("update_checks");
+    std::fs::write(dir.0.join("ui_settings.json"), r#"{ "locale": "ko" }"#).expect("writes");
+
+    let old = UiSettings::load(&dir.0);
+    assert!(old.check_updates);
+    assert!(old.update_popup);
+
+    let quiet = UiSettings {
+        update_popup: false,
+        ..old
+    };
+    quiet.save(&dir.0).expect("saves");
+    assert_eq!(UiSettings::load(&dir.0), quiet);
+
+    let off = UiSettings {
+        check_updates: false,
+        ..quiet
+    };
+    off.save(&dir.0).expect("saves");
+    assert_eq!(UiSettings::load(&dir.0), off);
+}
+
+#[test]
 fn pane_sizes_and_advanced_items_are_cleaned() {
     // Property: a size that cannot lay out a pane is dropped, and an item is
     // listed once, so the UI can toggle it by id.

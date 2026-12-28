@@ -3,6 +3,7 @@ import { mockIPC, mockWindows } from '@tauri-apps/api/mocks'
 import { version } from '../../../package.json'
 import { FRAME_HEADER_BYTES, FRAME_MESSAGE_BYTES, FRAME_SIDE } from '../api/frames'
 import { CLIENT_EVENT } from '../api/events'
+import { LATEST_RELEASE_API } from '../state/appUpdate'
 import type { LandmarksChange } from '../api/landmarks'
 import type {
     CaptureView,
@@ -76,7 +77,8 @@ const device = (patch: Partial<DeviceView> & Pick<DeviceView, 'deviceId' | 'name
  * Install a fake Tauri backend with a few canned devices. Scenarios, chosen by `?mock=`:
  * `empty` has no devices, `first` neither until a search finds a new tracker with its LEDs off, `fail` is a client that
  * did not start, `slow` delays every command, `notice` has a paired device but nobody confirmed the safety notice yet.
- * SteamVR is missing in `novr` and `first-novr`.
+ * SteamVR is missing in `novr` and `first-novr`. In `update` GitHub has a newer version of the app, and in `offline` it
+ * does not answer.
  *
  * @param scenario The query value, if any.
  */
@@ -312,7 +314,6 @@ export function installBackend(scenario: string | null): void {
         ...createVrHandlers(scenario !== 'novr' && scenario !== 'first-novr'),
         ...(first ? config.handlers : {}),
 
-        'plugin:app|version': () => '0.1.0',
         'plugin:opener|open_url': args => window.open(String(args.url), '_blank', 'noopener'),
         'plugin:window|is_maximized': () => maximized,
         'plugin:window|toggle_maximize': () => {
@@ -331,6 +332,16 @@ export function installBackend(scenario: string | null): void {
         { shouldMockEvents: true }
     )
     mockWindows('main')
+
+    // The check for a new version goes to GitHub and not through the backend, so it is answered here
+    const realFetch = window.fetch.bind(window)
+
+    window.fetch = async (input, init) => {
+        if (input !== LATEST_RELEASE_API) return realFetch(input, init)
+        if (scenario === 'offline') throw new TypeError('Failed to fetch')
+
+        return Response.json({ tag_name: scenario === 'update' ? 'v9.9.9' : `v${version}` })
+    }
 
     // Live data: frames while capture runs, statistics at 10 Hz
     setInterval(() => {

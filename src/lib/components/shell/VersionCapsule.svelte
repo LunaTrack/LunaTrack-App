@@ -1,50 +1,32 @@
 <script lang="ts">
     import CircleArrowUp from '@lucide/svelte/icons/circle-arrow-up'
-    import { getVersion } from '@tauri-apps/api/app'
-    import { onMount } from 'svelte'
+    import { openLink } from '$lib/links'
     import { m } from '$lib/paraglide/messages'
+    import { app } from '$lib/state/app.svelte'
+    import { RELEASE_PAGE } from '$lib/state/appUpdate'
+    import { appUpdate } from '$lib/state/appUpdate.svelte'
 
-    interface Props {
-        /** A newer app version exists; the capsule turns gold and gains an update icon. */
-        outOfDate?: boolean
-    }
-
-    // Not a button yet: the update check comes later, and with it a click that opens the release page.
-    let { outOfDate = false }: Props = $props()
-
-    let version = $state<string | null>(null)
-
-    // The version never changes while the app runs, so it is read once
-    onMount(() => {
-        let disposed = false
-
-        getVersion()
-            .then(value => {
-                if (!disposed) version = value
-            })
-            // Without a version there is nothing to show; the capsule simply stays absent
-            .catch(() => {})
-
-        return () => {
-            disposed = true
-        }
-    })
+    // The version the update check compares with. Without one there is nothing to show; the capsule simply stays absent.
+    const version = $derived(app.buildInfo?.version ?? null)
 </script>
 
 {#if version !== null}
-    <span
-        class="capsule"
-        class:out-of-date={outOfDate}
-        role="img"
-        aria-label={outOfDate ? m.app_version_update({ version }) : m.app_version({ version })}
-        data-tauri-drag-region
-    >
-        <span class="text num" data-tauri-drag-region>v{version}</span>
-
-        {#if outOfDate}
+    {#if appUpdate.newer !== null}
+        <button
+            type="button"
+            class="capsule out-of-date"
+            aria-label={m.app_version_update({ version })}
+            title={m.app_version_update({ version })}
+            onclick={() => openLink(RELEASE_PAGE)}
+        >
+            <span class="num">v{version}</span>
             <CircleArrowUp size="1em" aria-hidden="true" />
-        {/if}
-    </span>
+        </button>
+    {:else}
+        <span class="capsule" role="img" aria-label={m.app_version({ version })} data-tauri-drag-region>
+            <span class="num" data-tauri-drag-region>v{version}</span>
+        </span>
+    {/if}
 {/if}
 
 <style>
@@ -55,15 +37,22 @@
         align-items: center;
         gap: var(--s-1);
         padding: 1px var(--s-2);
+        border: 0;
         border-radius: var(--r-pill);
         background: color-mix(in oklab, var(--tone) 14%, transparent);
         color: var(--tone);
         font-size: var(--fs-xs);
         line-height: 1.4;
         white-space: nowrap;
+    }
 
-        &.out-of-date {
-            --tone: var(--star-deep);
+    .out-of-date {
+        --tone: var(--star-deep);
+
+        transition: background-color 120ms var(--ease);
+
+        &:hover {
+            background: color-mix(in oklab, var(--tone) 26%, transparent);
         }
     }
 </style>

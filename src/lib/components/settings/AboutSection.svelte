@@ -1,8 +1,11 @@
 <script lang="ts">
     import VersionCapsule from '$lib/components/shell/VersionCapsule.svelte'
     import { GUIDE_IDS, guideIn, type GuideId } from '$lib/guides'
+    import { openLink } from '$lib/links'
     import { logoOf, paletteOf } from '$lib/palettes'
     import { m } from '$lib/paraglide/messages'
+    import { RELEASE_PAGE } from '$lib/state/appUpdate'
+    import { appUpdate } from '$lib/state/appUpdate.svelte'
     import { guide } from '$lib/state/guide.svelte'
     import { settings } from '$lib/state/settings.svelte'
     import { Button, Dialog, Panel } from '$lib/ui'
@@ -24,6 +27,14 @@
     let noticesOpen = $state(false)
 
     const logo = $derived(logoOf(paletteOf(settings.value.palette)))
+
+    // Empty until a check has something to say
+    const updateText = $derived.by(() => {
+        if (appUpdate.newer !== null) return m.app_update_available({ version: appUpdate.newer })
+        if (appUpdate.checking || appUpdate.outcome === null) return ''
+
+        return appUpdate.outcome === 'latest' ? m.app_update_latest() : m.app_update_failed()
+    })
 </script>
 
 <!-- A row with a button that shows something to read -->
@@ -39,7 +50,7 @@
     <div class="app">
         <img src={logo} alt="" />
 
-        <div>
+        <div class="name">
             <div class="title">
                 <h2>{m.app_name()}</h2>
                 <VersionCapsule />
@@ -47,6 +58,14 @@
 
             <p>{m.about_tagline()}</p>
         </div>
+
+        <p class="update" role="status">{updateText}</p>
+
+        {#if appUpdate.newer !== null}
+            <Button variant="primary" onclick={() => openLink(RELEASE_PAGE)}>{m.app_update_open()}</Button>
+        {:else}
+            <Button busy={appUpdate.checking} onclick={() => appUpdate.checkNow()}>{m.app_update_check()}</Button>
+        {/if}
     </div>
 </Panel>
 
@@ -81,6 +100,17 @@
     img {
         width: 3.5rem;
         height: 3.5rem;
+    }
+
+    .name {
+        flex: 1;
+    }
+
+    .update {
+        max-width: 20rem;
+        font-size: var(--fs-sm);
+        text-align: right;
+        text-wrap: balance;
     }
 
     .title {

@@ -3,6 +3,7 @@
     import { onMount } from 'svelte'
     import { onNavigate } from '$app/navigation'
     import AutoCalibrateOverlay from '$lib/components/calibration/AutoCalibrateOverlay.svelte'
+    import AppUpdateDialog from '$lib/components/shell/AppUpdateDialog.svelte'
     import FirstRun from '$lib/components/shell/FirstRun.svelte'
     import GuideDialog from '$lib/components/shell/GuideDialog.svelte'
     import Rail from '$lib/components/shell/Rail.svelte'
@@ -114,6 +115,8 @@
         <AutoCalibrateOverlay />
 
         <UpdateResultDialog />
+
+        <AppUpdateDialog />
 
         <!-- Outside the shell, which they make inert in part, and which a calibration makes inert as a whole -->
         {#if !firstRun.open}

@@ -69,7 +69,7 @@ Settings → Appearance offers LunaTrack, Catppuccin Mocha and Macchiato, Gruvbo
 ## 5. Shell
 
 - **Title strip** (`TitleBar`): the window is frameless (`decorations: false`). A 36 px `--void` drag region with the logo, the name, the `VersionCapsule`, and our own minimize, maximize and close buttons. Close turns `--bad` on hover.
-- **Version capsule:** a pill with the app's version, green when it is the latest. An out-of-date state in gold with an update icon exists, but there is no update check behind it yet.
+- **Version capsule:** a pill with the app's version, green as long as no newer one is known. When GitHub has a newer release it is a gold button with an update icon, which opens the release page.
 - **Rail** (`Rail`): the four pages as 44 px rows of icon and label, the active one in `--moon-soft`, with the session card at the bottom. It is 184 px by default and 148 to 280 px when dragged. Dragging it below 108 px collapses it to 64 px, icons only, and dragging back expands it. There is no collapse button.
 - **Session card** (`SessionCard`): device name, state dot and text, fps, ping, and Start or Stop and Restart, so capture can be controlled from every page. Collapsed, it becomes a vertical capsule of the dot and round buttons.
 - **Panes** (`SplitPane`): rail, then a list column where the page has one, then the detail. Every divider is a 7 px drag handle with arrow keys, and each pane's size is remembered in the UI settings (`paneSizes`). A remembered size is clamped to today's limits when read.
@@ -154,4 +154,4 @@ The aim is to be understood at one glance. So these screens are louder than the 
 
 ## 10. Reviewing the UI without a device
 
-`pnpm dev`, then open `http://localhost:1420/` in a browser. Outside Tauri, a dev-only mock backend (`src/lib/mock/`) serves three devices, a running session and synthetic camera frames. The query strings `?mock=empty`, `?mock=fail` and `?mock=slow` show the empty, failed and slow startup states, `?mock=first` a new PC with the welcome and the tutorial (`?mock=first-novr` without SteamVR), and `?mock=notice` the safety notice alone. Production builds do not include the mock.
+`pnpm dev`, then open `http://localhost:1420/` in a browser. Outside Tauri, a dev-only mock backend (`src/lib/mock/`) serves three devices, a running session and synthetic camera frames. The query strings `?mock=empty`, `?mock=fail` and `?mock=slow` show the empty, failed and slow startup states, `?mock=first` a new PC with the welcome and the tutorial (`?mock=first-novr` without SteamVR), `?mock=notice` the safety notice alone, `?mock=update` a newer version of the app, and `?mock=offline` a check for one that fails. Production builds do not include the mock.
