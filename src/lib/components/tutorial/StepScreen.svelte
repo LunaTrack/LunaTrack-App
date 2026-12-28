@@ -1,5 +1,6 @@
 <script lang="ts">
     import { Dialog } from 'bits-ui'
+    import GuideButton from '$lib/components/shell/GuideButton.svelte'
     import { m } from '$lib/paraglide/messages'
     import { tutorial, type Opening } from '$lib/state/tutorial.svelte'
     import { vr } from '$lib/state/vr.svelte'
@@ -130,6 +131,10 @@
 
                         {#if step.note}
                             <p class="note"><Emphasis text={step.note()} /></p>
+                        {/if}
+
+                        {#if step.guide}
+                            <div class="guide"><GuideButton id={step.guide} variant="secondary" /></div>
                         {/if}
                     {/if}
                 </div>
@@ -286,6 +291,10 @@
             color: var(--star);
             font-weight: 700;
         }
+    }
+
+    .guide {
+        margin-top: var(--s-3);
     }
 
     .note {

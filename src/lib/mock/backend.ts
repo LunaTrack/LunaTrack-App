@@ -313,6 +313,7 @@ export function installBackend(scenario: string | null): void {
         ...(first ? config.handlers : {}),
 
         'plugin:app|version': () => '0.1.0',
+        'plugin:opener|open_url': args => window.open(String(args.url), '_blank', 'noopener'),
         'plugin:window|is_maximized': () => maximized,
         'plugin:window|toggle_maximize': () => {
             maximized = !maximized

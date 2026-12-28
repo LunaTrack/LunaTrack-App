@@ -1,0 +1,31 @@
+# VRCFaceTracking 설정 방법
+
+LunaTrack은 트래킹 데이터를 VRCFaceTracking으로 보내고, VRCFaceTracking이 VRChat의 아바타에 전달합니다. 그러려면 VRCFaceTracking에 Babble 모듈이 필요합니다.
+
+## 설정하기
+
+1. Steam에서 [VRCFaceTracking](https://store.steampowered.com/app/3329480/VRCFaceTracking/)을 설치하고 실행하세요.
+2. **Module Registry**에서 **VRCFT-Babble**을 고르고 **Install**을 누르세요.
+3. 아래 설명대로 모듈에서 눈을 켜세요.
+4. LunaTrack의 **설정 > 트래킹**에서 **OSC로 트래킹 데이터 전송**을 켜세요.
+
+## 눈 켜기
+
+모듈은 처음에 얼굴만 받습니다.
+
+1. VRCFaceTracking을 닫으세요.
+2. 파일 탐색기의 주소창에 이 주소를 붙여 넣고 Enter를 누르세요.
+
+    ```
+    %AppData%\VRCFaceTracking\CustomLibs\360b014b-b57b-450f-8f12-9904618ff370
+    ```
+
+3. `BabbleConfig.json`을 메모장으로 열어 `"IsEyeSupported": false`를 `"IsEyeSupported": true`로 바꾸고 저장하세요.
+4. VRCFaceTracking을 다시 실행하세요.
+
+## 데이터가 오지 않을 때
+
+- LunaTrack의 **주소**와 **포트**가 `BabbleConfig.json`과 같아야 합니다. 처음 값은 둘 다 127.0.0.1과 8888입니다.
+- 아바타가 얼굴 트래킹을 지원해야 하고, VRChat에서 OSC가 켜져 있어야 합니다. [VRCFaceTracking 문서](https://docs.vrcft.io/docs/intro/getting-started)를 참고하세요.
+
+모듈 4.0.0 버전으로 시험했습니다.

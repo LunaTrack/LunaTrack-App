@@ -25,6 +25,9 @@ export type TourTarget =
     | 'eyeKind'
     | 'eyeFile'
     | 'faceImport'
+    | 'eyeGuide'
+    | 'faceGuide'
+    | 'fileGuide'
     | `item:${string}`
     | `auto:${string}`
     | 'output'

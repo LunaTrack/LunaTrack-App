@@ -13,9 +13,11 @@
         wide?: boolean
         /** As wide as its content, up to twice `wide` and more, for a form beside a large picture that sizes itself. Implies `wide`. */
         extraWide?: boolean
+        /** Over the tutorial and its screens, for what they lead to themselves. */
+        top?: boolean
     }
 
-    let { open = $bindable(), title, children, actions, wide = false, extraWide = false }: Props = $props()
+    let { open = $bindable(), title, children, actions, wide = false, extraWide = false, top = false }: Props = $props()
 
     const roomy = $derived(wide || extraWide)
 
@@ -27,10 +29,10 @@
 
 <Dialog.Root bind:open>
     <Dialog.Portal>
-        <Dialog.Overlay class="lt-overlay" />
+        <Dialog.Overlay class={['lt-overlay', top && 'lt-overlay-top']} />
 
         <Dialog.Content
-            class={['lt-dialog', roomy && 'lt-dialog-wide', extraWide && 'lt-dialog-extra-wide']}
+            class={['lt-dialog', roomy && 'lt-dialog-wide', extraWide && 'lt-dialog-extra-wide', top && 'lt-dialog-top']}
             onInteractOutside={keepOpenForTour}
         >
             <Dialog.Title class="lt-dialog-title">{title}</Dialog.Title>
@@ -91,6 +93,15 @@
         &[data-state='closed'] {
             animation: pop-out 140ms var(--ease) forwards;
         }
+    }
+
+    /* The tutorial reaches up to 55, and the automatic calibration starts at 60 */
+    :global(.lt-overlay-top) {
+        z-index: 56;
+    }
+
+    :global(.lt-dialog-top) {
+        z-index: 57;
     }
 
     /* Wide enough for the largest crop area at normal text size */

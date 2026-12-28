@@ -1,5 +1,6 @@
 import type { JobKind, SessionView, StatsView, TrackingState, TutorialMark } from '../api/types'
 import { m } from '$lib/paraglide/messages'
+import type { GuideId } from '../guides'
 import { captureOf } from '../state/config'
 import { kindsOfSlot } from '../state/tracking'
 import type { Bubble, TourTarget } from './bubbles'
@@ -39,6 +40,8 @@ export interface TutorialStep {
     parts?: { count: number; done: (context: TutorialContext) => number }
     /** What else to know before it starts. */
     note?: () => string
+    /** What to read for it, such as where to get the files it needs. */
+    guide?: GuideId
     /** The app cannot tell whether it was done before the tutorial, so the user may say that it was. */
     already?: boolean
     /** Why the step needs SteamVR, and whether it still does. Without SteamVR the step can only be passed over. */
@@ -196,6 +199,7 @@ export const TUTORIAL_STEPS: readonly TutorialStep[] = [
         href: '/settings/tracking',
         label: () => m.tutorial_models(),
         text: () => m.tutorial_models_text(),
+        guide: 'models',
         // The face model may come later; the eyes are what the next step calibrates
         done: ({ tracking }) => tracking?.eye.state === 'running',
         bubbles: [
@@ -204,7 +208,7 @@ export const TUTORIAL_STEPS: readonly TutorialStep[] = [
                 gesture: 'press',
                 title: () => m.tour_eye_file_title(),
                 detail: () => m.tour_eye_file_detail(),
-                lit: ['eyeKind']
+                lit: ['eyeKind', 'fileGuide']
             },
             {
                 target: 'eyeModel',
@@ -217,6 +221,7 @@ export const TUTORIAL_STEPS: readonly TutorialStep[] = [
                 gesture: 'press',
                 title: () => m.tour_eye_import_title(),
                 detail: () => m.tour_eye_import_detail(),
+                lit: ['eyeGuide'],
                 when: context => !hasEyeModel(context)
             },
             {
@@ -224,6 +229,7 @@ export const TUTORIAL_STEPS: readonly TutorialStep[] = [
                 gesture: 'press',
                 title: () => m.tour_face_import_title(),
                 detail: () => m.tour_face_import_detail(),
+                lit: ['faceGuide'],
                 when: ({ tracking }) => tracking?.eye.state === 'running' && tracking.face.modelId === null,
                 extra: true
             }
@@ -276,6 +282,7 @@ export const TUTORIAL_STEPS: readonly TutorialStep[] = [
         // The switch and not what it sends, since nothing goes out while the models were skipped
         done: ({ tracking }) => tracking?.output.enabled === true,
         note: () => m.tutorial_output_note(),
+        guide: 'vrcft',
         bubbles: [
             {
                 target: 'output',

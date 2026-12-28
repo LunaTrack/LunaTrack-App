@@ -1,5 +1,6 @@
 <script lang="ts">
     import type { ModelInfo, ModelKind, Processor, SlotStats, SlotView, TrackingSlot } from '$lib/api/types'
+    import GuideButton from '$lib/components/shell/GuideButton.svelte'
     import { m } from '$lib/paraglide/messages'
     import { kindsOfSlot } from '$lib/state/tracking'
     import { tracking } from '$lib/state/tracking.svelte'
@@ -127,6 +128,8 @@
 
         <SettingRow label={m.track_import_row()}>
             {#snippet children()}
+                <GuideButton id="models" {@attach tourTarget(slot === 'eye' ? 'eyeGuide' : 'faceGuide')} />
+
                 <Button
                     disabled={!tracking.state?.usable}
                     onclick={openImport}
@@ -293,6 +296,8 @@
     <p class="notice">{m.track_import_licence()}</p>
 
     {#snippet actions()}
+        <div class="guide"><GuideButton id="models" {@attach slot === 'eye' && tourTarget('fileGuide')} /></div>
+
         <Button onclick={() => (importing = false)}>{m.common_cancel()}</Button>
         <Button variant="primary" onclick={chooseFile} {@attach slot === 'eye' && tourTarget('eyeFile')}>
             {m.track_import_choose()}
@@ -332,6 +337,11 @@
         margin-bottom: var(--s-3);
         font-size: var(--fs-sm);
         color: var(--ink-dim);
+    }
+
+    /* Apart from the buttons that end the dialog */
+    .guide {
+        margin-right: auto;
     }
 
     .notice {

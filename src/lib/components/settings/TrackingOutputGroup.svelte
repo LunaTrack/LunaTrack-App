@@ -1,6 +1,7 @@
 <script lang="ts">
     import { untrack } from 'svelte'
     import type { OutputSettings } from '$lib/api/types'
+    import GuideButton from '$lib/components/shell/GuideButton.svelte'
     import { m } from '$lib/paraglide/messages'
     import { settings } from '$lib/state/settings.svelte'
     import { tracking } from '$lib/state/tracking.svelte'
@@ -76,6 +77,8 @@
 
         <SettingRow label={m.track_output_enable()} hint={m.track_output_enable_hint()}>
             {#snippet children({ labelId })}
+                <GuideButton id="vrcft" />
+
                 <Switch
                     checked={output.enabled}
                     aria-labelledby={labelId}

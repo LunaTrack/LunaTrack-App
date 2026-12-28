@@ -92,12 +92,20 @@ which screen shows.
 - The notice is three pictures with a line or two each: the infrared LED near the eye, when to stop, and what not to change.
   **Read the full notice** opens `SAFETY.md` (`SAFETY.ko.md` in Korean) from the root of the repository in a dialog.
 - The confirmed version is stored in `safetyNotice`. Raising `SAFETY_NOTICE_VERSION` in `guides.ts` shows the notice again.
-- The notice has no links, so opening links in the browser comes with the model guide.
 
 In the browser, `?mock=first` starts with the welcome and `?mock=notice` is a PC in use that has not confirmed the notice.
 
-**O5: model guide.** `docs/guide/models.md` in both languages: the types that work, where to get them, their licences, how
-to import them, and the VRCFaceTracking module. Opened from the model settings and the tutorial.
+**O5: guides.** Two short documents in `docs/guide/`, in English and Korean, which the app shows as they are (`guides.ts`,
+`GuideDialog.svelte`).
+
+- `models.md`: the models that work, what each tracks, where to get it, how to import it, and its licence in short. The links
+  name a commit, so they open the versions the app was tested with. Both projects replace their files often, and a newer one
+  may not work.
+- `vrcfacetracking.md`: installing the module and turning on the eyes in it.
+- `GuideButton.svelte` opens them from Settings > Tracking, the import dialog and the tutorial's screens. While the tutorial
+  points at an import button, the one beside it stays usable.
+- Links open in the user's browser (`links.ts`, `tauri-plugin-opener`). The capability lists the few addresses that are
+  allowed, and a test checks every link in the guides against it.
 
 **O6: notices and About.** The licences of everything that ships, collected by a script that fails on a licence not yet
 accepted; Settings > About with the version, the project licence, the safety notice, the guide and the notices;

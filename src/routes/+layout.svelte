@@ -4,6 +4,7 @@
     import { onNavigate } from '$app/navigation'
     import AutoCalibrateOverlay from '$lib/components/calibration/AutoCalibrateOverlay.svelte'
     import FirstRun from '$lib/components/shell/FirstRun.svelte'
+    import GuideDialog from '$lib/components/shell/GuideDialog.svelte'
     import Rail from '$lib/components/shell/Rail.svelte'
     import Splash from '$lib/components/shell/Splash.svelte'
     import TitleBar from '$lib/components/shell/TitleBar.svelte'
@@ -124,6 +125,8 @@
 
             <StepScreen />
         {/if}
+
+        <GuideDialog />
     {/key}
 
     <!-- Reads its own texts anew, so choosing a language on it does not rebuild it -->

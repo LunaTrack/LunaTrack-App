@@ -1,14 +1,13 @@
 <script lang="ts">
     import { fade } from 'svelte/transition'
     import Emphasis from '$lib/components/tutorial/Emphasis.svelte'
-    import { safetyNotice } from '$lib/guides'
     import { reducedMotion } from '$lib/motion'
     import { logoOf, paletteOf } from '$lib/palettes'
     import { m } from '$lib/paraglide/messages'
     import { firstRun } from '$lib/state/firstRun.svelte'
+    import { guide } from '$lib/state/guide.svelte'
     import { settings } from '$lib/state/settings.svelte'
     import { Button, Segmented } from '$lib/ui'
-    import GuideDialog from './GuideDialog.svelte'
     import SafetyPicture from './SafetyPicture.svelte'
 
     /**
@@ -17,7 +16,7 @@
      */
     const words = $derived.by(() => {
         // Messages are not reactive themselves
-        const { locale } = settings.value
+        void settings.value.locale
 
         return {
             language: m.settings_language(),
@@ -34,12 +33,9 @@
             back: m.tutorial_back(),
             confirm: m.first_confirm(),
             medical: m.first_not_medical(),
-            full: m.first_full(),
-            notice: safetyNotice(locale)
+            full: m.first_full()
         }
     })
-
-    let reading = $state(false)
 
     let heading = $state<HTMLElement>()
 
@@ -111,14 +107,12 @@
 
                 <p class="foot">
                     {words.medical}
-                    <Button variant="quiet" onclick={() => (reading = true)}>{words.full}</Button>
+                    <Button variant="quiet" onclick={() => guide.open('safety')}>{words.full}</Button>
                 </p>
             </div>
         </div>
     {/if}
 </div>
-
-<GuideDialog bind:open={reading} guide={words.notice} />
 
 <style>
     /* Covers the app below the title strip, over the toasts (30) and the setup guide (32), and under dialogs (40) */
