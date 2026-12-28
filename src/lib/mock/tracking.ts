@@ -66,6 +66,7 @@ export function createTrackingHandlers(): Record<string, (args: Args) => unknown
     let models: ModelInfo[] = []
     let slots: Record<TrackingSlot, SlotView> = { eye: freshSlot(), face: freshSlot() }
     let cheekModelId: string | null = null
+    let paused = false
     let counter = 0
     let swap: CalibrationSwap = { count: 0, slot: null, restored: false }
     let output: OutputSettings = { enabled: false, host: '127.0.0.1', port: 8888, prefix: '' }
@@ -111,15 +112,18 @@ export function createTrackingHandlers(): Record<string, (args: Args) => unknown
             )
         )
 
-    /** The output sends only while it is on and a model runs; the fake sends at a fixed rate. */
+    /** The output sends only while it is on and a model runs, not paused; the fake sends at a fixed rate. */
     const outputStatusOf = (): OutputStatus => {
         const running = (['eye', 'face'] as TrackingSlot[]).some(slot => slots[slot].state === 'running')
 
-        return output.enabled && running ? { sending: true, rateHz: 60, error: null } : { sending: false, rateHz: 0, error: null }
+        return output.enabled && running && !paused
+            ? { sending: true, rateHz: 60, error: null }
+            : { sending: false, rateHz: 0, error: null }
     }
 
     const view = (): TrackingState => ({
         usable: true,
+        paused,
         models: [...models],
         eye: { ...slots.eye },
         face: { ...slots.face },
@@ -269,6 +273,11 @@ export function createTrackingHandlers(): Record<string, (args: Args) => unknown
                 cpuThreads,
                 provider: slots[slot].state === 'running' ? providerOf(processor) : null
             }
+
+            return view()
+        },
+        set_tracking_paused: args => {
+            paused = args.paused as boolean
 
             return view()
         },

@@ -69,6 +69,9 @@ struct Stream {
 struct Shared {
     streams: [Stream; 3],
 
+    /// While set, no frame is taken, so the workers rest with their models open.
+    paused: bool,
+
     /// Ends every wait when it changes, so a worker can get to its commands.
     wakes: u64,
 }
@@ -92,6 +95,7 @@ impl Default for FrameSlots {
         Self {
             shared: Mutex::new(Shared {
                 streams: [stream(), stream(), stream()],
+                paused: false,
                 wakes: 0,
             }),
             changed: Condvar::new(),
@@ -104,13 +108,18 @@ impl FrameSlots {
         self.shared.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Stores a frame that arrived just now, if a worker needs it.
+    /// Stores a frame that arrived just now, if a worker needs it and tracking isn't
+    /// paused.
     pub fn publish(&self, stream: u8, pixels: &Pixels, arrived: Instant) {
         let Some(role) = CameraRole::from_stream(stream) else {
             return;
         };
 
         let mut shared = self.lock();
+        if shared.paused {
+            return;
+        }
+
         let stream = &mut shared.streams[role.index()];
 
         if stream.wanted {
@@ -131,6 +140,25 @@ impl FrameSlots {
         }
     }
 
+    /// Stops taking frames, or takes them again. Pausing also forgets the frames that
+    /// are here, so every camera counts as missing at once and none is read late,
+    /// after the pause.
+    pub fn set_paused(&self, paused: bool) {
+        let mut shared = self.lock();
+
+        shared.paused = paused;
+        if paused {
+            for stream in &mut shared.streams {
+                stream.arrived = None;
+            }
+        }
+    }
+
+    /// Whether frames are held back.
+    pub fn is_paused(&self) -> bool {
+        self.lock().paused
+    }
+
     /// Sets the part of a camera's frames the model reads.
     pub fn set_crop(&self, role: CameraRole, crop: Crop) {
         self.lock().streams[role.index()].crop = crop;
@@ -145,9 +173,12 @@ impl FrameSlots {
     /// `timeout`, or until [`Self::wake`]. Returns whether there is one.
     pub fn wait_for_new(&self, roles: &[CameraRole], seen: &[u64; 3], timeout: Duration) -> bool {
         let newer = |shared: &Shared| {
-            roles
-                .iter()
-                .any(|role| shared.streams[role.index()].seq > seen[role.index()])
+            roles.iter().any(|role| {
+                let stream = &shared.streams[role.index()];
+
+                // A pause forgets a frame by its arrival; its number stays.
+                stream.arrived.is_some() && stream.seq > seen[role.index()]
+            })
         };
 
         let guard = self.lock();

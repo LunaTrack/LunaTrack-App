@@ -11,6 +11,7 @@ use tracking::frames::{CameraRole, FRAME_PIXELS, Pixels};
 use tracking::preprocess::Crop;
 use tracking::runtime::{self, Provider};
 use tracking::service::Tracker;
+use tracking::source::TrackingSource;
 use tracking::worker::{LoadRequest, SlotState};
 
 /// How long any wait may last before the test fails.
@@ -338,6 +339,112 @@ fn stale_eye_leaves_active_axes() {
 
             let active = source.active().expect("a mask");
             right.iter().all(|key| active.contains(key))
+        },
+        LIMIT,
+    ));
+
+    assert!(tracker.shutdown(Duration::from_secs(2)));
+}
+
+// A pause stops the runs and takes the axes away at once, while the model stays open.
+// Resuming goes on with the next frame, without the one that came before the pause.
+#[test]
+fn pause_stops_the_runs_and_keeps_the_model() {
+    let tracker = spawned();
+    tracker.load(request(ModelKind::BabbleFace, "face"));
+    assert!(wait_until(
+        || tracker.status(TrackingSlot::Face).state == SlotState::Running,
+        LIMIT
+    ));
+
+    let mut source = tracker.source(Instant::now());
+    let is_active = |source: &TrackingSource| {
+        source
+            .active()
+            .is_some_and(|active| active.contains(&jaw_open()))
+    };
+
+    assert!(wait_until(
+        || {
+            tracker.publish_frame(2, &with_pixel(4, 51));
+            source.drain(0.0);
+
+            is_active(&source)
+        },
+        LIMIT,
+    ));
+
+    tracker.set_paused(true);
+    source.drain(0.0);
+
+    assert!(tracker.is_paused());
+    assert!(!is_active(&source), "the axes stayed after the pause");
+
+    // A run that was under way may still end, so its result is let through first.
+    thread::sleep(Duration::from_millis(100));
+    source.drain(0.0);
+
+    let mut later = 0;
+    for _ in 0..30 {
+        tracker.publish_frame(2, &with_pixel(4, 51));
+        later += source.drain(0.0).len();
+        thread::sleep(Duration::from_millis(10));
+    }
+
+    assert_eq!(later, 0, "the model ran while paused");
+    assert_eq!(tracker.status(TrackingSlot::Face).state, SlotState::Running);
+
+    tracker.set_paused(false);
+
+    let mut values = Vec::new();
+    assert!(wait_until(
+        || {
+            tracker.publish_frame(2, &with_pixel(4, 102));
+            values.extend(
+                source
+                    .drain(0.0)
+                    .iter()
+                    .filter_map(|(_, frame)| frame.get(&jaw_open())),
+            );
+
+            !values.is_empty() && is_active(&source)
+        },
+        LIMIT,
+    ));
+    assert!(
+        values.iter().all(|value| (value - 0.4).abs() < 1e-3),
+        "a frame from before the resume was read: {values:?}"
+    );
+
+    assert!(tracker.shutdown(Duration::from_secs(2)));
+}
+
+// A model chosen during a pause opens, but doesn't run until tracking goes on.
+#[test]
+fn model_loaded_while_paused_waits() {
+    let tracker = spawned();
+    tracker.set_paused(true);
+    tracker.load(request(ModelKind::BabbleFace, "face"));
+    assert!(wait_until(
+        || tracker.status(TrackingSlot::Face).state == SlotState::Running,
+        LIMIT
+    ));
+
+    let mut source = tracker.source(Instant::now());
+    let mut results = 0;
+    for _ in 0..20 {
+        tracker.publish_frame(2, &with_pixel(4, 51));
+        results += source.drain(0.0).len();
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(results, 0, "the model ran while paused");
+
+    tracker.set_paused(false);
+    assert!(wait_until(
+        || {
+            tracker.publish_frame(2, &with_pixel(4, 51));
+
+            !source.drain(0.0).is_empty()
         },
         LIMIT,
     ));

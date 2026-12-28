@@ -1011,6 +1011,12 @@ pub async fn set_slot_options(
     .await
 }
 
+/// Pauses the tracking models, or runs them again. Everything else goes on.
+#[tauri::command]
+pub async fn set_tracking_paused(app: AppHandle, paused: bool) -> CommandResult<TrackingStateView> {
+    tracking_task(app, move |tracking, _| Ok(tracking.set_paused(paused))).await
+}
+
 /// Sets where calibrated values are sent over OSC, and whether they are.
 #[tauri::command]
 pub async fn set_output_settings(

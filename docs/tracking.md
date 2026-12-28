@@ -251,6 +251,20 @@ to 8 ms of error to a 40 ms cadence, about 20% noise in a filter's time step.
 A camera that delivers nothing for 250 ms counts as missing, and its axes leave the active
 mask. No event marks a stream stopping, and age also covers faults, exclusion and recovery.
 
+### Pausing
+
+**Pause tracking** on the Tracking page stops the models and nothing else: capture, the pictures,
+recording and the calibration stay as they are.
+
+- **How:** `FrameSlots` takes no frames while paused, so the threads rest as they do while capture
+  is stopped. Live frames and replayed ones are both held back.
+- **The models stay open,** so tracking goes on with the next frame, and they keep their memory. A
+  model chosen during a pause opens and waits.
+- **The axes go inactive at once,** as for a missing camera. The engine holds their last values, and
+  OSC sends nothing until tracking goes on, so an avatar keeps its last expression.
+- **What shows it:** `paused` in the tracking state. A slot's own state stays `running`.
+- **It isn't saved.** The app always starts with tracking on.
+
 ### Failures
 
 | What fails | What happens |

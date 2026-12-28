@@ -18,6 +18,7 @@ function stateWith(rows: [string, string, string, AxisAvailability][]): Tracking
 
     return {
         usable: true,
+        paused: false,
         models: [],
         eye: slot,
         face: slot,
@@ -92,6 +93,21 @@ describe('noDataReason', () => {
         ])
 
         expect(noDataReason(state, 'gaze', 'left', ['x', 'y'])).toBe('camera')
+    })
+
+    // Property: while tracking is paused, the pause explains a silent axis, not the camera; a missing model still comes
+    // first, since resuming would not help it.
+    it('names the pause instead of the camera', () => {
+        const state = {
+            ...stateWith([
+                ['gaze', 'left', 'x', 'provided'],
+                ['brow', 'left', 'amount', 'noModel']
+            ]),
+            paused: true
+        }
+
+        expect(noDataReason(state, 'gaze', 'left', ['x'])).toBe('paused')
+        expect(noDataReason(state, 'brow', 'left', ['amount'])).toBe('noModel')
     })
 
     // Property: a missing model outranks the other reasons, since it is the one the user can fix first.

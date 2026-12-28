@@ -82,7 +82,8 @@ impl Tracker {
     }
 
     /// Takes a decoded frame that just arrived. Cheap while no model needs it and
-    /// nothing records. While a replay runs, the models don't see it.
+    /// nothing records. While a replay runs or tracking is paused, the models don't
+    /// see it.
     pub fn publish_frame(&self, stream: u8, pixels: &Pixels) {
         let now = Instant::now();
 
@@ -93,6 +94,18 @@ impl Tracker {
         if !self.is_replaying() {
             self.frames.publish(stream, pixels, now);
         }
+    }
+
+    /// Stops running the models, or runs them again. They stay open, so tracking goes on
+    /// with the next frame. Recording isn't affected, and a replay plays on without
+    /// reaching the models.
+    pub fn set_paused(&self, paused: bool) {
+        self.frames.set_paused(paused);
+    }
+
+    /// Whether the models are paused.
+    pub fn is_paused(&self) -> bool {
+        self.frames.is_paused()
     }
 
     /// Sets the part of a camera's frames the model reads.

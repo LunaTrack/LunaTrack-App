@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { onMount } from 'svelte'
     import { goto } from '$app/navigation'
     import { restartCapture, startCapture, stopCapture } from '$lib/api/commands'
     import { m } from '$lib/paraglide/messages'
@@ -7,12 +8,16 @@
     import { captureAvailability } from '$lib/state/reducer'
     import { settings } from '$lib/state/settings.svelte'
     import { sessionSummary, statusLabel } from '$lib/state/status'
+    import { tracking } from '$lib/state/tracking.svelte'
     import { tourTarget } from '$lib/tutorial/targets'
     import { Badge, Button } from '$lib/ui'
 
     type Kind = 'start' | 'stop' | 'restart'
 
     const action = new Action()
+
+    // Apart from the capture actions, because pausing the models has nothing to do with capture
+    const pausing = new Action()
 
     // Which button's action is running, so only that one shows the spinner
     let running = $state<Kind | null>(null)
@@ -24,6 +29,13 @@
     // A recovering session still has its device, so the controls stay and the status says what is going on.
     const hasDevice = $derived(session?.kind === 'connected' || session?.kind === 'recovering')
     const epoch = $derived(session?.kind === 'connected' ? session.epoch : null)
+
+    // Without a model there is nothing to pause; the state is null until the first read
+    const hasModel = $derived(Boolean(tracking.state?.eye.modelId || tracking.state?.face.modelId))
+    const paused = $derived(tracking.state?.paused ?? false)
+
+    // The pause button needs the tracking state while the bar is on screen
+    onMount(() => tracking.watch())
 
     async function run(kind: Kind, fn: () => Promise<unknown>) {
         if (action.pending) return
@@ -77,8 +89,18 @@
         <Button size="sm" onclick={() => goto('/devices')}>{m.tracking_go_to_devices()}</Button>
     {/if}
 
-    <!-- Later: the button is here so its place is settled, but there is nothing behind it yet -->
-    <Button variant="quiet" disabled title={m.tracking_later_heading()}>{m.tracking_pause()}</Button>
+    <!-- Both labels share one place, so the buttons beside it stay where they are when it changes -->
+    <Button
+        variant={paused ? 'secondary' : 'quiet'}
+        busy={pausing.pending}
+        disabled={!paused && !hasModel}
+        onclick={() => pausing.runToast(() => tracking.setPaused(!paused))}
+    >
+        <span class="labels">
+            <span class:hidden={paused}>{m.tracking_pause()}</span>
+            <span class:hidden={!paused}>{m.tracking_resume()}</span>
+        </span>
+    </Button>
 </section>
 
 <style>
@@ -106,6 +128,18 @@
     /* Pushes the buttons to the end of the line, and wraps them below the state when the bar is narrow */
     .spacer {
         flex: 1;
+    }
+
+    .labels {
+        display: grid;
+
+        & > span {
+            grid-area: 1 / 1;
+        }
+    }
+
+    .hidden {
+        visibility: hidden;
     }
 
     .none {
