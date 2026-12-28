@@ -34,6 +34,7 @@ Do not go on until you have found the cause. See a doctor if your eyes do not fe
 
 - **If your board was built exactly from the schematic, do not wear it before its eye LED circuit is modified.** While the LEDs run below full brightness, short pulses of far more current than intended can flow through them.
 - If Q3 and Q4 (BSS138K), the switches of the eye LEDs, are still on the board, it has not been modified.
+- The modification is only complete with a 1.2 kΩ resistor in the LED wire of each eye camera board. The README of the hardware repository (LunaTrack-HDL) describes it.
 
 ### Please note
 
