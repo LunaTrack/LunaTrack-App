@@ -13,14 +13,14 @@ re-vendor.
 | `v2/control_golden_vectors.json` | `protocol/v2/control_golden_vectors.json` |
 | `v2/CONFIG_PARAMS.md` | `protocol/v2/CONFIG_PARAMS.md` |
 
-Source commit: `159d68c` (HDL `feature/connection-lifecycle`): the control v2
+Source commit: `4c75f95` (HDL `feature/connection-lifecycle`): the control v2
 amendment of 2026-10-25, the second amendment of 2026-10-27 (`LOG` parts,
 stored logs with `LOG_READ` and `LOG_DATA`, the log actions and `TEST_FAULT`)
 and the third amendment of 2026-10-31 (connection lifecycle: `DISCONNECT`,
 `TAKEOVER`, `IN_USE`, `CONNECTION_ENDING`).
 `v2/CONTROL_UDP.md` also carries the clarification of 2026-10-30 about cameras
 left out of capture (the `STATUS` camera bytes and `CAMERA_FAULT`), made in the
-HDL repository (`042bb15`), and the one about `REBOOT_AG32` (`784eda5`): answered
+HDL repository (`8c2eff5`), and the one about `REBOOT_AG32` (`bb6225e`): answered
 at once, with `AG32_REBOOTED` once the AG32 is up.
 
 Relative links inside the copied documents that point outside `protocol/v2/`

@@ -43,7 +43,7 @@ Existing contracts (hdl repo, which remains the protocol authority):
     - halfwords are rebuilt from `[lo,hi]` and read from bit 15 down; streams run continuously across records
 - Control types (`src/include/transport/transport_types.hpp`): STATUS 02, CONFIGURE 03, START 04, STOP 05, RESTART 06, ACK 80, NACK 81, EPOCH_STARTED 82.
 
-The old v1 PC crate (`git show be6df49^:pc/crates/facial-protocol/src/lib.rs` in hdl) has CRC-32 and a continuity tracker worth porting.
+The old v1 PC crate (`git show a2c38ff^:pc/crates/facial-protocol/src/lib.rs` in hdl) has CRC-32 and a continuity tracker worth porting.
 
 ## On CRC and security
 
