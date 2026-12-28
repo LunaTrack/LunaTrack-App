@@ -52,6 +52,8 @@
                 return sideName === null ? m.calib_no_data_no_model() : m.calib_no_data_no_model_side({ side: sideName })
             case 'notRunning':
                 return sideName === null ? m.calib_no_data_not_running() : m.calib_no_data_not_running_side({ side: sideName })
+            case 'paused':
+                return sideName === null ? m.calib_no_data_paused() : m.calib_no_data_paused_side({ side: sideName })
             case 'camera':
                 return sideName === null ? m.calib_no_data_camera() : m.calib_no_data_camera_side({ side: sideName })
             default:

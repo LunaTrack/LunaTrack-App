@@ -1,7 +1,7 @@
 import type { AxisAvailability, ModelKind, TrackingSlot, TrackingState } from '../api/types'
 
 /** Why an inactive axis gets no data, as the calibration pages word it. */
-export type NoDataReason = 'notProvided' | 'noModel' | 'notRunning' | 'camera'
+export type NoDataReason = 'notProvided' | 'noModel' | 'notRunning' | 'paused' | 'camera'
 
 /**
  * The availability of one axis of one side of an item.
@@ -20,8 +20,8 @@ export function availabilityOf(state: TrackingState | null, item: string, side: 
 
 /**
  * Why the given inactive axes of one side get no data. Several reasons at once are answered by the one that is
- * most useful to act on: no model, then a model that is not running, then a silent camera, and only then an axis no
- * model gives. A camera outranks "not provided" because something the model does give is missing.
+ * most useful to act on: no model, then a model that is not running, then paused tracking or a silent camera, and only
+ * then an axis no model gives. A camera outranks "not provided" because something the model does give is missing.
  *
  * @param state The tracking state, or null before it is loaded.
  * @param item Calibration item id.
@@ -39,7 +39,7 @@ export function noDataReason(state: TrackingState | null, item: string, side: st
     if (availabilities.length === 0) return null
     if (availabilities.some(availability => availability === 'noModel')) return 'noModel'
     if (availabilities.some(availability => availability === 'notRunning')) return 'notRunning'
-    if (availabilities.some(availability => availability === 'provided')) return 'camera'
+    if (availabilities.some(availability => availability === 'provided')) return state.paused ? 'paused' : 'camera'
 
     return 'notProvided'
 }

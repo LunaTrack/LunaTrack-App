@@ -853,6 +853,8 @@ export interface CalibrationSwap {
 export interface TrackingState {
     /** False when the app has no state folder; import is refused then. */
     usable: boolean
+    /** The user paused tracking: the models stay loaded but don't run. A slot's state says nothing about it. */
+    paused: boolean
     models: ModelInfo[]
     eye: SlotView
     face: SlotView

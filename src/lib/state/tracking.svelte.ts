@@ -7,6 +7,7 @@ import {
     selectModel,
     setOutputSettings,
     setSlotOptions,
+    setTrackingPaused,
     toError
 } from '../api/commands'
 import type { ModelKind, OutputSettings, Processor, TrackingSlot, TrackingState, TrackingStats } from '../api/types'
@@ -141,6 +142,16 @@ export class TrackingStore {
     }
 
     /**
+     * Keep the state an action brought, over any poll that began before it.
+     *
+     * @param next The state the action's command gave.
+     */
+    #keepAction(next: TrackingState): void {
+        this.#actionStates += 1
+        this.#setState(next)
+    }
+
+    /**
      * Run an action and keep its result. A failure becomes the error, shown by the slot it belongs to.
      *
      * @param slot The group the action is about, or null when it is not about one.
@@ -153,8 +164,7 @@ export class TrackingStore {
             // A cancelled dialog changes nothing, not even the error
             if (next === null) return
 
-            this.#actionStates += 1
-            this.#setState(next)
+            this.#keepAction(next)
             this.error = null
             this.errorSlot = null
             this.#pollFailed = false
@@ -212,6 +222,16 @@ export class TrackingStore {
      */
     setSlotOptions(slot: TrackingSlot, processor: Processor, cpuThreads: number): Promise<void> {
         return this.#run(slot, () => setSlotOptions(slot, processor, cpuThreads))
+    }
+
+    /**
+     * Pause the models, or run them again. Rejects on a failure, because the button is on the Tracking page, which
+     * shows no group for the store's error.
+     *
+     * @param paused Whether the models should rest.
+     */
+    async setPaused(paused: boolean): Promise<void> {
+        this.#keepAction(await setTrackingPaused(paused))
     }
 
     /**

@@ -1,5 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { getTrackingState, getTrackingStats, importModel, selectCheekModel, setOutputSettings } from '../api/commands'
+import {
+    getTrackingState,
+    getTrackingStats,
+    importModel,
+    selectCheekModel,
+    setOutputSettings,
+    setTrackingPaused
+} from '../api/commands'
 import type { OutputSettings, SlotStats, TrackingSlot, TrackingState, TrackingStats } from '../api/types'
 import { m } from '$lib/paraglide/messages'
 import { calibration } from './calibration.svelte'
@@ -12,7 +19,8 @@ vi.mock('../api/commands', async importActual => ({
     getTrackingStats: vi.fn(),
     importModel: vi.fn(),
     selectCheekModel: vi.fn(),
-    setOutputSettings: vi.fn()
+    setOutputSettings: vi.fn(),
+    setTrackingPaused: vi.fn()
 }))
 
 const slot = {
@@ -27,6 +35,7 @@ const slot = {
 
 const state: TrackingState = {
     usable: true,
+    paused: false,
     models: [],
     eye: slot,
     face: slot,
@@ -168,6 +177,36 @@ describe('TrackingStore actions', () => {
         expect(store.state).toBe(state)
         expect(store.error).toBeNull()
         expect(store.errorSlot).toBeNull()
+    })
+})
+
+describe('TrackingStore.setPaused', () => {
+    beforeEach(() => {
+        vi.mocked(setTrackingPaused).mockReset()
+    })
+
+    // Property: the wish reaches the backend, and its new state is kept.
+    it('sends the wish and takes the returned state', async () => {
+        const store = new TrackingStore()
+        const paused = { ...state, paused: true }
+
+        vi.mocked(setTrackingPaused).mockResolvedValueOnce(paused)
+        await store.setPaused(true)
+
+        expect(setTrackingPaused).toHaveBeenCalledWith(true)
+        expect(store.state).toBe(paused)
+    })
+
+    // Property: a failure reaches the caller and changes nothing in the store.
+    it('rejects on a failure', async () => {
+        const store = new TrackingStore()
+        store.state = state
+
+        vi.mocked(setTrackingPaused).mockRejectedValueOnce(new Error('no backend'))
+        await expect(store.setPaused(true)).rejects.toThrow('no backend')
+
+        expect(store.state).toBe(state)
+        expect(store.error).toBeNull()
     })
 })
 

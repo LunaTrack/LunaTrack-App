@@ -200,9 +200,13 @@
                     {#if view.state === 'loading'}
                         <p>{m.track_status_loading()}</p>
                     {:else if view.state === 'running'}
-                        <p>{view.provider === 'directMl' ? m.track_status_gpu() : m.track_status_cpu()}</p>
+                        {#if tracking.state?.paused}
+                            <p>{m.track_status_paused()}</p>
+                        {:else}
+                            <p>{view.provider === 'directMl' ? m.track_status_gpu() : m.track_status_cpu()}</p>
+                        {/if}
 
-                        {#if stats}
+                        {#if stats && !tracking.state?.paused}
                             <p class="num">
                                 {m.track_status_rate({ perSecond: stats.processedHz.toFixed(1), ms: frameMs.toFixed(1) })}
                             </p>
