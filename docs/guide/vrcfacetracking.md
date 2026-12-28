@@ -25,7 +25,7 @@ The module takes only the face at first.
 
 ## If nothing arrives
 
-- **Host** and **Port** in LunaTrack must be the same as in `BabbleConfig.json`. Both start with 127.0.0.1 and 8888.
+- **Host** and **Port** in LunaTrack must be the same as in `BabbleConfig.json`. They start as 127.0.0.1:8888.
 - Your avatar has to support face tracking, and OSC has to be on in VRChat. See the [VRCFaceTracking documentation](https://docs.vrcft.io/docs/intro/getting-started).
 
-Tested with version 4.0.0 of the module.
+The module was last tested in version 4.0.0.

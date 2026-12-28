@@ -25,7 +25,7 @@ LunaTrack은 트래킹 데이터를 VRCFaceTracking으로 보내고, VRCFaceTrac
 
 ## 데이터가 오지 않을 때
 
-- LunaTrack의 **주소**와 **포트**가 `BabbleConfig.json`과 같아야 합니다. 처음 값은 둘 다 127.0.0.1과 8888입니다.
+- LunaTrack의 **주소**와 **포트**가 `BabbleConfig.json`과 같아야 합니다. 초기값은 127.0.0.1:8888입니다.
 - 아바타가 얼굴 트래킹을 지원해야 하고, VRChat에서 OSC가 켜져 있어야 합니다. [VRCFaceTracking 문서](https://docs.vrcft.io/docs/intro/getting-started)를 참고하세요.
 
-모듈 4.0.0 버전으로 시험했습니다.
+마지막으로 테스트된 모듈 버전은 4.0.0입니다.

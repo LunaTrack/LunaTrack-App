@@ -41,6 +41,8 @@
     .text {
         display: grid;
         gap: var(--s-4);
+        /* Korean breaks between words, not inside them */
+        word-break: keep-all;
 
         /* The numbers say what the order of work is, so they stand out from the text */
         & :global(ol) {

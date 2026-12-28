@@ -1,4 +1,5 @@
 <script lang="ts">
+    import Emphasis from '$lib/components/tutorial/Emphasis.svelte'
     import { m } from '$lib/paraglide/messages'
     import GuideSheet from './GuideSheet.svelte'
     import Tracker from './Tracker.svelte'
@@ -20,7 +21,7 @@
     {/snippet}
 
     <ol>
-        <li><p>{m.setup_power_connect()}</p></li>
+        <li><p><Emphasis text={m.setup_power_connect()} /></p></li>
         <li><p>{m.setup_power_light()}</p></li>
     </ol>
 
