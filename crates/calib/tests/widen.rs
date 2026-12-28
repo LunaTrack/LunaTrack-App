@@ -7,7 +7,8 @@ use calib::{
     LidByGaze, RawFrame,
 };
 
-/// Eyelids from 0.1 closed to 0.5 open, unfiltered, with the default widen settings.
+/// Eyelids from 0.1 closed to 0.5 open, unfiltered, with the widen on and its default
+/// dead zone.
 fn calibration() -> Calibration {
     let layout = Layout::embedded();
     let mut calibration = Calibration::default();
@@ -16,6 +17,7 @@ fn calibration() -> Calibration {
         mode: FilterMode::None,
         tuning: FilterTuning::Strength { value: 0.5 },
     };
+    calibration.eye.widen = true;
     let mut calibration = calibration.resolve(&layout);
 
     for side in ["left", "right"] {

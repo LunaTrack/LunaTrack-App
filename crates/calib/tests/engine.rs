@@ -196,14 +196,14 @@ fn gaze_never_gets_lr_sync() {
 
     // Inside the divergence limits, so only the sync could change the values.
     calibration.items.get_mut("gaze").expect("gaze").lr_sync = 1.0;
-    engine.ingest(&gaze_frame(0.3, 0.1), 0.0, &calibration);
+    engine.ingest(&gaze_frame(0.3, 0.25), 0.0, &calibration);
 
     let out = engine.tick(0.0, &calibration);
     let (l, r) = (
         out.get(&key("gaze", "left", "x")).expect("l"),
         out.get(&key("gaze", "right", "x")).expect("r"),
     );
-    assert_eq!((l.final_value, r.final_value), (0.3, 0.1));
+    assert_eq!((l.final_value, r.final_value), (0.3, 0.25));
 }
 
 #[test]

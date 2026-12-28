@@ -36,9 +36,9 @@ export const DEFAULT_GLOBAL: Global = {
 export const DEFAULT_EYE: EyeSettings = {
     gazeMode: 'independent',
     dominantEye: 'left',
-    divergenceClamp: { enabled: true, maxConvergeX: 0.5, maxGapY: 0.15 },
+    divergenceClamp: { enabled: true, maxConvergeX: 0.1, maxGapY: 0.1 },
     gazeFullScaleDeg: 30,
-    widen: true,
+    widen: false,
     widenDeadZone: 0.25
 }
 

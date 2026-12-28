@@ -336,7 +336,7 @@ fn eye_and_divergence_values_are_brought_into_range() {
     let resolved = calibration.resolve(&Layout::embedded());
 
     assert_eq!(resolved.eye.divergence_clamp.max_converge_x, 2.0);
-    assert_eq!(resolved.eye.divergence_clamp.max_gap_y, 0.15);
+    assert_eq!(resolved.eye.divergence_clamp.max_gap_y, 0.1);
     assert_eq!(resolved.items["eyelid"].max_divergence.value, 0.05);
 
     calibration = Calibration::default();
@@ -355,15 +355,15 @@ fn eye_and_divergence_values_are_brought_into_range() {
 
 #[test]
 fn widen_settings_and_wide_level_load_repair_and_round_trip() {
-    // Property: an old file gets the widen on with a 25% dead zone and no wide level;
+    // Property: an old file gets the widen off with a 25% dead zone and no wide level;
     // the dead zone is kept in range, a non-finite wide level is dropped, a stored
     // widen params entry goes, and the names are the ones the frontend reads.
     let old: Calibration = serde_json::from_str(r#"{"eye":{"gazeMode":"fused"}}"#).expect("old");
-    assert!(old.eye.widen);
+    assert!(!old.eye.widen);
     assert_eq!(old.eye.widen_dead_zone, 0.25);
 
     let stored = serde_json::json!({
-        "eye": { "widen": false, "widenDeadZone": 2.0 },
+        "eye": { "widen": true, "widenDeadZone": 2.0 },
         "items": {
             "eyelid": {
                 "sides": {
@@ -377,14 +377,14 @@ fn widen_settings_and_wide_level_load_repair_and_round_trip() {
     let resolved = calibration.resolve(&Layout::embedded());
     let sides = &resolved.items["eyelid"].sides;
 
-    assert!(!resolved.eye.widen);
+    assert!(resolved.eye.widen);
     assert_eq!(resolved.eye.widen_dead_zone, 0.8);
     assert_eq!(sides["left"].wide, Some(0.66));
     assert!(!sides["left"].axes.contains_key("widen"));
     assert_eq!(sides["right"].wide, None);
 
     let json = serde_json::to_value(&resolved).expect("write");
-    assert_eq!(json["eye"]["widen"], false);
+    assert_eq!(json["eye"]["widen"], true);
     assert!(
         json["items"]["eyelid"]["sides"]["right"]
             .get("wide")
@@ -414,12 +414,16 @@ fn eye_settings_serialize_in_camel_case() {
 
     assert_eq!(json["eye"]["gazeMode"], "independent");
     assert_eq!(json["eye"]["dominantEye"], "left");
-    assert_eq!(json["eye"]["divergenceClamp"]["maxConvergeX"], 0.5);
-    // JSON numbers come back as f64, so the f32 default is compared with a tolerance.
+
+    // JSON numbers come back as f64, so the f32 defaults are compared with a tolerance.
+    let converge = json["eye"]["divergenceClamp"]["maxConvergeX"]
+        .as_f64()
+        .expect("number");
     let value = json["items"]["eyelid"]["maxDivergence"]["value"]
         .as_f64()
         .expect("number");
 
+    assert!((converge - 0.1).abs() < 1e-6);
     assert!((value - 0.3).abs() < 1e-6);
 }
 

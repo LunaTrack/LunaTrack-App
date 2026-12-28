@@ -366,8 +366,8 @@ impl Default for DivergenceClamp {
     fn default() -> Self {
         Self {
             enabled: true,
-            max_converge_x: 0.5,
-            max_gap_y: 0.15,
+            max_converge_x: 0.1,
+            max_gap_y: 0.1,
         }
     }
 }
@@ -418,7 +418,8 @@ pub struct EyeSettings {
     /// its dots with it.
     pub gaze_full_scale_deg: f32,
 
-    /// Whether the eyelids' widen is worked out and sent.
+    /// Whether the eyelids' widen is worked out and sent. Off by default until it is
+    /// detected in a more reliable way.
     pub widen: bool,
 
     /// Share of the open-to-wide span that gives no widen yet, so an open eye's small
@@ -433,7 +434,7 @@ impl Default for EyeSettings {
             dominant_eye: EyeSide::default(),
             divergence_clamp: DivergenceClamp::default(),
             gaze_full_scale_deg: 30.0,
-            widen: true,
+            widen: false,
             widen_dead_zone: 0.25,
         }
     }

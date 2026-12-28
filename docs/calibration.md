@@ -373,7 +373,7 @@ These limits and thresholds are estimates until they are tuned on recordings.
 
 VRCFaceTracking reads openness with open at 1 and a separate EyeWide, so the eyelid has a derived `widen` axis: how far the lid opens past its open level. Each openness sample goes to its side's widen too, as its ratio to the open level at the eye's gaze, `a / open(g)` (section 5.3, eyelid open level by gaze), so looking up doesn't read as widening and an eye held wide looking down still widens. A ratio doesn't depend on the closed level, which the openness' rescale pivots on, so a narrow or wrong range doesn't magnify it. The ratio goes through the openness' filter (whatever its map mode), and then the widen is `smoothstep(lo, wide)` of it, with `lo = 1 + deadZone · (wide − 1)`, where `wide` is the side's measured wide level over `open` (the openness range's upper end), or 1.15 without one (or with one below 1.05 times open). `lo` is raised to the side's `openCeiling` over `open` (how high a relaxed open eye read in the eyelid job), whatever the dead zone, and `wide` is then at least `lo + 0.03`. Both ends move up by `0.08 · max(0, r − 0.25)` at the eye's held gaze distance `r` (the lid model's gaze, as in section 5.3): the model misses more away from the middle, which read as widen in the corners. The step comes after the filter, so noise at the dead zone's end averages out instead of adding up to widen. It is clamped to 0..1; left/right sync blends it like the openness. It is active exactly when its openness is, and a source's own widen sample is ignored. The openness is unchanged and still ends at 1.
 
-`eye.widen` (default on) switches it; off, it stays 0. `eye.widenDeadZone` (default 0.25, 0 to 0.8) is the share of the open-to-wide span that gives no widen yet, so an open eye's small moves don't flicker it. Both apply to both eyes.
+`eye.widen` (default off, until it is detected in a more reliable way) switches it; off, it stays 0. `eye.widenDeadZone` (default 0.25, 0 to 0.8) is the share of the open-to-wide span that gives no widen yet, so an open eye's small moves don't flicker it. Both apply to both eyes.
 
 #### VR dot calibration
 
@@ -468,7 +468,7 @@ After L/R sync, a stage works on the two gazes and lids together. The plan is in
   were open. **Both closed** holds the last gaze. An inactive lid counts as open.
 - **Gaze mode** (`eye.gazeMode` in `calibration.json`): independent, fused (the mean) or dominant.
 - **Divergence clamp** (`eye.divergenceClamp`), in independent mode only: no turning outward, a cap
-  on turning in, and a cap on the vertical gap. +x is assumed to look to the user's right.
+  on turning in, and a cap on the vertical gap (both 0.1 by default). +x is assumed to look to the user's right.
 - **Gaze has no L/R sync**, whatever a layout says.
 - **Eye widen** (`eye.widen`, `eye.widenDeadZone`): section 5.3, eye widen.
 - **Max divergence** (`maxDivergence` per item with L/R sync): sync lets go at once when the sides

@@ -215,7 +215,7 @@ fn outward_turning_is_removed() {
 
 #[test]
 fn inward_turning_is_capped() {
-    // Property: the gap between the eyes in x never exceeds maxConvergeX (0.5). Both
+    // Property: the gap between the eyes in x never exceeds maxConvergeX (0.1). Both
     // eyes move toward their mean by the excess.
     let mut stage = EyeStage::default();
     let settings = EyeSettings::default();
@@ -226,12 +226,12 @@ fn inward_turning_is_capped() {
         &frame([[0.9, 0.0], [-0.1, 0.0]], [1.0, 1.0]),
     );
 
-    assert_gaze(out, [[0.65, 0.0], [0.15, 0.0]]);
+    assert_gaze(out, [[0.45, 0.0], [0.35, 0.0]]);
 }
 
 #[test]
 fn vertical_gap_is_capped() {
-    // Property: the vertical gap never exceeds maxGapY (0.15), in either direction.
+    // Property: the vertical gap never exceeds maxGapY (0.1), in either direction.
     let mut stage = EyeStage::default();
     let settings = EyeSettings::default();
 
@@ -241,7 +241,7 @@ fn vertical_gap_is_capped() {
         &frame([[0.0, 0.5], [0.0, -0.5]], [1.0, 1.0]),
     );
 
-    assert_gaze(out, [[0.0, 0.075], [0.0, -0.075]]);
+    assert_gaze(out, [[0.0, 0.05], [0.0, -0.05]]);
 }
 
 #[test]
@@ -432,13 +432,14 @@ fn reset_item_forgets_the_learned_offset() {
 }
 
 #[test]
-fn eye_settings_default_to_independent_and_clamped() {
-    // Property: the default settings are the ones the plan names.
+fn eye_settings_default_to_independent_clamped_and_no_widen() {
+    // Property: a fresh install keeps the eyes close together and sends no widen.
     let settings = EyeSettings::default();
 
     assert_eq!(settings.gaze_mode, GazeMode::Independent);
     assert_eq!(settings.dominant_eye, EyeSide::Left);
     assert!(settings.divergence_clamp.enabled);
-    assert_eq!(settings.divergence_clamp.max_converge_x, 0.5);
-    assert_eq!(settings.divergence_clamp.max_gap_y, 0.15);
+    assert_eq!(settings.divergence_clamp.max_converge_x, 0.1);
+    assert_eq!(settings.divergence_clamp.max_gap_y, 0.1);
+    assert!(!settings.widen);
 }

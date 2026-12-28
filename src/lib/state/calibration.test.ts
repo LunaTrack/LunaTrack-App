@@ -214,7 +214,7 @@ describe('defaults of the eyes and divergence', () => {
 
         // Settings saved before the widen existed get its defaults; a non-finite dead zone too.
         const { widen, widenDeadZone, ...old } = DEFAULT_EYE
-        expect(widen && widenDeadZone).toBeTruthy()
+        expect([widen, widenDeadZone]).toEqual([false, 0.25])
         expect(normalizeEye(old as EyeSettings)).toEqual(DEFAULT_EYE)
         expect(normalizeEye({ ...DEFAULT_EYE, widenDeadZone: Number.NaN }).widenDeadZone).toBe(0.25)
     })
