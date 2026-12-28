@@ -185,6 +185,12 @@ pub struct UiSettings {
     /// Version of the safety notice the user confirmed; 0 before the first time. The UI
     /// knows the current version and asks again when this one is older.
     pub safety_notice: u32,
+
+    /// Asks GitHub for a newer version of the app at the start and once a day.
+    pub check_updates: bool,
+
+    /// Shows a popup at the start when there is a newer version.
+    pub update_popup: bool,
 }
 
 impl Default for UiSettings {
@@ -206,6 +212,8 @@ impl Default for UiSettings {
             tutorial_step: String::new(),
             tutorial_marks: BTreeMap::new(),
             safety_notice: 0,
+            check_updates: true,
+            update_popup: true,
         }
     }
 }

@@ -37,7 +37,9 @@ export const DEFAULT_SETTINGS: UiSettings = {
     tutorial: 'new',
     tutorialStep: '',
     tutorialMarks: {},
-    safetyNotice: 0
+    safetyNotice: 0,
+    checkUpdates: true,
+    updatePopup: true
 }
 
 /**

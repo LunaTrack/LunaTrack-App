@@ -4,7 +4,7 @@ import { m } from './paraglide/messages'
 import { toasts } from './state/toast.svelte'
 
 /** Open an address in the user's browser. The app may only open those that its capability lists. */
-async function openLink(url: string): Promise<void> {
+export async function openLink(url: string): Promise<void> {
     try {
         await openUrl(url)
     } catch {

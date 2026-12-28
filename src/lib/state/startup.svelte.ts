@@ -4,6 +4,7 @@ import { toError } from '../api/commands'
 import { listenClientEvents, listenProfile } from '../api/events'
 import { subscribeFrames, unsubscribeFrames } from '../api/frames'
 import { app } from './app.svelte'
+import { appUpdate } from './appUpdate.svelte'
 import { client } from './client.svelte'
 import { firstRun } from './firstRun.svelte'
 import { pushFrame } from './frames.svelte'
@@ -68,6 +69,7 @@ class StartupStore {
     dispose(): void {
         this.disposed = true
         this.unlisten?.()
+        appUpdate.stop()
 
         // Best effort: the backend also forgets a channel whose webview is gone.
         if (this.subscribed) unsubscribeFrames().catch(() => {})
@@ -135,6 +137,9 @@ class StartupStore {
 
         firstRun.greetIn(navigator.language)
         this.done = true
+
+        // Not a step: the app never waits for the internet
+        void appUpdate.start()
     }
 }
 

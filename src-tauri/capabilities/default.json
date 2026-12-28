@@ -17,6 +17,7 @@
         {
             "identifier": "opener:allow-open-url",
             "allow": [
+                { "url": "https://github.com/LunaTrack/LunaTrack-App/releases/*" },
                 { "url": "https://github.com/EyeTrackVR/*" },
                 { "url": "https://github.com/Project-Babble/*" },
                 { "url": "https://docs.vrcft.io/*" },
