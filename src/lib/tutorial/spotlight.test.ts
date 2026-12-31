@@ -7,6 +7,7 @@ import {
     intersection,
     mergeRects,
     overlaps,
+    placeOnDark,
     placeWords,
     roomAround,
     type Point,
@@ -93,6 +94,25 @@ describe('placeWords', () => {
 
         for (const each of [save, ...lit]) expect(overlaps(place, each)).toBe(false)
         expect(arrowBetween(place, save)).not.toBeNull()
+    })
+
+    it('lights less of the page only where the words would lie on it otherwise', () => {
+        // The LED row of the crop window, with the stage on its left and the pictures above it, in a high and a low window.
+        const led = rect(739, 280, 436, 101)
+        const stage = rect(219, 0, 508, 345)
+        const pictures = rect(743, 0, 428, 280)
+        const choices = [[stage, pictures], [pictures]] as const
+        const at = (bottom: number) => placeOnDark(led, choices, [{ width: 562, height: 183 }], { ...area, top: 0, bottom })
+
+        expect(at(700).lit).toBe(choices[0])
+        expect(at(549).lit).toBe(choices[1])
+        for (const each of [led, pictures]) expect(overlaps(at(549).words, each)).toBe(false)
+    })
+
+    it('leaves everything lit where less of it would not help either', () => {
+        const choices = [[area], [rect(0, 36, 1400, 700)]] as const
+
+        expect(placeOnDark(rect(650, 700, 100, 40), choices, [size], area).lit).toBe(choices[0])
     })
 
     it('stays inside the window and off its target wherever that is', () => {

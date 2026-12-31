@@ -76,6 +76,15 @@ describe('pickBubble', () => {
         }
     })
 
+    it('keeps a live picture lit in a low window too, where less of the crop window can be', () => {
+        for (const read of [0, 1, 2]) {
+            const bubble = pick('cameras', CROP_ROW, {}, read)
+            const left = [bubble?.target, ...(bubble?.litLess ?? [])]
+
+            expect(left.some(target => target === 'cropStage' || target === 'cropModel')).toBe(true)
+        }
+    })
+
     it('gives the buttons under the picture from the crop on, when the user has met what they change', () => {
         const usable = [0, 1, 2].map(read => pick('cameras', CROP_ROW, {}, read)?.lit.includes('cropTools'))
 

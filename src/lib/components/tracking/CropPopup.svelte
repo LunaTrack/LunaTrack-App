@@ -854,28 +854,30 @@
 
             <div class="side-column">
                 <div class="compare" {@attach tourTarget('cropModel')}>
-                    <figure>
-                        <figcaption><Image size="1.1em" aria-hidden="true" />{m.config_crop_example()}</figcaption>
+                    <div class="pictures" {@attach tourTarget('cropPictures')}>
+                        <figure>
+                            <figcaption><Image size="1.1em" aria-hidden="true" />{m.config_crop_example()}</figcaption>
 
-                        <CropExample {camera} />
-                    </figure>
+                            <CropExample {camera} />
+                        </figure>
 
-                    <figure>
-                        <figcaption><Camera size="1.1em" aria-hidden="true" />{m.config_crop_live()}</figcaption>
+                        <figure>
+                            <figcaption><Camera size="1.1em" aria-hidden="true" />{m.config_crop_live()}</figcaption>
 
-                        <div class="model" data-palette={picturePalette}>
-                            <canvas
-                                bind:this={modelCanvas}
-                                width={FRAME_SIDE}
-                                height={FRAME_SIDE}
-                                class:hidden={!live}
-                                aria-label={m.config_crop_model_input()}
-                            ></canvas>
+                            <div class="model" data-palette={picturePalette}>
+                                <canvas
+                                    bind:this={modelCanvas}
+                                    width={FRAME_SIDE}
+                                    height={FRAME_SIDE}
+                                    class:hidden={!live}
+                                    aria-label={m.config_crop_model_input()}
+                                ></canvas>
 
-                            <!-- What the model found in it, so a crop that cuts the eye shows at once -->
-                            <LandmarkOverlay {camera} visible={live && settings.value.showLandmarks} />
-                        </div>
-                    </figure>
+                                <!-- What the model found in it, so a crop that cuts the eye shows at once -->
+                                <LandmarkOverlay {camera} visible={live && settings.value.showLandmarks} />
+                            </div>
+                        </figure>
+                    </div>
 
                     <ul class="checks">
                         {#each checks as check (check)}
@@ -1225,10 +1227,14 @@
         border-radius: 2px;
     }
 
-    .compare {
+    .compare,
+    .pictures {
         display: grid;
-        grid-template-columns: repeat(2, minmax(0, 1fr));
         gap: var(--s-3);
+    }
+
+    .pictures {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
     }
 
     figure {
@@ -1243,7 +1249,6 @@
     }
 
     .checks {
-        grid-column: 1 / -1;
         gap: var(--s-1);
 
         /* Rings, not check marks: these are what to look for, and nothing here knows whether it is so */

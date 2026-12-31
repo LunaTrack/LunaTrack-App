@@ -168,6 +168,25 @@ export function placeWords(target: Rect, lit: readonly Rect[], sizes: readonly S
     return place.words
 }
 
+/**
+ * Place the words where they lie on nothing lit, with less of the page lit if that is what it takes.
+ *
+ * @param target What the arrow points at.
+ * @param choices What else may be lit, the most first. The first is what it comes to where none of them leaves a place.
+ * @param sizes How large the words are at each width, the widest first.
+ * @param area The part of the window they may use.
+ */
+export function placeOnDark(
+    target: Rect,
+    choices: readonly [readonly Rect[], ...(readonly Rect[])[]],
+    sizes: readonly Size[],
+    area: Rect
+): { words: Rect; lit: readonly Rect[] } {
+    const places = choices.map(lit => ({ words: placeWords(target, lit, sizes, area), lit }))
+
+    return places.find(({ words, lit }) => ![target, ...lit].some(rect => overlaps(words, rect))) ?? places[0]
+}
+
 /** The best place with this much room for the arrow and beside what is lit, and whether the words cover something there. */
 function bestPlace(target: Rect, lit: readonly Rect[], sizes: readonly Size[], area: Rect, arrowRoom: number, litGap: number) {
     const around = grow(target, arrowRoom)

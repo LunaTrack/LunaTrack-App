@@ -51,7 +51,9 @@ the next step, and the row of icons turns it on again.
 - Each step lists its instructions (`steps.ts`), and `bubbles.ts` picks the first whose target is on screen and still has
   to be used. Elements register with `{@attach tourTarget('...')}` (`targets.ts`).
 - `TourHighlight.svelte` draws the veil, the line, the words and the arrow. The geometry is in `spotlight.ts`: the words go
-  near their target but, while there is room, not over anything lit, and the arrow gets as long as that takes.
+  near their target but, while there is room, not over anything lit, and the arrow gets as long as that takes. In a low window
+  an instruction may light less instead (`litLess`): the LED and the box keep the example and the live picture beside it, and
+  Save keeps the stage. Only where that does not help either do the words lie on something lit, with a dark ground.
 - The veil stays from one instruction to the next and under the screens in between, so the page never flashes up. Behind the
   words the page is blurred instead of shaded, which fits light palettes as well as dark ones. The blur grows in layers towards
   the words, so it has no visible edge, and stays off what is lit.
