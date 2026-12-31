@@ -176,6 +176,8 @@ export const TUTORIAL_STEPS: readonly TutorialStep[] = [
                 title: () => m.tour_camera_settings_title(),
                 detail: () => m.tour_camera_settings_detail(),
                 lit: CAMERAS.map((_, camera): TourTarget => `picture${camera}`),
+                // The one whose settings the panel shows then
+                litLess: ['picture0'],
                 when: allCropped,
                 extra: true
             }

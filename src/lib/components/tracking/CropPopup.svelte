@@ -1004,9 +1004,12 @@
         min-width: 0;
     }
 
-    /* As wide as the stage leaves it, so the two pictures are as large as they can be */
+    /*
+     * As wide as the stage leaves it, so the two pictures are as large as they can be. In a low window they give way, since
+     * the tutorial's words go under them.
+     */
     .side-column {
-        flex: 0 0 clamp(300px, calc(100vw - var(--stage) - 140px), 420px);
+        flex: 0 0 clamp(300px, min(calc(100vw - var(--stage) - 140px), calc((100vh - var(--tour-room)) * 0.68)), 420px);
         display: grid;
         gap: var(--s-3);
         align-content: start;

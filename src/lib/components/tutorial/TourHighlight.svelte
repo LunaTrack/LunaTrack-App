@@ -176,12 +176,7 @@
         const element = target
         if (!element) return
 
-        if (!comfortable(element)) {
-            // In a dialog no further than it takes, since what the target changes shows above it
-            const block = element.closest('.lt-dialog') ? 'nearest' : 'center'
-
-            element.scrollIntoView({ block, behavior: reducedMotion() ? 'auto' : 'smooth' })
-        }
+        reveal(element, reducedMotion() ? 'auto' : 'smooth')
 
         const header = headerHeight()
 
@@ -308,6 +303,13 @@
         return part
     }
 
+    function reveal(element: Element, behavior: ScrollBehavior) {
+        if (comfortable(element)) return
+
+        // In a dialog no further than it takes, since what the target changes shows above it
+        element.scrollIntoView({ block: element.closest('.lt-dialog') ? 'nearest' : 'center', behavior })
+    }
+
     /** Whether all of an element is in view, with room for the line around it. */
     function comfortable(element: Element): boolean {
         const { left, top, right, bottom } = element.getBoundingClientRect()
@@ -333,6 +335,11 @@
         if (!reducedMotion()) words?.animate({ scale: [1, 1.03, 1] }, { duration: 220, easing: 'ease-out' })
     }
 
+    /** A smaller window may leave the target out of view, and with it the words. */
+    function onResize() {
+        if (target) reveal(target, 'auto')
+    }
+
     /** Escape turns the highlight off, except in a dialog, which it closes. */
     function onKeydown(event: KeyboardEvent) {
         if (event.key !== 'Escape' || event.defaultPrevented || !drawing || dialogOpen()) return
@@ -341,7 +348,7 @@
     }
 </script>
 
-<svelte:window onkeydown={onKeydown} />
+<svelte:window onkeydown={onKeydown} onresize={onResize} />
 
 <!-- Only what is dark takes the pointer; it has holes where the page can be used -->
 <svg class="veil" class:dark aria-hidden="true" data-tour-layer>
