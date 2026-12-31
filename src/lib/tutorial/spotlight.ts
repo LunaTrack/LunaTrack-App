@@ -29,6 +29,9 @@ const LESS_ARROW_ROOM = [64, 42]
 /** Room between the words and anything else that is lit, in px. */
 const LIT_GAP = 28
 
+/** The same where nothing is free with that much: close beside what is lit is better than on it. */
+const LESS_LIT_GAP = 12
+
 /** Closest the words come to the edge of the window, in px. */
 const EDGE = 24
 
@@ -151,19 +154,24 @@ function gaps(a: Rect, b: Rect): Point {
  * @returns Where the words go. Without a free place it is where they cover least, and the target last of all.
  */
 export function placeWords(target: Rect, lit: readonly Rect[], sizes: readonly Size[], area: Rect): Rect {
-    const best = bestPlace(target, lit, sizes, area, ARROW_ROOM)
+    let place = { words: target, covers: true }
 
-    if (!best.covers) return best.words
+    for (const litGap of [LIT_GAP, LESS_LIT_GAP]) {
+        for (const arrowRoom of [ARROW_ROOM, ...LESS_ARROW_ROOM]) {
+            place = bestPlace(target, lit, sizes, area, arrowRoom, litGap)
 
-    const closer = LESS_ARROW_ROOM.map(room => bestPlace(target, lit, sizes, area, room)).find(place => !place.covers)
+            if (!place.covers) return place.words
+        }
+    }
 
-    return (closer ?? best).words
+    // The last one, which kept the least away, so it covers no more than it has to
+    return place.words
 }
 
-/** The best place with this much room for the arrow, and whether the words cover something there. */
-function bestPlace(target: Rect, lit: readonly Rect[], sizes: readonly Size[], area: Rect, arrowRoom: number) {
+/** The best place with this much room for the arrow and beside what is lit, and whether the words cover something there. */
+function bestPlace(target: Rect, lit: readonly Rect[], sizes: readonly Size[], area: Rect, arrowRoom: number, litGap: number) {
     const around = grow(target, arrowRoom)
-    const others = lit.map(rect => grow(rect, LIT_GAP))
+    const others = lit.map(rect => grow(rect, litGap))
 
     let best = { words: target, covers: true }
     let bestCost = Infinity

@@ -85,6 +85,16 @@ describe('placeWords', () => {
         expect(arrowBetween(place, row)).not.toBeNull()
     })
 
+    it('squeezes in beside what is lit rather than lying on it', () => {
+        // The crop window at Save, in a window with little room between the buttons under the picture and Save.
+        const save = rect(928, 595, 74, 54)
+        const lit = [rect(38, 66, 516, 390), rect(38, 456, 516, 138), rect(568, 66, 430, 320)]
+        const place = placeWords(save, lit, [{ width: 306, height: 160 }], { left: 0, top: 36, right: 1030, bottom: 696 })
+
+        for (const each of [save, ...lit]) expect(overlaps(place, each)).toBe(false)
+        expect(arrowBetween(place, save)).not.toBeNull()
+    })
+
     it('stays inside the window and off its target wherever that is', () => {
         for (let left = 0; left <= 1364; left += 44) {
             for (let top = 36; top <= 764; top += 52) {
