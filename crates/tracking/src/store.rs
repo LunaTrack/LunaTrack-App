@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::adapter::{self, ModelKind, TrackingSlot};
+use crate::leap;
 use crate::osc::OutputSettings;
 use crate::runtime::{ModelSession, Provider, RuntimeError, SessionOptions};
 
@@ -84,6 +85,19 @@ pub struct ModelEntry {
 
     /// Unix seconds.
     pub imported_at: u64,
+
+    /// The version of LunaTrack-LEAP this is, which the UI compares with the newest
+    /// release. `None` for every other model.
+    pub version: Option<String>,
+}
+
+/// A model file that passed the checks of [`read_model_file`].
+#[derive(Debug)]
+pub struct CheckedModel {
+    pub bytes: Vec<u8>,
+
+    /// See [`ModelEntry::version`].
+    pub version: Option<String>,
 }
 
 /// Where a slot's model runs.
@@ -196,7 +210,7 @@ pub struct TrackingSettings {
 /// [`MAX_MODEL_BYTES`] before reading a byte of it.
 ///
 /// Runs without the store's lock, because opening a model can take seconds.
-pub fn read_model_file(path: &Path, kind: ModelKind) -> Result<Vec<u8>, StoreError> {
+pub fn read_model_file(path: &Path, kind: ModelKind) -> Result<CheckedModel, StoreError> {
     let size = fs::metadata(path)
         .map_err(|error| io_error(&format!("cannot read {}", file_label(path)), &error))?
         .len();
@@ -226,7 +240,12 @@ pub fn read_model_file(path: &Path, kind: ModelKind) -> Result<Vec<u8>, StoreErr
     // This fails for a file of another type, and says what the file has instead.
     adapter::create(kind, &session).map_err(StoreError::Refused)?;
 
-    Ok(bytes)
+    let version = match kind {
+        ModelKind::EtvrLeap => leap::release_version(&session).map_err(StoreError::Refused)?,
+        ModelKind::EtvrNext | ModelKind::BabbleFace => None,
+    };
+
+    Ok(CheckedModel { bytes, version })
 }
 
 /// The imported models and the settings of both slots, saved in the state folder.
@@ -255,10 +274,10 @@ impl ModelStore {
         &self.settings
     }
 
-    /// Stores an imported model's bytes, and selects it if its slot is empty.
+    /// Stores an imported model, and selects it if its slot is empty.
     pub fn add(
         &mut self,
-        bytes: &[u8],
+        model: &CheckedModel,
         kind: ModelKind,
         file_name: &str,
     ) -> Result<ModelEntry, StoreError> {
@@ -266,7 +285,7 @@ impl ModelStore {
         let path = self.model_path(&id);
 
         // The file goes in before the settings name it, so a name never points at nothing.
-        write_atomic(&path, bytes)
+        write_atomic(&path, &model.bytes)
             .map_err(|error| io_error("cannot save the model file", &error))?;
 
         let entry = ModelEntry {
@@ -274,8 +293,9 @@ impl ModelStore {
             kind,
             name: unique_name(&self.settings.models, &file_stem(file_name)),
             file_name: file_label(Path::new(file_name)),
-            size_bytes: u64::try_from(bytes.len()).unwrap_or(u64::MAX),
+            size_bytes: u64::try_from(model.bytes.len()).unwrap_or(u64::MAX),
             imported_at: now_secs(),
+            version: model.version.clone(),
         };
 
         let mut next = self.settings.clone();

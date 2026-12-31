@@ -2,7 +2,7 @@
     import { m } from '$lib/paraglide/messages'
     import { profile } from '$lib/state/profile.svelte'
     import { Switch } from '$lib/ui'
-    import AppUpdateGroup from './AppUpdateGroup.svelte'
+    import ReleaseCheckGroup from './ReleaseCheckGroup.svelte'
     import SettingGroup from './SettingGroup.svelte'
     import SettingRow from './SettingRow.svelte'
     import TutorialGroup from './TutorialGroup.svelte'
@@ -25,6 +25,6 @@
 
 <VrGroup />
 
-<AppUpdateGroup />
+<ReleaseCheckGroup />
 
 <TutorialGroup />

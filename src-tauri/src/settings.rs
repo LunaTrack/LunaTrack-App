@@ -190,7 +190,8 @@ pub struct UiSettings {
     /// knows the current version and asks again when this one is older.
     pub safety_notice: u32,
 
-    /// Asks GitHub for a newer version of the app at the start and once a day.
+    /// Asks GitHub for newer versions of the app, the firmware and LunaTrack-LEAP at the
+    /// start and once a day.
     pub check_updates: bool,
 
     /// Shows a popup at the start when there is a newer version.

@@ -647,7 +647,15 @@ fn state_json_has_the_contract_names() {
     );
     assert_eq!(
         keys(&state["models"][0]),
-        names(&["id", "kind", "name", "fileName", "sizeBytes", "importedAt"])
+        names(&[
+            "id",
+            "kind",
+            "name",
+            "fileName",
+            "sizeBytes",
+            "importedAt",
+            "version",
+        ])
     );
     assert_eq!(
         keys(&state["axes"][0]),

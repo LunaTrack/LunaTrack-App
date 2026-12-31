@@ -4,11 +4,11 @@ import { toError } from '../api/commands'
 import { listenClientEvents, listenProfile } from '../api/events'
 import { subscribeFrames, unsubscribeFrames } from '../api/frames'
 import { app } from './app.svelte'
-import { appUpdate } from './appUpdate.svelte'
 import { client } from './client.svelte'
 import { firstRun } from './firstRun.svelte'
 import { pushFrame } from './frames.svelte'
 import { profile } from './profile.svelte'
+import { releases } from './releases.svelte'
 import { settings } from './settings.svelte'
 
 /** The startup steps in the order they run. */
@@ -69,7 +69,7 @@ class StartupStore {
     dispose(): void {
         this.disposed = true
         this.unlisten?.()
-        appUpdate.stop()
+        releases.stop()
 
         // Best effort: the backend also forgets a channel whose webview is gone.
         if (this.subscribed) unsubscribeFrames().catch(() => {})
@@ -102,8 +102,14 @@ class StartupStore {
             client.handle(event)
 
             if (event.type === 'device') onDeviceEvent(event.data)
-            if (event.type === 'session' && !wasConnected && event.data.state.kind === 'connected')
+            if (event.type !== 'session') return
+
+            const connected = event.data.state.kind === 'connected'
+
+            if (connected && !wasConnected) {
                 onReconnected(event.data.deviceId)
+                void releases.deviceConnected()
+            } else if (!connected && wasConnected) releases.deviceLost()
         })
         const offProfile = await listenProfile(view => profile.adopt(view))
         if (this.disposed) {
@@ -139,7 +145,7 @@ class StartupStore {
         this.done = true
 
         // Not a step: the app never waits for the internet
-        void appUpdate.start()
+        void releases.start()
     }
 }
 

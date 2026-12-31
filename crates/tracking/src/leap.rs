@@ -25,6 +25,9 @@ use crate::runtime::{ModelSession, RuntimeError};
 
 const WHAT: &str = "an ETVR LEAP model";
 
+/// What the metadata of a released LunaTrack-LEAP model gives as its name.
+const RELEASE_NAME: &str = "LunaTrack-LEAP";
+
 /// The model's input side.
 const SIDE: usize = 112;
 
@@ -64,6 +67,16 @@ pub struct LeapAdapter {
 
     /// One gate per eye, in the order of `eyes`.
     gates: Vec<Gate>,
+}
+
+/// The version of LunaTrack-LEAP that a file is. `None` for a LEAP model from elsewhere,
+/// and for one of ours that was never released.
+pub(crate) fn release_version(session: &ModelSession) -> Result<Option<String>, RuntimeError> {
+    if session.metadata("name")?.as_deref() != Some(RELEASE_NAME) {
+        return Ok(None);
+    }
+
+    session.metadata("version")
 }
 
 /// The eye aspect ratio: the mean of the two lid openings over the eye's width.

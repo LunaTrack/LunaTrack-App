@@ -3,21 +3,21 @@
     import { openLink } from '$lib/links'
     import { m } from '$lib/paraglide/messages'
     import { app } from '$lib/state/app.svelte'
-    import { RELEASE_PAGE } from '$lib/state/appUpdate'
-    import { appUpdate } from '$lib/state/appUpdate.svelte'
+    import { releasePage } from '$lib/state/releases'
+    import { releases } from '$lib/state/releases.svelte'
 
     // The version the update check compares with. Without one there is nothing to show; the capsule simply stays absent.
     const version = $derived(app.buildInfo?.version ?? null)
 </script>
 
 {#if version !== null}
-    {#if appUpdate.newer !== null}
+    {#if releases.newer.app !== null}
         <button
             type="button"
             class="capsule out-of-date"
             aria-label={m.app_version_update({ version })}
             title={m.app_version_update({ version })}
-            onclick={() => openLink(RELEASE_PAGE)}
+            onclick={() => openLink(releasePage('app'))}
         >
             <span class="num">v{version}</span>
             <CircleArrowUp size="1em" aria-hidden="true" />

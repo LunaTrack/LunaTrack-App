@@ -53,7 +53,7 @@ export interface UiSettings {
     tutorialMarks: Record<string, TutorialMark>
     /** Version of the safety notice the user confirmed; 0 before the first time. */
     safetyNotice: number
-    /** Ask GitHub for a newer version of the app at the start and once a day. */
+    /** Ask GitHub for newer versions of the app, the firmware and LunaTrack-LEAP at the start and once a day. */
     checkUpdates: boolean
     /** Show a popup at the start when there is a newer version. */
     updatePopup: boolean
@@ -820,6 +820,8 @@ export interface ModelInfo {
     sizeBytes: number
     /** Unix seconds. */
     importedAt: number
+    /** The version of LunaTrack-LEAP this is; null for every other model. */
+    version: string | null
 }
 
 /** One tracking slot as the backend reports it. */

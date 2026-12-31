@@ -88,6 +88,11 @@ export class TrackingStore {
         }
     }
 
+    /** Read the state once, for what needs it before any page that shows it. */
+    refresh(): Promise<void> {
+        return this.#poll()
+    }
+
     /**
      * Read the state and the statistics once, unless a read is still under way. A failure shows as the store's error,
      * until a read works again.
