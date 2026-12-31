@@ -18,4 +18,4 @@ thiserror = "2"
 
 [build-dependencies]
 sha2 = "0.11"
-ureq = { version = "3.5", default-features = false, features = ["native-tls"] }
+ureq = { version = "3.5", default-features = false, features = ["native-tls-no-default"] }

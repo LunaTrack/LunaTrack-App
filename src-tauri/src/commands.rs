@@ -34,6 +34,7 @@ use crate::calibration::{
 use crate::config::{
     ConfigDomain, ConfigError, ConfigItem, ConfigKey, ConfigParamSpecs, RestartResult,
 };
+use crate::leap_release::LeapReleases;
 use crate::profile::ProfileView;
 use crate::settings::UiSettings;
 use crate::state::AppState;
@@ -981,6 +982,15 @@ pub async fn import_model(
     .await?;
 
     Ok(Some(state))
+}
+
+/// Downloads the newest LunaTrack-LEAP release and makes it the eye model.
+#[tauri::command]
+pub async fn download_leap_model(app: AppHandle) -> CommandResult<TrackingStateView> {
+    tracking_task(app, |tracking, calibration| {
+        tracking.download_leap(&LeapReleases::default(), calibration)
+    })
+    .await
 }
 
 /// Forgets a stored model and clears the slot that ran it.

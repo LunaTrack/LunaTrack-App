@@ -82,6 +82,22 @@ export function isEncryptionRefusedError(message: string | null): boolean {
     return message?.startsWith('the device did not enable data encryption') ?? false
 }
 
+/**
+ * Whether a command error says that LunaTrack-LEAP has no release. Matches `ReleaseError::NoRelease`'s message
+ * (src-tauri/src/leap_release.rs); keep the two in sync.
+ */
+export function isNoReleaseError(message: string): boolean {
+    return message === 'there is no release yet'
+}
+
+/**
+ * Whether a command error says that a download got no answer. Matches the start of `ReleaseError::Unreachable`'s message
+ * (src-tauri/src/leap_release.rs); keep the two in sync.
+ */
+export function isUnreachableError(message: string): boolean {
+    return message.startsWith("GitHub can't be reached")
+}
+
 /** `invoke` with the rejection normalized to `Error`. */
 async function call<T>(command: string, args?: Record<string, unknown>): Promise<T> {
     try {
@@ -411,6 +427,9 @@ export const setVrTest = (test: VrTest) => call<VrStatus>('set_vr_test', { test 
  * @returns The new state, or null when the user cancelled the dialog.
  */
 export const importModel = (kind: ModelKind) => call<TrackingState | null>('import_model', { kind })
+
+/** Download the newest LunaTrack-LEAP and use it as the eye model. Takes as long as the download does. */
+export const downloadLeapModel = () => call<TrackingState>('download_leap_model')
 
 /** Remove an imported model; a slot that had it is left without a model. */
 export const removeModel = (id: string) => call<TrackingState>('remove_model', { id })

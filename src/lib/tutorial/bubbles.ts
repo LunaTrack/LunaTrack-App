@@ -21,6 +21,7 @@ export type TourTarget =
     | `picture${number}`
     | 'cameraSettings'
     | 'eyeModel'
+    | 'eyeDownload'
     | 'eyeImport'
     | 'eyeKind'
     | 'eyeFile'

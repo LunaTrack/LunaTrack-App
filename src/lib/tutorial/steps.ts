@@ -206,11 +206,11 @@ export const TUTORIAL_STEPS: readonly TutorialStep[] = [
                 when: context => hasEyeModel(context) && context.tracking?.eye.modelId === null
             },
             {
-                target: 'eyeImport',
+                target: 'eyeDownload',
                 gesture: 'press',
-                title: () => m.tour_eye_import_title(),
-                detail: () => m.tour_eye_import_detail(),
-                lit: ['eyeGuide'],
+                title: () => m.tour_eye_download_title(),
+                detail: () => m.tour_eye_download_detail(),
+                lit: ['eyeGuide', 'eyeImport'],
                 when: context => !hasEyeModel(context)
             },
             {

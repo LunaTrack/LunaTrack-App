@@ -1,16 +1,16 @@
 # Model guide
 
-LunaTrack itself does not include any tracking models. Download them yourself and import them: one for the eyes and one for the face.
+LunaTrack itself does not include any tracking models. You need one for the eyes and one for the face. LunaTrack downloads LunaTrack-LEAP for you; download the others yourself and import them.
 
 ## Eyes
 
 | Model                            | Tracks                               | Download                      |
 | -------------------------------- | ------------------------------------ | ----------------------------- |
-| **LunaTrack-LEAP** (recommended) | Gaze, eyelids                        | Not released yet              |
+| **LunaTrack-LEAP** (recommended) | Gaze, eyelids                        | In LunaTrack, see below       |
 | ETVR LEAP                        | Gaze, eyelids                        | [pfld-sim.onnx][leap]         |
 | ETVR NEXT                        | Gaze, eyelids, eyebrows, eye squeeze | [NEXT_ETVR_122626.onnx][next] |
 
-LunaTrack-LEAP is ETVR LEAP, trained further on pictures from LunaTrack's cameras. Until it is released, use ETVR LEAP.
+LunaTrack-LEAP is ETVR LEAP, trained further on pictures from LunaTrack's cameras.
 
 ETVR NEXT is not recommended. The app can import it, but it does not track the pupils accurately in the pictures of LunaTrack's cameras. When you import a NEXT model, choose **NEXT** as the type.
 
@@ -25,6 +25,12 @@ The 240 px model does not detect a puff of only one cheek well, but overall it s
 
 Babble's newest face model, released on 27 December 2026, is not recommended. It still does not detect a puff of only one cheek, and it tracks less accurately in the pictures of LunaTrack's cameras.
 
+## Download LunaTrack-LEAP
+
+Open **Settings > Tracking** and press **Download** under **Eye tracking**. LunaTrack then uses the model right away. This needs an internet connection, which the tracker's own Wi-Fi does not have.
+
+When a newer version comes out, LunaTrack offers it in the same place. You can also get the file from the [release page][lunatrack-leap] and import it.
+
 ## Import a model
 
 1. Open the link and press the download button at the top right of the file (**Download raw file**).
@@ -35,13 +41,14 @@ The links open the versions that were last checked with LunaTrack. Newer files f
 
 ## Licence
 
-The models of EyeTrackVR and Project Babble are under the [Babble Software Distribution License][licence]. In short:
+LunaTrack-LEAP and the models of EyeTrackVR and Project Babble are under the [Babble Software Distribution License][licence]. In short:
 
 - You may use them for non-commercial purposes only.
 - You may not sell them, or use them with hardware or services that cost money.
 
 This is only a summary. What counts is the licence itself.
 
+[lunatrack-leap]: https://github.com/LunaTrack/LunaTrack-LEAP/releases/latest
 [leap]: https://github.com/EyeTrackVR/EyeTrackVR/blob/5f30f86a2bee466b18c81ba87415d8a4ec6a33f1/eyetrackapp/assets/models/pfld-sim.onnx
 [next]: https://github.com/EyeTrackVR/EyeTrackVR/blob/6e4ee983c34940592a9546dfd9250fdb379c9967/eyetrackapp/assets/models/NEXT_ETVR_122626.onnx
 [babble-240]: https://github.com/Project-Babble/Baballonia/blob/afc560c7076974f6ba90b7cd730233f9a1ab4e03/src/Baballonia/faceModel.onnx

@@ -291,7 +291,8 @@ LUNATRACK_MODEL_DIR="<babble folder>;<etvr folder>" cargo test -p tracking --tes
 
 ## Imported models
 
-Users import ONNX files and say which type each one is. The app ships and downloads none.
+Users import ONNX files and say which type each one is. The app ships none, and downloads only
+LunaTrack-LEAP, when the user asks for it.
 
 - **Checks at import:** the size comes first, up to 64 MB, from the file's metadata before
   reading it. Then the file is opened on the CPU, and its type's adapter checks its shape and
@@ -306,6 +307,22 @@ Users import ONNX files and say which type each one is. The app ships and downlo
   thread, so the state shows `loading` and then `running` or `failed`.
 - **Automatic processor:** it uses the CPU until T7 adds measuring.
 - **A missing stored file** shows as a failed slot with a message.
+
+### Downloading LunaTrack-LEAP
+
+`download_leap_model` gets the newest release from GitHub and makes it the eye model, whatever the
+slot had before ([`leap_release.rs`](../src-tauri/src/leap_release.rs)). It's the only place where
+the Rust side goes online. The page can't do it, since GitHub's file server refuses other pages.
+
+- **The release** needs exactly one `.onnx` file, whose address must be in the LunaTrack-LEAP
+  repository. Its name becomes the model's name, so it should contain the version.
+- **The file** must have the size limit of an import, match the SHA-256 that GitHub gives for it,
+  pass the checks of an import as LEAP, and hold the version of the release's tag. A file with
+  another version is refused, or the app would offer the same release again and again.
+- **A stored version** is only selected, without a download.
+- **Failures** store nothing. The UI has its own texts for "no release yet" and "no connection",
+  which it knows by the start of the message, and shows the message for the rest.
+- **Time limits:** 15 s for the answer about the release and 3 min for the file.
 
 ## Calibration per model type
 

@@ -10,6 +10,7 @@ pub mod calibration;
 pub mod commands;
 pub mod config;
 pub mod frames;
+pub mod leap_release;
 pub mod profile;
 #[cfg(feature = "runtime-selftest")]
 mod runtime_selftest;
@@ -352,6 +353,7 @@ pub fn run() {
         commands::get_tracking_state,
         commands::get_tracking_stats,
         commands::import_model,
+        commands::download_leap_model,
         commands::remove_model,
         commands::select_model,
         commands::select_cheek_model,
@@ -435,6 +437,7 @@ pub fn run() {
         commands::get_tracking_state,
         commands::get_tracking_stats,
         commands::import_model,
+        commands::download_leap_model,
         commands::remove_model,
         commands::select_model,
         commands::select_cheek_model,

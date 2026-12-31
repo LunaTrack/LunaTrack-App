@@ -28,6 +28,9 @@
     const selected = $derived<ModelInfo | null>(models.find(model => model.id === view?.modelId) ?? null)
     const stats = $derived<SlotStats | null>(tracking.stats ? tracking.stats[slot] : null)
 
+    // Only a released LunaTrack-LEAP has a version. With one there, the list above offers it, and a newer one has its own row.
+    const offerLeap = $derived(slot === 'eye' && models.every(model => model.version === null))
+
     // Frame time is the three stages the frame passes through, in the order they run
     const frameMs = $derived(stats ? stats.prepare.meanMs + stats.run.meanMs + stats.adapter.meanMs : 0)
 
@@ -143,6 +146,24 @@
 
         {#if slot === 'eye' && releases.newer.leap !== null}
             <div class="setting" transition:reveal><ReleaseRow product="leap" /></div>
+        {/if}
+
+        {#if offerLeap}
+            <div class="setting" transition:reveal>
+                <SettingRow label={m.track_leap()} hint={m.track_leap_hint()}>
+                    {#snippet children()}
+                        <!-- The tutorial stops pointing at it once it is pressed -->
+                        <Button
+                            busy={tracking.downloading}
+                            disabled={!tracking.state?.usable}
+                            onclick={() => tracking.downloadLeap()}
+                            {@attach !tracking.downloading && tourTarget('eyeDownload')}
+                        >
+                            {m.track_leap_download()}
+                        </Button>
+                    {/snippet}
+                </SettingRow>
+            </div>
         {/if}
 
         <SettingRow label={m.track_import_row()}>
