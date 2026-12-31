@@ -1,8 +1,11 @@
 //! Calibrations guided in the headset: the gaze's, and the eyelids'.
 //!
-//! Each one starts a calibration job and a show on the VR thread at the same
-//! moment of the calibration service's clock, so the job's capture windows and
-//! the ring that closes in the headset line up.
+//! The recenters start a calibration job and a show on the VR thread at the same moment
+//! of the calibration service's clock, so the job's capture windows and the ring that
+//! closes in the headset line up. The longer calibrations go step by step: before each
+//! step a card in the headset says what to do, and the step begins when the user pulls a
+//! controller's trigger or confirms in the app. The VR thread follows the job
+//! ([`JobGuide`]), which is the one that keeps the steps' times.
 //!
 //! - **Recenter** (the gaze's Fast recenter button while SteamVR is connected): a dot
 //!   straight ahead over the scene, whose large ring closes onto it in a second; the
@@ -10,27 +13,27 @@
 //! - **Precise recenter**: on the backdrop, the centre dot and the four half-way
 //!   corners of the grid, each held like a calibration dot. The center moves by the
 //!   mean miss over them; the fit and the curves stay. About 12 s.
-//! - **Auto** (the gaze's Auto calibrate): after a 10 s countdown under what to do,
-//!   one sequence on the backdrop, applied at its end: a recenter, a look-around following a dot that spirals out to the
-//!   gaze full scale and back, the 17 dots, and a check: five dots at random places,
-//!   where the finished calibration's miss is measured. [`show_check`] then shows the
-//!   result in the headset. No recenter follows the dots: they have just measured
-//!   straight ahead, and a short recenter there only adds noise.
+//! - **Auto** (the gaze's Auto calibrate): four steps on the backdrop, applied at their
+//!   end: a recenter, a look-around following a dot that spirals out to the gaze full
+//!   scale and back, the 17 dots, and a check: five dots at random places, where the
+//!   finished calibration's miss is measured. [`show_check`] then shows the result in
+//!   the headset. No recenter follows the dots: they have just measured straight ahead,
+//!   and a short recenter there only adds noise.
+//! - **Eyelid** (the eyelids' Auto calibrate while SteamVR is connected): the eyelid
+//!   job's three steps, each with a dot straight ahead on the backdrop and the step's
+//!   title under it. Looking at the dot keeps the gaze ahead while the open level is
+//!   taken (looking down at a monitor lowers the lid), and the backdrop is the same for
+//!   everyone. The app beeps when a step begins and when it ends, which closed eyes need.
 //!
 //! A recenter puts each eye's gaze where that eye looks at the dot straight ahead,
 //! not at 0: at 2 m an eye a few centimeters off the head's middle turns a little
 //! toward it, and the dots are fitted to those angles too.
-//! - **Eyelid** (the eyelids' Auto calibrate while SteamVR is connected): the eyelid
-//!   job, with its countdown as an intro that lists the steps, then a dot straight
-//!   ahead on the backdrop with the step under it. Looking at the dot keeps the gaze
-//!   ahead while the open level is taken (looking down at a monitor lowers the lid),
-//!   and the backdrop is the same for everyone. The app's beeps still mark the steps.
 
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use calib::jobs::{
-    EYELID_CLOSED_SEC, EYELID_OPEN_SEC, EYELID_PREPARE_SEC, EYELID_WIDE_SEC,
-    RECENTER_SAMPLE_WINDOW_SEC,
+    EYELID_CLOSED_SEC, EYELID_OPEN_SEC, EYELID_WIDE_SEC, RECENTER_SAMPLE_WINDOW_SEC,
 };
 use calib::{DotWindow, Job, JobKind, RunContext};
 use serde::Deserialize;
@@ -39,23 +42,14 @@ use vr::sequence::{Look, Sequence, Sweep, Timing};
 use vr::{Angles, DISTANCE_M, geometry};
 
 use crate::calibration::CalibrationService;
-use crate::steamvr::{Caption, Intro, Show, VrService};
+use crate::steamvr::{Guide, GuideAt, GuideStep, Show, VrService};
+use crate::vr_text::{GuideText, MAX_CARD_LINES, Text};
 
 /// The gaze item the gaze's VR calibrations work on.
 const GAZE: &str = "gaze";
 
 /// The eyelid item the eyelid's VR calibration works on.
 const EYELID: &str = "eyelid";
-
-/// What the headset says before the eyelid steps, and under the dot in each.
-const EYELID_INTRO_TITLE: &str = "EYELID CALIBRATION";
-const EYELID_INTRO: [&str; 4] = [
-    "LOOK AT THE DOT WITH RELAXED EYES",
-    "FIRST BEEP: CLOSE YOUR EYES",
-    "SECOND BEEP: OPEN THEM WIDE",
-    "LAST BEEP: DONE",
-];
-const EYELID_CAPTIONS: [&str; 3] = ["KEEP YOUR EYES OPEN", "CLOSE YOUR EYES", "OPEN THEM WIDE"];
 
 /// A recenter from the Fast recenter button: the ring closes for a second, then the
 /// second the recenter takes its median over.
@@ -78,19 +72,6 @@ const SEQUENCE_RECENTER_SEC: f64 = 2.0;
 /// The ring a recenter starts with: large, so it reads as closing in on the dot.
 const RECENTER_RING_DEG: f32 = 40.0;
 
-/// How long after the click the automatic sequence begins: the headset counts it
-/// down under [`AUTO_INTRO`].
-const AUTO_LEAD_IN_SEC: f64 = 10.0;
-
-/// What the headset says before the automatic sequence, in capitals, which is what
-/// its pixel font draws.
-const AUTO_INTRO_TITLE: &str = "AUTO CALIBRATION";
-const AUTO_INTRO: [&str; 3] = [
-    "KEEP YOUR HEAD STILL",
-    "FOLLOW THE DOT WITH YOUR EYES ONLY",
-    "BLINK WHILE THE DOT MOVES",
-];
-
 /// The check: how many dots, how far out they may go (degrees of yaw and pitch),
 /// and how close two may be.
 const CHECK_DOTS: usize = 5;
@@ -107,13 +88,15 @@ pub enum VrCalibration {
     Eyelid,
 }
 
-/// Starts `kind`: its job on the gaze item and its show in the headset. `model` is
-/// the eye model in use, which the gaze run record names.
+/// Starts `kind`: its job and its show in the headset. `model` is the eye model in use,
+/// which the gaze run record names, and `text` what the calibrations that go step by step
+/// say, a card per step.
 pub async fn start(
     calibration: &CalibrationService,
     vr: &VrService,
     kind: VrCalibration,
     model: Option<ModelKind>,
+    text: Option<GuideText>,
 ) -> Result<(), String> {
     let status = vr.status();
     if !status.connected {
@@ -123,46 +106,38 @@ pub async fn start(
     let settings = calibration.calibration();
     let full_scale = settings.eye.gaze_full_scale_deg;
     let now = calibration.now();
+    let context = RunContext {
+        started_unix_ms: Some(unix_ms()),
+        model: model.and_then(model_name),
+        eye_positions: status.eyes,
+    };
+    let eyes = || {
+        status
+            .eyes
+            .ok_or("SteamVR hasn't reported the eye positions")
+    };
 
-    let (show, t0, backdrop, intro, captions) = match kind {
+    let started = match kind {
         VrCalibration::Eyelid => {
-            calibration.start_job_with(EYELID, JobKind::Eyelid, |item, base, calibration| {
-                Job::start(JobKind::Eyelid, item, base, &calibration.global, now).map(Job::in_vr)
-            })?;
+            let seconds = [EYELID_OPEN_SEC, EYELID_CLOSED_SEC, EYELID_WIDE_SEC];
+            let (steps, prompt) = guide_steps(text, seconds.map(hold_show).to_vec(), true)?;
 
-            // The job's countdown is the intro; the dot holds through the three steps.
-            let steps = [EYELID_OPEN_SEC, EYELID_CLOSED_SEC, EYELID_WIDE_SEC];
-            let show = hold_show(steps.iter().sum());
-            let captions = steps
-                .iter()
-                .scan(0.0, |from, &seconds| {
-                    let at = *from;
-                    *from += seconds;
+            let job = calibration.start_job_with(
+                EYELID,
+                JobKind::Eyelid,
+                |item, base, calibration| {
+                    Job::start(JobKind::Eyelid, item, base, &calibration.global, now)
+                        .map(Job::in_vr)
+                },
+            )?;
 
-                    Some(at as f32)
-                })
-                .zip(EYELID_CAPTIONS)
-                .map(|(from_s, text)| Caption {
-                    from_s,
-                    text: text.to_owned(),
-                })
-                .collect();
-            let intro = Intro {
-                title: EYELID_INTRO_TITLE.to_owned(),
-                lines: EYELID_INTRO.map(str::to_owned).to_vec(),
-            };
-
-            (show, now + EYELID_PREPARE_SEC, true, Some(intro), captions)
+            vr.guide(steps, prompt, JobGuide::new(calibration, job))
+                .await
         }
         VrCalibration::Recenter => {
             // Without eye positions the eyes look at 0, as on the desktop, and there
             // is no run record.
             let straight = status.eyes.map(|eyes| straight_ahead(eyes, full_scale));
-            let context = RunContext {
-                started_unix_ms: Some(unix_ms()),
-                model: model.and_then(model_name),
-                eye_positions: status.eyes,
-            };
 
             calibration.start_job_with(GAZE, JobKind::Recenter, |item, base, _| {
                 let job = Job::start_recenter(item, base, BUTTON_RECENTER_SEC, now)?;
@@ -174,14 +149,14 @@ pub async fn start(
                 Ok(job.with_run_context(context).in_vr())
             })?;
 
-            let show = recenter_show(Angles::default(), BUTTON_RECENTER_SEC);
-
-            (show, now, false, None, Vec::new())
+            vr.play(
+                recenter_show(BUTTON_RECENTER_SEC),
+                instant(calibration, now),
+                false,
+            )
+            .await
         }
         VrCalibration::PreciseRecenter => {
-            let eyes = status
-                .eyes
-                .ok_or("SteamVR hasn't reported the eye positions")?;
             let points = PRECISE_RECENTER_DOTS
                 .iter()
                 .map(|&(yaw, pitch)| Angles::new(yaw, pitch))
@@ -190,103 +165,149 @@ pub async fn start(
             // The same choreography and backdrop as the calibration's dots, so the eye
             // is read as it was when the fit was made. The first dot's move and ring
             // are the lead-in.
-            let dots = Sequence::new(
-                points,
-                Angles::default(),
-                Timing::default(),
-                Look::default(),
-            );
-            let windows = dot_windows(&dots, eyes, full_scale, now);
-            let context = RunContext {
-                started_unix_ms: Some(unix_ms()),
-                model: model.and_then(model_name),
-                eye_positions: Some(eyes),
-            };
+            let dots = dots_from_middle(points);
+            let windows = dot_windows(&dots, eyes()?, full_scale, now);
 
             calibration.start_job_with(GAZE, JobKind::PreciseRecenter, |item, base, _| {
                 Job::start_precise_recenter(item, base, windows, full_scale, now)
                     .map(|job| job.with_run_context(context).in_vr())
             })?;
 
-            (Show::Dots(dots), now, true, None, Vec::new())
+            vr.play(Show::Dots(dots), instant(calibration, now), true)
+                .await
         }
         VrCalibration::Auto => {
-            let eyes = status
-                .eyes
-                .ok_or("SteamVR hasn't reported the eye positions")?;
-            let look_around_sec = f64::from(settings.global.auto_calibrate_sec);
+            let eyes = eyes()?;
+            let look_around_sec = settings.global.auto_calibrate_sec;
             let grid = Show::grid();
-
-            // Each step starts where the one before ends.
-            let t0 = now + AUTO_LEAD_IN_SEC;
-            let t1 = t0 + SEQUENCE_RECENTER_SEC;
-            let t2 = t1 + look_around_sec;
-            let t3 = t2 + f64::from(grid.duration_s());
-            let windows = dot_windows(&grid, eyes, full_scale, t2);
-
-            // The check starts where the dots leave off.
-            let last = *grid.points().last().unwrap_or(&Angles::default());
-            let check = Sequence::new(
-                check_points(seed()),
-                last,
-                Timing::default(),
-                Look::default(),
-            );
-            let check_windows = dot_windows(&check, eyes, full_scale, t3);
-            let straight = straight_ahead(eyes, full_scale);
-
-            calibration.start_job_with(GAZE, JobKind::GazeAuto, |item, base, calibration| {
-                let steps = vec![
-                    Job::start_recenter(item, base, SEQUENCE_RECENTER_SEC, t0)?
-                        .with_straight_ahead(straight, full_scale),
-                    Job::start(JobKind::LookAround, item, base, &calibration.global, t1)?,
-                    Job::start_dots(item, base, windows, full_scale, t2)?,
-                    Job::start_check(item, base, check_windows, full_scale, t3)?,
-                ];
-
-                let context = RunContext {
-                    started_unix_ms: Some(unix_ms()),
-                    model: model.and_then(model_name),
-                    eye_positions: Some(eyes),
-                };
-
-                Job::start_sequence(JobKind::GazeAuto, steps)
-                    .map(|job| job.with_run_context(context).in_vr())
-            })?;
+            let check = dots_from_middle(check_points(seed()));
 
             // Reaching the full scale on both axes makes the look-around's ±1 the
             // same angle the dots use.
-            let sweep = Sweep::new(Angles::new(full_scale, full_scale), look_around_sec as f32);
-            let offset = |t: f64| (t - t0) as f32;
-            let show = Show::Chain(vec![
-                (0.0, recenter_show(Angles::default(), SEQUENCE_RECENTER_SEC)),
-                (offset(t1), Show::Sweep(sweep)),
-                (offset(t2), Show::Dots(grid)),
-                (offset(t3), Show::Dots(check)),
-            ]);
+            let sweep = Sweep::new(Angles::new(full_scale, full_scale), look_around_sec);
 
-            let intro = Intro {
-                title: AUTO_INTRO_TITLE.to_owned(),
-                lines: AUTO_INTRO.map(str::to_owned).to_vec(),
-            };
+            // Each step's times count from its own start, which its confirmation sets.
+            let windows = dot_windows(&grid, eyes, full_scale, 0.0);
+            let check_windows = dot_windows(&check, eyes, full_scale, 0.0);
+            let straight = straight_ahead(eyes, full_scale);
 
-            (show, t0, true, Some(intro), Vec::new())
+            let shows = vec![
+                recenter_show(SEQUENCE_RECENTER_SEC),
+                Show::Sweep(sweep),
+                Show::Dots(grid),
+                Show::Dots(check),
+            ];
+            let (steps, prompt) = guide_steps(text, shows, false)?;
+
+            let job = calibration.start_job_with(
+                GAZE,
+                JobKind::GazeAuto,
+                |item, base, calibration| {
+                    let steps = vec![
+                        Job::start_recenter(item, base, SEQUENCE_RECENTER_SEC, 0.0)?
+                            .with_straight_ahead(straight, full_scale),
+                        Job::start(JobKind::LookAround, item, base, &calibration.global, 0.0)?,
+                        Job::start_dots(item, base, windows, full_scale, 0.0)?,
+                        Job::start_check(item, base, check_windows, full_scale, 0.0)?,
+                    ];
+
+                    Job::start_sequence(JobKind::GazeAuto, steps, now)
+                        .map(|job| job.with_run_context(context).in_vr())
+                },
+            )?;
+
+            vr.guide(steps, prompt, JobGuide::new(calibration, job))
+                .await
         }
     };
 
-    let start = calibration.epoch() + Duration::from_secs_f64(t0.max(0.0));
-
-    if let Err(error) = vr.play(show, start, backdrop, intro, captions).await {
+    if started.is_err() {
         calibration.cancel_job();
-
-        return Err(error);
     }
 
-    Ok(())
+    started
 }
 
-/// Shows the last check's result in the headset, for each eye that has one.
-pub async fn show_check(calibration: &CalibrationService, vr: &VrService) -> Result<(), String> {
+/// The steps of a guided show from what each says and shows, with the prompt. `caption`
+/// keeps each step's title under the dot.
+fn guide_steps(
+    text: Option<GuideText>,
+    shows: Vec<Show>,
+    caption: bool,
+) -> Result<(Vec<GuideStep>, Text), String> {
+    let GuideText { cards, prompt } = text.ok_or("the calibration came without instructions")?;
+
+    if cards.len() != shows.len() {
+        return Err(format!(
+            "{} steps came with {} instructions",
+            shows.len(),
+            cards.len()
+        ));
+    }
+    if cards.iter().any(|card| card.lines.len() > MAX_CARD_LINES) {
+        return Err(format!(
+            "instructions can't be longer than {MAX_CARD_LINES} lines"
+        ));
+    }
+
+    let steps = cards
+        .into_iter()
+        .zip(shows)
+        .map(|(text, show)| GuideStep {
+            text,
+            show,
+            caption,
+        })
+        .collect();
+
+    Ok((steps, prompt))
+}
+
+/// A calibration job as the VR thread follows it.
+struct JobGuide {
+    calibration: CalibrationService,
+    job: u64,
+}
+
+impl JobGuide {
+    fn new(calibration: &CalibrationService, job: u64) -> Arc<Self> {
+        Arc::new(Self {
+            calibration: calibration.clone(),
+            job,
+        })
+    }
+}
+
+impl Guide for JobGuide {
+    fn at(&self) -> Option<GuideAt> {
+        self.calibration.job_step(self.job).map(|step| GuideAt {
+            index: step.index,
+            started: step.started.map(|t| instant(&self.calibration, t)),
+        })
+    }
+
+    fn confirm(&self) {
+        self.calibration.confirm_step();
+    }
+
+    fn lost(&self) {
+        self.calibration
+            .fail_job(self.job, "the headset's display was interrupted");
+    }
+}
+
+/// The moment of service time `t`.
+fn instant(calibration: &CalibrationService, t: f64) -> Instant {
+    calibration.epoch() + Duration::from_secs_f64(t.max(0.0))
+}
+
+/// Shows the last check's result in the headset, for each eye that has one, with `texts`
+/// (left, right) saying how far off each eye is.
+pub async fn show_check(
+    calibration: &CalibrationService,
+    vr: &VrService,
+    texts: [Option<Text>; 2],
+) -> Result<(), String> {
     let settings = calibration.calibration();
     let sides = settings.items.get(GAZE).map(|item| &item.sides);
     let checks = ["left", "right"].map(|side| {
@@ -299,11 +320,10 @@ pub async fn show_check(calibration: &CalibrationService, vr: &VrService) -> Res
         return Err("no check to show".to_owned());
     }
 
-    vr.show_check(checks, settings.eye.gaze_full_scale_deg)
+    vr.show_check(checks, texts, settings.eye.gaze_full_scale_deg)
         .await
 }
 
-/// A seed for the check's dots, different each run.
 /// Now, in milliseconds since the Unix epoch.
 fn unix_ms() -> u64 {
     SystemTime::now()
@@ -318,6 +338,7 @@ fn model_name(model: ModelKind) -> Option<String> {
         .and_then(|value| value.as_str().map(str::to_owned))
 }
 
+/// A seed for the check's dots, different each run.
 fn seed() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -384,9 +405,19 @@ fn hold_show(seconds: f64) -> Show {
     ))
 }
 
-/// A recenter's show: the dot glides from `from` to straight ahead while a large
-/// ring closes onto it, and holds there for the window the median reads at the end.
-fn recenter_show(from: Angles, seconds: f64) -> Show {
+/// The calibration dots' choreography over `points`, from the middle.
+fn dots_from_middle(points: Vec<Angles>) -> Sequence {
+    Sequence::new(
+        points,
+        Angles::default(),
+        Timing::default(),
+        Look::default(),
+    )
+}
+
+/// A recenter's show: a large ring closes onto a dot straight ahead, which then holds
+/// for the window the median reads at the end.
+fn recenter_show(seconds: f64) -> Show {
     let window = RECENTER_SAMPLE_WINDOW_SEC as f32;
     let timing = Timing {
         move_s: 0.0,
@@ -399,7 +430,12 @@ fn recenter_show(from: Angles, seconds: f64) -> Show {
         ..Look::default()
     };
 
-    Show::Dots(Sequence::new(vec![Angles::default()], from, timing, look))
+    Show::Dots(Sequence::new(
+        vec![Angles::default()],
+        Angles::default(),
+        timing,
+        look,
+    ))
 }
 
 /// Where each eye looks, in output units, at a dot straight ahead of the head.

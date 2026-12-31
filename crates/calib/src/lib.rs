@@ -24,7 +24,7 @@ pub use filter::{
 pub use gaze_fit::{CheckDot, DotSample, GazeCheck, GazeFit};
 pub use gaze_run::{DotRecord, EyeRun, GazeRun, RunContext};
 pub use jobs::{
-    DotWindow, Job, JobError, JobKind, JobPhase, JobResult, JobStage, JobStatus, JobStep,
+    DotWindow, Job, JobError, JobKind, JobPhase, JobResult, JobStage, JobStatus, JobStep, StepAt,
 };
 pub use layout::{Action, AutoMethod, Axis, Domain, Group, Item, Layout, LayoutError, Side};
 pub use lid::LidByGaze;

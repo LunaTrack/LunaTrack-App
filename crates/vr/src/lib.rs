@@ -28,7 +28,7 @@ pub use ffi::Matrix34;
 pub use geometry::Angles;
 pub use image::Image;
 
-use ffi::{Api, Event, Overlay, System};
+use ffi::{Api, ControllerState, Event, Overlay, System};
 
 /// How far away overlays hang, in meters. Far enough that the eyes barely
 /// converge, near enough that the eye offset still shows (see [`Vr::eye_angles`]).
@@ -178,6 +178,9 @@ impl Content {
 struct Shown {
     handle: u64,
     content: Option<Content>,
+
+    /// How opaque it is, so a dot drawn every frame doesn't set the same again.
+    alpha: f32,
 }
 
 /// A trail shorter than this, in degrees, isn't drawn.
@@ -401,6 +404,25 @@ impl Vr {
         unsafe { (self.system.is_connected)(ffi::HMD) }
     }
 
+    /// Whether the trigger of any controller is pulled right now.
+    ///
+    /// The game under the overlays sees the pull too: an overlay app can't keep it.
+    pub fn trigger_pressed(&self) -> bool {
+        let size = size_of::<ControllerState>() as u32;
+
+        (0..ffi::MAX_DEVICES).any(|device| {
+            let mut state = ControllerState::default();
+
+            // SAFETY: entries of a live table, with a buffer of the size it is told. A
+            // slot without a device has another class.
+            unsafe {
+                (self.system.device_class)(device) == ffi::CLASS_CONTROLLER
+                    && (self.system.controller_state)(device, &mut state, size)
+                    && state.buttons_pressed & ffi::TRIGGER_MASK != 0
+            }
+        })
+    }
+
     /// Handles the runtime's events. Call it often, at least a few times a second.
     pub fn poll(&mut self) -> Status {
         let mut event = Event::default();
@@ -433,6 +455,7 @@ impl Vr {
     ) -> Result<(), VrError> {
         let handle = self.prepare(id, sort::DOT, Content::Dot(color), || image::dot(color))?;
 
+        self.set_alpha(id, 1.0)?;
         self.place(id, handle, at, size_deg, depth::DOT, 0.0)
     }
 
@@ -478,13 +501,11 @@ impl Vr {
             length_m * image::TRAIL_HEIGHT_PX as f32 / (image::TRAIL_LENGTH_PX as f32 * width_m);
         let alpha = alpha.clamp(0.0, 1.0) * (length_deg / width_deg).min(1.0);
 
-        // SAFETY: entries of a live table, with a handle it gave.
+        // SAFETY: an entry of a live table, with a handle it gave.
         self.call("SetOverlayTexelAspect", id, || unsafe {
             (self.overlay.set_texel_aspect)(handle, aspect)
         })?;
-        self.call("SetOverlayAlpha", id, || unsafe {
-            (self.overlay.set_alpha)(handle, alpha)
-        })?;
+        self.set_alpha(id, alpha)?;
         self.place(id, handle, middle, length_deg, depth::TRAIL, roll_deg)
     }
 
@@ -508,6 +529,7 @@ impl Vr {
         let handle = self.shown[&variant].handle;
 
         // The new one shows before the old one hides, so the ring never blinks.
+        self.set_alpha(&variant, 1.0)?;
         self.place(&variant, handle, at, size_deg, depth::RING, 0.0)?;
 
         match self.ring_variants.insert(id.to_owned(), variant.clone()) {
@@ -573,7 +595,7 @@ impl Vr {
         width_deg: f32,
     ) -> Result<(), VrError> {
         self.load_image(id, image)?;
-        self.place_image(id, at, width_deg)
+        self.place_image(id, at, width_deg, 1.0)
     }
 
     /// Uploads `image` as overlay `id` without showing it, for [`Self::place_image`]
@@ -585,15 +607,33 @@ impl Vr {
             .map(drop)
     }
 
-    /// Shows overlay `id`, loaded by [`Self::load_image`], at `at`, `width_deg` across.
-    pub fn place_image(&mut self, id: &str, at: Angles, width_deg: f32) -> Result<(), VrError> {
+    /// Shows overlay `id`, loaded by [`Self::load_image`], at `at`, `width_deg` across and
+    /// `alpha` opaque (0 to 1).
+    pub fn place_image(
+        &mut self,
+        id: &str,
+        at: Angles,
+        width_deg: f32,
+        alpha: f32,
+    ) -> Result<(), VrError> {
         let handle = self
             .shown
             .get(id)
             .ok_or_else(|| VrError::Overlay(format!("no image {id:?} loaded")))?
             .handle;
 
+        // Before it shows, so it never flashes as opaque as it was last.
+        self.set_alpha(id, alpha.clamp(0.0, 1.0))?;
         self.place(id, handle, at, width_deg, depth::IMAGE, 0.0)
+    }
+
+    /// Makes a dot, ring or image that shows `alpha` opaque (0 to 1). Showing it again
+    /// makes it opaque again. Unknown ids are ignored.
+    pub fn fade(&mut self, id: &str, alpha: f32) -> Result<(), VrError> {
+        // A ring's id names the overlay of the rim width it shows now.
+        let variant = self.ring_variants.get(id).cloned();
+
+        self.set_alpha(variant.as_deref().unwrap_or(id), alpha.clamp(0.0, 1.0))
     }
 
     /// Hides an overlay; it keeps its image for the next show. Unknown ids are ignored.
@@ -671,9 +711,25 @@ impl Vr {
             Shown {
                 handle,
                 content: None,
+                alpha: 1.0,
             },
         );
         Ok(handle)
+    }
+
+    /// Makes overlay `id` `alpha` opaque, unless it already is.
+    fn set_alpha(&mut self, id: &str, alpha: f32) -> Result<(), VrError> {
+        let Some(shown) = self.shown.get(id).filter(|shown| shown.alpha != alpha) else {
+            return Ok(());
+        };
+
+        // SAFETY: an entry of a live table, with a handle it gave.
+        self.call("SetOverlayAlpha", id, || unsafe {
+            (self.overlay.set_alpha)(shown.handle, alpha)
+        })?;
+        self.shown.get_mut(id).expect("found above").alpha = alpha;
+
+        Ok(())
     }
 
     /// Gives overlay `handle` the pixels of `image`, one of the connection's
@@ -778,10 +834,12 @@ mod tests {
     #[test]
     fn an_images_content_follows_its_pixels() {
         // Property: the same picture made twice counts as unchanged, another one doesn't.
-        let line = |text: &str| Content::of(&image::text(&[(text, [255; 3])]));
+        let line = |mask: &[u8], color: [u8; 3]| {
+            Content::of(&image::mask(2, 1, mask, color).expect("two pixels"))
+        };
 
-        assert_eq!(line("LOOK AHEAD"), line("LOOK AHEAD"));
-        assert_ne!(line("LOOK AHEAD"), line("LOOK AHEAR"));
-        assert_ne!(line("1"), Content::of(&image::text(&[("1", [254; 3])])));
+        assert_eq!(line(&[0, 255], [255; 3]), line(&[0, 255], [255; 3]));
+        assert_ne!(line(&[0, 255], [255; 3]), line(&[255, 0], [255; 3]));
+        assert_ne!(line(&[0, 255], [255; 3]), line(&[0, 255], [254; 3]));
     }
 }

@@ -920,15 +920,16 @@ fn max_divergence_edit_drops_the_undo_of_its_item() {
     assert!(service.undo_job("eyelid").is_err(), "the snapshot is gone");
 }
 
-/// Eyelids that follow the eyelid job's steps: open, closed from 15 s, wide from 20 s.
+/// Eyelids that follow the eyelid job's steps as [`run_eyelid_steps`] confirms them:
+/// open, closed from 6.5 s, wide from 12.5 s.
 /// The synthetic source's lids only wander around 0.7 and never close.
 struct EyelidSteps;
 
 impl calib::RawSource for EyelidSteps {
     fn sample(&mut self, t: f64) -> calib::RawFrame {
         let lid = match t {
-            t if t < 15.0 => 0.5,
-            t if t < 20.0 => 0.1,
+            t if t < 6.5 => 0.5,
+            t if t < 12.5 => 0.1,
             _ => 0.6,
         };
         let mut frame = calib::RawFrame::new();
@@ -940,6 +941,19 @@ impl calib::RawSource for EyelidSteps {
     }
 }
 
+/// Runs an eyelid job that starts at 0 to its end: each of its three steps is confirmed a
+/// second after it asks, and takes five.
+fn run_eyelid_steps(service: &CalibrationService, runtime: &mut Runtime) {
+    let mut t = 0.0;
+
+    for _ in 0..3 {
+        t = drive(runtime, t, 1.0);
+        assert!(service.confirm_step_at(t), "the step at {t} s waits");
+        t = drive(runtime, t, 5.0);
+    }
+    drive(runtime, t, 0.5);
+}
+
 /// A service on which the eyelid job has run to its end.
 fn after_eyelid_job() -> CalibrationService {
     let service = in_memory();
@@ -948,9 +962,55 @@ fn after_eyelid_job() -> CalibrationService {
     service
         .start_job_at("eyelid", JobKind::Eyelid, 0.0)
         .expect("starts");
-    drive(&mut runtime, 0.0, 26.0);
+    run_eyelid_steps(&service, &mut runtime);
 
     service
+}
+
+/// Starts an eyelid job at 0 and returns its id.
+fn start_eyelid(service: &CalibrationService) -> u64 {
+    service
+        .start_job_with("eyelid", JobKind::Eyelid, |item, base, calibration| {
+            Job::start(JobKind::Eyelid, item, base, &calibration.global, 0.0)
+        })
+        .expect("starts")
+}
+
+#[test]
+fn an_eyelid_job_waits_until_its_step_is_confirmed() {
+    // Property: however long the user reads, the job stays at its first step with nothing
+    // measured; the confirmation starts it, and only once.
+    let service = in_memory();
+    let mut runtime = service.runtime_with_tracking(7, Box::new(EyelidSteps));
+    let job = start_eyelid(&service);
+
+    let t = drive(&mut runtime, 0.0, 60.0);
+    let step = service.job_step(job).expect("still running");
+    assert_eq!((step.index, step.started), (0, None));
+
+    assert!(service.confirm_step_at(t));
+    assert_eq!(service.job_step(job).expect("running").started, Some(t));
+    assert!(!service.confirm_step_at(t + 1.0), "the step runs already");
+}
+
+#[test]
+fn a_followed_job_can_be_failed_only_while_it_runs() {
+    // Property: a job is known by its id: failing one that was replaced leaves the new one
+    // running, and a failed job frees the item without anything to undo.
+    let service = in_memory();
+    let old = start_eyelid(&service);
+    service.cancel_job();
+    let new = start_eyelid(&service);
+
+    service.fail_job(old, "gone");
+    assert!(service.job_step(old).is_none());
+    assert!(service.job_step(new).is_some());
+
+    service.fail_job(new, "gone");
+    assert!(service.job_step(new).is_none());
+    assert!(!service.confirm_step(), "no job waits");
+    assert!(service.undo_job("eyelid").is_err());
+    start_eyelid(&service);
 }
 
 #[test]

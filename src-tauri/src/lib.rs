@@ -22,6 +22,7 @@ pub mod tracking;
 pub mod update;
 pub mod vr_calibration;
 mod vr_log;
+pub mod vr_text;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -339,6 +340,7 @@ pub fn run() {
         commands::subscribe_preview,
         commands::unsubscribe_preview,
         commands::start_calibration_job,
+        commands::confirm_calibration_step,
         commands::start_vr_calibration,
         commands::show_vr_check,
         commands::set_vr_preview,
@@ -421,6 +423,7 @@ pub fn run() {
         commands::subscribe_preview,
         commands::unsubscribe_preview,
         commands::start_calibration_job,
+        commands::confirm_calibration_step,
         commands::start_vr_calibration,
         commands::show_vr_check,
         commands::set_vr_preview,

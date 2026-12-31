@@ -45,7 +45,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use calib::{
     Action, AutoMethod, AxisKey, Calibration, Engine, Global, ItemCalib, Job, JobKind, JobStatus,
-    JobStep, Layout, MapMode, Outputs, RawSource, SynthSource,
+    JobStep, Layout, MapMode, Outputs, RawSource, StepAt, SynthSource,
 };
 use serde::{Deserialize, Serialize};
 use tauri::ipc::Channel;
@@ -337,6 +337,8 @@ struct PreviewWatcher {
 
 /// The job that is running and what the snapshots say about it.
 struct ActiveJob {
+    /// Distinguishes this job from a later one, for whoever follows it.
+    id: u64,
     job: Job,
     kind: JobKind,
     item: String,
@@ -365,6 +367,7 @@ struct Inner {
 
     /// Ids of both kinds of subscription.
     next_watcher_id: u64,
+    next_job_id: u64,
     job: Option<ActiveJob>,
     recent: Option<RecentResult>,
     sim_rate_hz: f32,
@@ -462,6 +465,7 @@ impl CalibrationService {
                     watcher: None,
                     preview: None,
                     next_watcher_id: 0,
+                    next_job_id: 0,
                     job: None,
                     recent: None,
                     sim_rate_hz: DEFAULT_SIM_RATE_HZ,
@@ -757,17 +761,19 @@ impl CalibrationService {
         self.start_job_with(item, kind, |layout_item, base, calibration| {
             Job::start(kind, layout_item, base, &calibration.global, t)
         })
+        .map(drop)
     }
 
     /// Starts the job `make` builds on `item`, from the item, its calibration and
     /// the whole calibration. Unlike [`Self::start_job_at`] it doesn't ask the
-    /// layout, so the VR calibration can run jobs no action names.
+    /// layout, so the VR calibration can run jobs no action names. Returns the job's id,
+    /// for [`Self::job_step`] and [`Self::fail_job`].
     pub fn start_job_with(
         &self,
         item: &str,
         kind: JobKind,
         make: impl FnOnce(&calib::Item, &ItemCalib, &Calibration) -> Result<Job, calib::JobError>,
-    ) -> Result<(), String> {
+    ) -> Result<u64, String> {
         let layout_item = self.shared.require_item(item)?;
         let mut inner = lock(&self.shared.inner);
         if let Some(active) = &inner.job {
@@ -786,15 +792,61 @@ impl CalibrationService {
         let job =
             make(layout_item, &base, &inner.calibration).map_err(|error| error.to_string())?;
 
+        let id = inner.next_job_id;
+
+        inner.next_job_id += 1;
         inner.recent = None;
         inner.job = Some(ActiveJob {
+            id,
             job,
             kind,
             item: item.to_owned(),
             status: None,
         });
 
-        Ok(())
+        Ok(id)
+    }
+
+    /// Begins the step the running job waits with, now: the user has read what it asks
+    /// for. False when no job waits (see [`Job::confirm`]).
+    pub fn confirm_step(&self) -> bool {
+        self.confirm_step_at(self.now())
+    }
+
+    /// Begins the step the running job waits with at service time `t`, for tests with an
+    /// injected clock.
+    pub fn confirm_step_at(&self, t: f64) -> bool {
+        lock(&self.shared.inner)
+            .job
+            .as_mut()
+            .is_some_and(|active| active.job.confirm(t))
+    }
+
+    /// Where the job `id` is among its steps, in service time; `None` once it is over.
+    pub fn job_step(&self, id: u64) -> Option<StepAt> {
+        lock(&self.shared.inner)
+            .job
+            .as_ref()
+            .filter(|active| active.id == id)
+            .and_then(|active| active.job.step())
+    }
+
+    /// Ends the job `id` as failed because of `message`; nothing when it is over.
+    pub fn fail_job(&self, id: u64, message: &str) {
+        let until = self.now() + RESULT_HOLD_SEC;
+        let mut inner = lock(&self.shared.inner);
+
+        if let Some(active) = inner.job.take_if(|active| active.id == id) {
+            inner.recent = Some(RecentResult {
+                item: active.item,
+                outcome: JobOutcome {
+                    kind: active.kind,
+                    ok: false,
+                    message: Some(message.to_owned()),
+                },
+                until,
+            });
+        }
     }
 
     /// Abandons the running job; succeeds when none runs.

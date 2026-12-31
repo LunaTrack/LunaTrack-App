@@ -1,8 +1,9 @@
 <script lang="ts">
     import { onMount } from 'svelte'
     import { showVrCheck, startVrCalibration, toError } from '$lib/api/commands'
-    import type { Action, Item, JobKind } from '$lib/api/types'
+    import type { Action, Item, JobKind, VrText } from '$lib/api/types'
     import { layoutLabel } from '$lib/calibration/labels'
+    import { drawGuide, drawResult } from '$lib/calibration/vr-text'
     import { reveal } from '$lib/motion'
     import { m } from '$lib/paraglide/messages'
     import { actionKey, DEFAULT_MAX_DIVERGENCE, hasMaxDivergence, jobKindOf } from '$lib/state/calibration'
@@ -158,11 +159,7 @@
 
         // The eyelids are measured looking at a dot in the headset when SteamVR is there, so the gaze stays ahead
         if (kind === 'eyelid' && vr.connected) {
-            try {
-                await startVrCalibration('eyelid')
-            } catch (error) {
-                toasts.error(toError(error).message)
-            }
+            await startGuided('eyelid')
 
             return
         }
@@ -174,8 +171,13 @@
     async function startInVr() {
         clearResult()
 
+        await startGuided('auto')
+    }
+
+    /** Start a calibration that goes step by step in the headset, with its instructions in the app's language. */
+    async function startGuided(kind: 'auto' | 'eyelid') {
         try {
-            await startVrCalibration('auto')
+            await startVrCalibration(kind, await drawGuide(kind))
         } catch (error) {
             toasts.error(toError(error).message)
         }
@@ -183,10 +185,22 @@
 
     async function showCheck() {
         try {
-            await showVrCheck()
+            // Right after a calibration the store may still hold the check before it
+            await calibration.reload()
+
+            await showVrCheck([await checkText('left'), await checkText('right')])
         } catch (error) {
             toasts.error(toError(error).message)
         }
+    }
+
+    /** How far off an eye was in the last check, as the headset shows it; null without a check. */
+    async function checkText(sideId: string): Promise<VrText | null> {
+        const side = item.sides.find(({ id }) => id === sideId)
+        const check = calibration.itemCalib(item.id)?.sides[sideId]?.gazeCheck
+        if (!side || !check) return null
+
+        return drawResult(m.calib_vr_check_eye({ side: layoutLabel(side.label), deg: check.medianDeg.toFixed(1) }))
     }
 
     async function togglePreview() {

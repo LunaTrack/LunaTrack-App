@@ -5,10 +5,12 @@
 //! the runtime's events, so a SteamVR that closes is let go of promptly.
 //!
 //! Besides the developer test, the thread plays the calibration's shows: a
-//! choreography of dot, ring and trail over the backdrop, started at a given
-//! moment so the calibration job that collects the samples runs on the same clock.
-//! It also shows a check's result for a few seconds, and the preview: the dot grid
-//! with each eye's live gaze over it.
+//! choreography of dot, ring and trail, started at a given moment so the calibration
+//! job that collects the samples runs on the same clock. A guided show follows its job
+//! instead ([`Guide`]): before each step a card says what to do until the user pulls a
+//! controller's trigger, or confirms in the app, and then the step's choreography runs.
+//! The thread also shows a check's result for a few seconds, and the preview: the dot
+//! grid with each eye's live gaze over it.
 
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -24,6 +26,7 @@ use vr::{Angles, Availability, DISTANCE_M, Status, Vr, VrError, geometry, image}
 
 use crate::state::lock;
 use crate::vr_log::{Outage, VrLog};
+use crate::vr_text::{CardText, FADE_OUT, MAX_CARD_LINES, Row, Text, Texts, stack};
 
 /// How often a connected thread polls SteamVR's events.
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
@@ -38,9 +41,9 @@ const AUTO_CONNECT_INTERVAL: Duration = Duration::from_secs(3);
 /// doesn't catch a SteamVR still on its way out (and start it again).
 const AUTO_CONNECT_AFTER_QUIT: Duration = Duration::from_secs(10);
 
-/// The most images one set-up uploads, with some to spare: the eyelid calibration's 32
-/// (backdrop, 11 rings, intro, countdown, captions, dot and trail) on a new connection.
-const SETUP_UPLOADS: u32 = 40;
+/// The most images one set-up uploads: the gaze calibration's on a new connection, which
+/// are the backdrop, 11 rings, dot and trail, four full cards and the prompt.
+const SETUP_UPLOADS: u32 = 14 + 4 * (1 + MAX_CARD_LINES as u32) + 1;
 
 /// SteamVR takes a fixed number of uploads per connection ([`vr::UPLOADS_PER_CONNECTION`]).
 /// With fewer than this left the thread connects again while nothing shows, so a set-up
@@ -127,38 +130,58 @@ const MARKER_DEG: f32 = 2.4;
 /// How long a check's result stays in the headset.
 const CHECK_RESULT_TIME: Duration = Duration::from_secs(6);
 
-/// Where a check's result line sits, and how many degrees a font pixel takes.
-const TEXT_PITCH_DEG: f32 = 24.0;
-const TEXT_PIXEL_DEG: f32 = 0.2;
+/// Where a check's result sits, one row per eye.
+const RESULT_PITCH_DEG: f32 = 24.0;
 
-/// The intro before a show: where the title, the lines below it and the countdown
-/// sit, and how many degrees a font pixel takes in each.
-const INTRO_TITLE_PITCH_DEG: f32 = 10.0;
-const INTRO_TITLE_PIXEL_DEG: f32 = 0.22;
-const INTRO_LINE_PITCH_DEG: f32 = 5.5;
-const INTRO_LINE_STEP_DEG: f32 = 2.0;
-const INTRO_LINE_PIXEL_DEG: f32 = 0.15;
-const INTRO_COUNT_PITCH_DEG: f32 = -5.0;
-const INTRO_COUNT_PIXEL_DEG: f32 = 0.6;
+/// A guided step's card, around the middle of the view: the title in `--star`, the lines
+/// below it in `--moon`, and the prompt, a filled `--star` button. The gaps are between
+/// the pictures, which leave some room around their letters.
+const CARD_PITCH_DEG: f32 = 0.0;
+const CARD_LINES_GAP_DEG: f32 = 1.0;
+const CARD_PROMPT_GAP_DEG: f32 = 2.0;
 
-/// Where a show's captions sit (below the dot straight ahead), and how many degrees
-/// a font pixel takes.
+/// Where a step's title goes on showing under the dot, and how much smaller than on
+/// the card.
 const CAPTION_PITCH_DEG: f32 = -6.0;
-const CAPTION_PIXEL_DEG: f32 = 0.2;
+const CAPTION_SCALE: f32 = 0.7;
 
-/// Text shown on the backdrop before a show starts, over a countdown to its start.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Intro {
-    pub title: String,
-    pub lines: Vec<String>,
+/// The overlay id of the prompt all cards share.
+const PROMPT: &str = "prompt";
+
+/// One step of a guided show.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GuideStep {
+    /// What the card says before the step.
+    pub text: CardText,
+
+    /// What plays once the step begins.
+    pub show: Show,
+
+    /// Whether the card's title stays under the dot during the step.
+    pub caption: bool,
 }
 
-/// A line shown under the dot while a show plays, from `from_s` seconds after its
-/// start until the next caption's time or the show's end.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Caption {
-    pub from_s: f32,
-    pub text: String,
+/// Where the job a guided show follows is.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GuideAt {
+    /// The current step, counted from 0.
+    pub index: usize,
+
+    /// When it began, or `None` while the user reads its card.
+    pub started: Option<Instant>,
+}
+
+/// The job a guided show follows. The VR thread asks every frame, so the headset can't
+/// disagree with the job about which step runs, whoever confirmed it.
+pub trait Guide: Send + Sync {
+    /// Where the job is, or `None` once it is over.
+    fn at(&self) -> Option<GuideAt>;
+
+    /// The user pulled a trigger at the card showing.
+    fn confirm(&self);
+
+    /// The headset can't show the rest, so the job has no use going on.
+    fn lost(&self);
 }
 
 /// What the preview reads each frame: each eye's gaze (left, right) in output
@@ -250,10 +273,6 @@ pub enum Show {
 
     /// One dot that sweeps around in a spiral.
     Sweep(Sweep),
-
-    /// Shows one after another, each from its time (seconds after the start). Between
-    /// two, the earlier one holds its last dot.
-    Chain(Vec<(f32, Show)>),
 }
 
 impl Show {
@@ -276,24 +295,6 @@ impl Show {
         match self {
             Self::Dots(sequence) => sequence.frame(t),
             Self::Sweep(sweep) => sweep.frame(t),
-            Self::Chain(parts) => {
-                let current = parts
-                    .iter()
-                    .rev()
-                    .find(|(from, _)| t >= *from)
-                    .or(parts.first());
-
-                match current {
-                    Some((from, show)) => show.frame(t - from),
-                    None => Sequence::new(
-                        Vec::new(),
-                        Angles::default(),
-                        Timing::default(),
-                        Look::default(),
-                    )
-                    .frame(t),
-                }
-            }
         }
     }
 
@@ -301,193 +302,249 @@ impl Show {
         match self {
             Self::Dots(sequence) => sequence.duration_s(),
             Self::Sweep(sweep) => sweep.duration_s,
-            Self::Chain(parts) => parts
-                .last()
-                .map_or(0.0, |(from, show)| from + show.duration_s()),
         }
     }
 
-    /// The dot's size, and the largest ring any part starts with, which is what the
-    /// ring overlays are readied for.
+    /// The dot's size, and the ring it starts with.
     fn look(&self) -> Look {
         match self {
             Self::Dots(sequence) => sequence.look,
             Self::Sweep(_) => Look::default(),
-            Self::Chain(parts) => {
-                let looks: Vec<Look> = parts.iter().map(|(_, show)| show.look()).collect();
-
-                Look {
-                    dot_deg: looks
-                        .first()
-                        .map_or(Look::default().dot_deg, |look| look.dot_deg),
-                    ring_start_deg: looks
-                        .iter()
-                        .map(|look| look.ring_start_deg)
-                        .fold(0.0, f32::max),
-                }
-            }
         }
+    }
+
+    /// Draws the show `t` seconds in. Each part draws even when another failed.
+    fn draw(&self, vr: &mut Vr, t: f32) -> [Result<(), VrError>; 3] {
+        let frame = self.frame(t);
+        let dot_deg = self.look().dot_deg;
+
+        // A finished show holds its last dot without a trail.
+        let tail = if frame.phase == Phase::Done {
+            frame.at
+        } else {
+            frame.tail
+        };
+        let ring = match frame.ring_deg {
+            Some(size) => vr.show_ring(RING, frame.at, size, RING_RIM_DEG, RING_COLOR),
+            None => vr.hide(RING),
+        };
+
+        [
+            vr.show_dot(DOT, frame.at, dot_deg, DOT_COLOR),
+            ring,
+            vr.show_trail(
+                TRAIL,
+                tail,
+                frame.at,
+                TRAIL_WIDTH_SHARE * dot_deg,
+                TRAIL_COLOR,
+                TRAIL_ALPHA,
+            ),
+        ]
     }
 }
 
-/// A show being played.
+/// A show being played against the clock.
 struct Playing {
     show: Show,
 
-    /// When its time 0 is; may be ahead, and then it waits at its start.
+    /// When its time 0 is.
     start: Instant,
 
     /// The test loops; a calibration's show ends.
     looping: bool,
-
-    /// The intro's overlays until the show starts, if it has one.
-    intro: Option<IntroOverlays>,
-
-    /// The captions' overlays, if the show has any.
-    captions: Option<CaptionOverlays>,
 }
 
-/// A show's captions, loaded when the show is set up.
-struct CaptionOverlays {
-    /// Each caption's start (seconds into the show), id and width in degrees.
-    lines: Vec<(f32, String, f32)>,
+/// Draws the texts that change at `now`.
+fn draw_texts(vr: &mut Vr, texts: &mut Texts, now: Instant) -> Result<(), VrError> {
+    texts.draw(now, |row, alpha| match alpha {
+        Some(alpha) => {
+            let at = Angles::new(0.0, row.pitch_deg);
 
-    /// The index of the caption showing.
-    showing: Option<usize>,
+            vr.place_image(&row.id, at, row.width_deg, alpha)
+        }
+        None => vr.hide(&row.id),
+    })
 }
 
-impl CaptionOverlays {
-    /// Loads, without showing, the overlays of `captions`, sorted by their start.
-    fn load(vr: &mut Vr, captions: &[Caption]) -> Result<Self, vr::VrError> {
-        let mut sorted: Vec<&Caption> = captions.iter().collect();
-        sorted.sort_by(|a, b| a.from_s.total_cmp(&b.from_s));
+/// What a guided show has in the headset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Scene {
+    /// The card of a step.
+    Card(usize),
 
-        let mut lines = Vec::with_capacity(sorted.len());
-        for (i, caption) in sorted.into_iter().enumerate() {
-            let id = format!("caption.{i}");
-            let width =
-                image::text_width_px(caption.text.chars().count()) as f32 * CAPTION_PIXEL_DEG;
+    /// A step's show.
+    Step(usize),
 
-            vr.load_image(&id, &image::text(&[(&caption.text, RING_COLOR)]))?;
-            lines.push((caption.from_s, id, width));
-        }
-
-        Ok(Self {
-            lines,
-            showing: None,
-        })
-    }
-
-    /// Shows the caption of show time `t`, changing only what changed.
-    fn show(&mut self, vr: &mut Vr, t: f32) -> Result<(), vr::VrError> {
-        let current = self.lines.iter().rposition(|(from, _, _)| t >= *from);
-
-        if current == self.showing {
-            return Ok(());
-        }
-
-        if let Some(old) = self.showing.take() {
-            vr.hide(&self.lines[old].1)?;
-        }
-        if let Some(index) = current {
-            let (_, id, width) = &self.lines[index];
-
-            vr.place_image(id, Angles::new(0.0, CAPTION_PITCH_DEG), *width)?;
-        }
-        self.showing = current;
-
-        Ok(())
-    }
+    /// Nothing but the backdrop: the job is over.
+    Over,
 }
 
-/// An intro's overlays, loaded when the show is set up.
-struct IntroOverlays {
-    /// The title and the lines: id, where, and width in degrees.
-    text: Vec<(String, Angles, f32)>,
+/// A step of a guided show, set up.
+struct GuidedStep {
+    /// The title, the lines and the prompt.
+    card: Vec<Row>,
 
-    /// The width of each countdown number's overlay, `count.1` first.
-    counts: Vec<f32>,
+    show: Show,
 
-    /// The number showing, once the intro shows.
-    showing: Option<u32>,
+    /// The title again, under the dot, for a step that keeps it.
+    caption: Option<Row>,
 }
 
-impl IntroOverlays {
-    /// Loads, without showing, the overlays of `intro` and of the numbers up to `seconds`.
-    fn load(vr: &mut Vr, intro: &Intro, seconds: u32) -> Result<Self, vr::VrError> {
-        let mut text = Vec::new();
-        let rows = std::iter::once((
-            &intro.title,
-            INTRO_TITLE_PITCH_DEG,
-            INTRO_TITLE_PIXEL_DEG,
-            DOT_COLOR,
-        ))
-        .chain(intro.lines.iter().enumerate().map(|(i, line)| {
-            let pitch = INTRO_LINE_PITCH_DEG - i as f32 * INTRO_LINE_STEP_DEG;
+/// A guided show being played.
+struct Guided {
+    guide: Arc<dyn Guide>,
+    steps: Vec<GuidedStep>,
 
-            (line, pitch, INTRO_LINE_PIXEL_DEG, RING_COLOR)
-        }));
+    /// What is up now, once anything is.
+    scene: Option<Scene>,
 
-        for (i, (line, pitch, pixel_deg, color)) in rows.enumerate() {
-            let id = format!("intro.{i}");
-            let width = image::text_width_px(line.chars().count()) as f32 * pixel_deg;
+    /// The cards and captions on their way in and out.
+    texts: Texts,
 
-            vr.load_image(&id, &image::text(&[(line, color)]))?;
-            text.push((id, Angles::new(0.0, pitch), width));
-        }
+    /// When the last step's dot began to fade, while it does.
+    dot_leaving: Option<Instant>,
 
-        let counts = (1..=seconds.max(1))
-            .map(|n| {
-                let number = n.to_string();
+    /// Whether a trigger was pulled at the last look, so one pull counts once.
+    trigger: bool,
 
-                vr.load_image(&format!("count.{n}"), &image::text(&[(&number, DOT_COLOR)]))
-                    .map(|()| image::text_width_px(number.len()) as f32 * INTRO_COUNT_PIXEL_DEG)
-            })
-            .collect::<Result<_, _>>()?;
+    /// When the job was first seen to be over.
+    over: Option<Instant>,
+}
 
-        Ok(Self {
-            text,
-            counts,
-            showing: None,
-        })
-    }
+impl Guided {
+    /// Loads, without showing, the text overlays of `steps` and the `prompt`.
+    fn load(
+        vr: &mut Vr,
+        steps: Vec<GuideStep>,
+        prompt: &Text,
+        guide: Arc<dyn Guide>,
+    ) -> Result<Self, VrError> {
+        vr.load_image(PROMPT, &prompt.image(DOT_COLOR))?;
 
-    /// Shows the text and the number `left`, changing only what changed.
-    fn show(&mut self, vr: &mut Vr, left: u32) -> Result<(), vr::VrError> {
-        let left = left.clamp(1, self.counts.len() as u32);
+        let mut loaded = Vec::with_capacity(steps.len());
+        for (
+            index,
+            GuideStep {
+                text,
+                show,
+                caption,
+            },
+        ) in steps.into_iter().enumerate()
+        {
+            let mut rows = Vec::with_capacity(text.lines.len() + 2);
 
-        if self.showing == Some(left) {
-            return Ok(());
-        }
+            for (row, line) in std::iter::once(&text.title).chain(&text.lines).enumerate() {
+                let id = format!("card.{index}.{row}");
+                let color = if row == 0 { DOT_COLOR } else { RING_COLOR };
+                let gap = if row == 1 { CARD_LINES_GAP_DEG } else { 0.0 };
 
-        if self.showing.is_none() {
-            for (id, at, width) in &self.text {
-                vr.place_image(id, *at, *width)?;
+                vr.load_image(&id, &line.image(color))?;
+                rows.push((id, line, gap));
             }
+            rows.push((PROMPT.to_owned(), prompt, CARD_PROMPT_GAP_DEG));
+
+            let heights: Vec<(f32, f32)> = rows
+                .iter()
+                .map(|(_, text, gap)| (text.height_deg(), *gap))
+                .collect();
+            let card: Vec<Row> = rows
+                .into_iter()
+                .zip(stack(&heights, CARD_PITCH_DEG))
+                .map(|((id, text, _), pitch_deg)| Row {
+                    id,
+                    pitch_deg,
+                    width_deg: text.width_deg(),
+                })
+                .collect();
+
+            // An overlay of its own, since the card's title still fades out elsewhere when
+            // the caption comes in.
+            let caption = if caption {
+                let id = format!("caption.{index}");
+                vr.load_image(&id, &text.title.image(DOT_COLOR))?;
+
+                Some(Row {
+                    id,
+                    pitch_deg: CAPTION_PITCH_DEG,
+                    width_deg: text.title.width_deg() * CAPTION_SCALE,
+                })
+            } else {
+                None
+            };
+
+            loaded.push(GuidedStep {
+                card,
+                show,
+                caption,
+            });
         }
 
-        let width = self.counts[left as usize - 1];
-        vr.place_image(
-            &format!("count.{left}"),
-            Angles::new(0.0, INTRO_COUNT_PITCH_DEG),
-            width,
-        )?;
+        Ok(Self {
+            guide,
+            steps: loaded,
+            scene: None,
+            texts: Texts::default(),
+            dot_leaving: None,
 
-        if let Some(old) = self.showing.replace(left) {
-            vr.hide(&format!("count.{old}"))?;
-        }
-
-        Ok(())
+            // A trigger already pulled doesn't confirm the first card.
+            trigger: true,
+            over: None,
+        })
     }
 
-    /// Takes the intro down.
-    fn hide(&self, vr: &mut Vr) -> Result<(), vr::VrError> {
-        self.text.iter().try_for_each(|(id, _, _)| vr.hide(id))?;
-
-        match self.showing {
-            Some(n) => vr.hide(&format!("count.{n}")),
-            None => Ok(()),
+    /// Changes what is up to `scene`, whose texts come in once the last ones have gone;
+    /// nothing when it is up already.
+    fn set_scene(&mut self, scene: Scene, now: Instant) {
+        if self.scene == Some(scene) {
+            return;
         }
+
+        let rows = match scene {
+            Scene::Card(index) => self.steps[index].card.as_slice(),
+            Scene::Step(index) => self.steps[index].caption.as_slice(),
+            Scene::Over => &[],
+        };
+        let wait = if self.scene.is_some() {
+            FADE_OUT
+        } else {
+            Duration::ZERO
+        };
+        self.texts.change(rows, now, wait);
+
+        // A step draws its dot itself; anywhere else the last one's goes.
+        self.dot_leaving = match scene {
+            Scene::Step(_) => None,
+            Scene::Card(_) | Scene::Over => Some(now),
+        };
+        self.scene = Some(scene);
+    }
+
+    /// Draws what is on its way at `now`: the texts, and a finished step's dot, which
+    /// fades with its ring as the texts do.
+    fn draw_changes(&mut self, vr: &mut Vr, now: Instant) -> [Result<(), VrError>; 2] {
+        let texts = draw_texts(vr, &mut self.texts, now);
+
+        let dot = match self.dot_leaving {
+            Some(since) if now < since + FADE_OUT => {
+                let left = 1.0 - (now - since).as_secs_f32() / FADE_OUT.as_secs_f32();
+
+                vr.hide(TRAIL)
+                    .and(vr.fade(DOT, left))
+                    .and(vr.fade(RING, left))
+            }
+            Some(_) => {
+                let hidden = vr.hide(DOT).and(vr.hide(RING));
+                if hidden.is_ok() {
+                    self.dot_leaving = None;
+                }
+
+                hidden
+            }
+            None => Ok(()),
+        };
+
+        [texts, dot]
     }
 }
 
@@ -497,9 +554,10 @@ enum Request {
     Disconnect(oneshot::Sender<()>),
     Test(VrTest, oneshot::Sender<()>),
     Play(Box<PlayRequest>, oneshot::Sender<()>),
+    Guide(Box<GuideRequest>, oneshot::Sender<()>),
     StopShow(oneshot::Sender<()>),
     Preview(Option<GazeSource>, oneshot::Sender<()>),
-    ShowCheck(Box<[Option<GazeCheck>; 2]>, f32, oneshot::Sender<()>),
+    ShowCheck(Box<CheckRequest>, oneshot::Sender<()>),
     Stop,
 }
 
@@ -508,8 +566,29 @@ struct PlayRequest {
     show: Show,
     start: Instant,
     backdrop: bool,
-    intro: Option<Intro>,
-    captions: Vec<Caption>,
+}
+
+/// What [`VrService::guide`] asks for.
+struct GuideRequest {
+    steps: Vec<GuideStep>,
+    prompt: Text,
+    guide: Arc<dyn Guide>,
+}
+
+/// What [`VrService::show_check`] asks for.
+struct CheckRequest {
+    checks: [Option<GazeCheck>; 2],
+    texts: [Option<Text>; 2],
+    full_scale: f32,
+}
+
+/// A check's result while it shows.
+struct CheckShown {
+    /// Each eye's text, fading in.
+    texts: Texts,
+
+    /// When it is taken down.
+    until: Instant,
 }
 
 /// The SteamVR connection and its thread.
@@ -577,33 +656,36 @@ impl VrService {
     }
 
     /// Plays `show` with its time 0 at `start`, in place of the test, over the
-    /// backdrop or over the scene. An `intro` shows until `start`, with the seconds
-    /// left counted down, and `captions` under the dot while it plays. Fails when not
-    /// connected or the overlays can't be set up.
-    pub async fn play(
-        &self,
-        show: Show,
-        start: Instant,
-        backdrop: bool,
-        intro: Option<Intro>,
-        captions: Vec<Caption>,
-    ) -> Result<(), String> {
+    /// backdrop or over the scene. Fails when not connected or the overlays can't be
+    /// set up.
+    pub async fn play(&self, show: Show, start: Instant, backdrop: bool) -> Result<(), String> {
         let request = PlayRequest {
             show,
             start,
             backdrop,
-            intro,
-            captions,
         };
-        let status = self
-            .ask(|done| Request::Play(Box::new(request), done))
-            .await;
 
-        match (status.connected, status.error) {
-            (false, _) => Err("SteamVR isn't connected".to_owned()),
-            (true, Some(error)) => Err(error),
-            (true, None) => Ok(()),
-        }
+        self.ask_to_show(|done| Request::Play(Box::new(request), done))
+            .await
+    }
+
+    /// Plays `steps` on the backdrop as `guide` goes through them, in place of the test:
+    /// each step's card over `prompt` while it waits, then its show. Fails when not
+    /// connected or the overlays can't be set up.
+    pub async fn guide(
+        &self,
+        steps: Vec<GuideStep>,
+        prompt: Text,
+        guide: Arc<dyn Guide>,
+    ) -> Result<(), String> {
+        let request = GuideRequest {
+            steps,
+            prompt,
+            guide,
+        };
+
+        self.ask_to_show(|done| Request::Guide(Box::new(request), done))
+            .await
     }
 
     /// Takes down the show being played, if any.
@@ -618,22 +700,22 @@ impl VrService {
     }
 
     /// Shows each eye's (left, right) check result for a few seconds: the check dots,
-    /// where the gaze landed and the median miss. `full_scale` is the gaze full scale
-    /// in degrees.
+    /// where the gaze landed and, above them, that eye's text. `full_scale` is the gaze
+    /// full scale in degrees.
     pub async fn show_check(
         &self,
         checks: [Option<GazeCheck>; 2],
+        texts: [Option<Text>; 2],
         full_scale: f32,
     ) -> Result<(), String> {
-        let status = self
-            .ask(|done| Request::ShowCheck(Box::new(checks), full_scale, done))
-            .await;
+        let request = CheckRequest {
+            checks,
+            texts,
+            full_scale,
+        };
 
-        match (status.connected, status.error) {
-            (false, _) => Err("SteamVR isn't connected".to_owned()),
-            (true, Some(error)) => Err(error),
-            (true, None) => Ok(()),
-        }
+        self.ask_to_show(|done| Request::ShowCheck(Box::new(request), done))
+            .await
     }
 
     /// Disconnects and ends the thread, for app exit.
@@ -642,6 +724,20 @@ impl VrService {
 
         if let Some(thread) = lock(&self.thread).take() {
             let _ = thread.join();
+        }
+    }
+
+    /// Like [`Self::ask`], for a request that shows something: fails when it doesn't.
+    async fn ask_to_show(
+        &self,
+        request: impl FnOnce(oneshot::Sender<()>) -> Request,
+    ) -> Result<(), String> {
+        let status = self.ask(request).await;
+
+        match (status.connected, status.error) {
+            (false, _) => Err("SteamVR isn't connected".to_owned()),
+            (true, Some(error)) => Err(error),
+            (true, None) => Ok(()),
         }
     }
 
@@ -663,13 +759,14 @@ struct Worker {
     vr: Option<Vr>,
     test: VrTest,
     playing: Option<Playing>,
+    guided: Option<Guided>,
     last_eye_check: Instant,
 
     /// The preview's gaze while it is on.
     preview: Option<GazeSource>,
 
     /// When a check's result is taken down, while one shows.
-    check_until: Option<Instant>,
+    check: Option<CheckShown>,
 
     /// Whether to connect by itself whenever SteamVR runs, and when to look next.
     auto_connect: bool,
@@ -690,9 +787,10 @@ impl Worker {
             vr: None,
             test: VrTest::Off,
             playing: None,
+            guided: None,
             last_eye_check: Instant::now(),
             preview: None,
-            check_until: None,
+            check: None,
             auto_connect: true,
             next_check: Instant::now(),
             log,
@@ -707,7 +805,14 @@ impl Worker {
         loop {
             // Idle, the thread only waits; connected, it wakes to poll and draw too.
             let request = if self.vr.is_some() {
-                let wait = if self.playing.is_some() || self.preview.is_some() {
+                let animating = self.playing.is_some()
+                    || self.guided.is_some()
+                    || self.preview.is_some()
+                    || self
+                        .check
+                        .as_ref()
+                        .is_some_and(|check| check.texts.moving());
+                let wait = if animating {
                     FRAME_INTERVAL
                 } else {
                     POLL_INTERVAL
@@ -756,12 +861,17 @@ impl Worker {
                     self.play(*request);
                     let _ = done.send(());
                 }
+                Some(Request::Guide(request, done)) => {
+                    self.start_guided(*request);
+                    let _ = done.send(());
+                }
                 Some(Request::StopShow(done)) => {
-                    if self
+                    let a_show = self
                         .playing
                         .as_ref()
-                        .is_some_and(|playing| !playing.looping)
-                    {
+                        .is_some_and(|playing| !playing.looping);
+
+                    if a_show || self.guided.is_some() {
                         self.start_test(VrTest::Off);
                     }
                     let _ = done.send(());
@@ -770,8 +880,8 @@ impl Worker {
                     self.set_preview(source);
                     let _ = done.send(());
                 }
-                Some(Request::ShowCheck(checks, full_scale, done)) => {
-                    self.show_check(&checks, full_scale);
+                Some(Request::ShowCheck(request, done)) => {
+                    self.show_check(&request);
                     let _ = done.send(());
                 }
                 Some(Request::Stop) => break,
@@ -858,8 +968,9 @@ impl Worker {
     fn shows_nothing(&self) -> bool {
         self.test == VrTest::Off
             && self.playing.is_none()
+            && self.guided.is_none()
             && self.preview.is_none()
-            && self.check_until.is_none()
+            && self.check.is_none()
     }
 
     /// Connects again when fewer than `needed` uploads are left. Every overlay goes, so
@@ -930,8 +1041,9 @@ impl Worker {
 
         self.test = VrTest::Off;
         self.playing = None;
+        self.end_guided();
         self.preview = None;
-        self.check_until = None;
+        self.check = None;
         self.update(|status| {
             status.connected = false;
             status.ipd_mm = None;
@@ -1013,8 +1125,6 @@ impl Worker {
                         show: Show::Dots(grid),
                         start: Instant::now(),
                         looping: true,
-                        intro: None,
-                        captions: None,
                     });
                 })
             }
@@ -1034,7 +1144,7 @@ impl Worker {
         self.draw();
     }
 
-    /// Starts a calibration's show at its start, after its intro, in place of the test.
+    /// Starts a calibration's show at its start, in place of the test.
     fn play(&mut self, request: PlayRequest) {
         self.stop_all();
         self.make_room(SETUP_UPLOADS);
@@ -1047,48 +1157,71 @@ impl Worker {
             show,
             start,
             backdrop,
-            intro,
-            captions,
         } = request;
         let look = show.look();
-        let seconds = start
-            .saturating_duration_since(Instant::now())
-            .as_secs_f32()
-            .ceil() as u32;
         let result = vr
             .hide_all()
-            .and_then(|()| Self::set_stage(vr, &look, backdrop))
-            .and_then(|()| {
-                intro
-                    .map(|intro| IntroOverlays::load(vr, &intro, seconds))
-                    .transpose()
-            })
-            .and_then(|intro| {
-                let captions = (!captions.is_empty())
-                    .then(|| CaptionOverlays::load(vr, &captions))
-                    .transpose()?;
+            .and_then(|()| Self::set_stage(vr, &look, backdrop));
 
-                Ok((intro, captions))
+        if result.is_ok() {
+            self.playing = Some(Playing {
+                show,
+                start,
+                looping: false,
             });
+        }
 
         let what = if backdrop {
             "show on the backdrop"
         } else {
             "show over the scene"
         };
-        let result = result.map(|(intro, captions)| {
-            self.playing = Some(Playing {
-                show,
-                start,
-                looping: false,
-                intro,
-                captions,
-            });
-        });
-
         let error = self.set_up(what, result);
         self.update(|status| status.error = error);
         self.draw();
+    }
+
+    /// Starts a guided show at the step its job is at, in place of the test.
+    fn start_guided(&mut self, request: GuideRequest) {
+        self.stop_all();
+        self.make_room(SETUP_UPLOADS);
+
+        let Some(vr) = &mut self.vr else {
+            return;
+        };
+
+        let GuideRequest {
+            steps,
+            prompt,
+            guide,
+        } = request;
+
+        // The rings are readied for the largest any step starts with.
+        let look = steps
+            .iter()
+            .map(|step| step.show.look())
+            .reduce(|a, b| Look {
+                ring_start_deg: a.ring_start_deg.max(b.ring_start_deg),
+                ..a
+            })
+            .unwrap_or_default();
+        let result = vr
+            .hide_all()
+            .and_then(|()| Self::set_stage(vr, &look, true))
+            .and_then(|()| Guided::load(vr, steps, &prompt, guide))
+            .map(|guided| self.guided = Some(guided));
+
+        let error = self.set_up("guided show", result);
+        self.update(|status| status.error = error);
+        self.draw();
+    }
+
+    /// Forgets the guided show, if any, and lets its job know. A job that is over
+    /// already takes no note of it.
+    fn end_guided(&mut self) {
+        if let Some(guided) = self.guided.take() {
+            guided.guide.lost();
+        }
     }
 
     /// Forgets the test, the show, the preview and a check's result, without taking
@@ -1100,8 +1233,9 @@ impl Worker {
 
         self.test = VrTest::Off;
         self.playing = None;
+        self.end_guided();
         self.preview = None;
-        self.check_until = None;
+        self.check = None;
         self.update(|status| {
             status.test = VrTest::Off;
             status.preview = false;
@@ -1152,9 +1286,16 @@ impl Worker {
     }
 
     /// Shows a check's result: a marker on each check dot, each eye's dots where its
-    /// gaze landed, and each eye's median miss above. It is taken down after
+    /// gaze landed, and each eye's text above, in its color. It is taken down after
     /// [`CHECK_RESULT_TIME`].
-    fn show_check(&mut self, checks: &[Option<GazeCheck>; 2], full_scale: f32) {
+    fn show_check(&mut self, request: &CheckRequest) {
+        let CheckRequest {
+            checks,
+            texts,
+            full_scale,
+        } = request;
+        let full_scale = *full_scale;
+
         self.stop_all();
         self.make_room(SETUP_UPLOADS);
 
@@ -1187,46 +1328,54 @@ impl Worker {
                 vr.show_image(&format!("mark.{i}"), &marker, target, MARKER_DEG)?;
             }
 
-            let mut spans = Vec::new();
             for (index, (check, eye)) in checks.iter().zip(eyes).enumerate() {
                 let Some(check) = check else {
                     continue;
                 };
-                let (side, letter) = [("left", "L"), ("right", "R")][index];
+                let side = ["left", "right"][index];
 
                 for (i, dot) in check.dots.iter().enumerate() {
                     let at = seen_at(eye, dot.got, full_scale);
 
                     vr.show_dot(&format!("{side}.{i}"), at, GAZE_DOT_DEG, EYE_COLORS[index])?;
                 }
-
-                if !spans.is_empty() {
-                    spans.push(("   ".to_owned(), TRAIL_COLOR));
-                }
-                spans.push((
-                    format!("{letter} {:.1}°", check.median_deg),
-                    EYE_COLORS[index],
-                ));
             }
 
-            let spans: Vec<(&str, [u8; 3])> = spans
+            let rows: Vec<(usize, &Text)> = texts
                 .iter()
-                .map(|(text, color)| (text.as_str(), *color))
+                .enumerate()
+                .filter_map(|(index, text)| text.as_ref().map(|text| (index, text)))
                 .collect();
-            let chars = spans.iter().map(|(text, _)| text.chars().count()).sum();
-            let width = image::text_width_px(chars) as f32 * TEXT_PIXEL_DEG;
+            let heights: Vec<(f32, f32)> = rows
+                .iter()
+                .map(|(_, text)| (text.height_deg(), 0.0))
+                .collect();
 
-            vr.show_image(
-                "text",
-                &image::text(&spans),
-                Angles::new(0.0, TEXT_PITCH_DEG),
-                width,
-            )
+            let mut result = Vec::with_capacity(rows.len());
+            for (&(index, text), pitch_deg) in rows.iter().zip(stack(&heights, RESULT_PITCH_DEG)) {
+                let id = format!("result.{index}");
+                vr.load_image(&id, &text.image(EYE_COLORS[index]))?;
+
+                result.push(Row {
+                    id,
+                    pitch_deg,
+                    width_deg: text.width_deg(),
+                });
+            }
+
+            Ok(result)
         })();
 
-        if result.is_ok() {
-            self.check_until = Some(Instant::now() + CHECK_RESULT_TIME);
-        }
+        let result = result.map(|rows| {
+            let now = Instant::now();
+            let mut texts = Texts::default();
+            texts.change(&rows, now, Duration::ZERO);
+
+            self.check = Some(CheckShown {
+                texts,
+                until: now + CHECK_RESULT_TIME,
+            });
+        });
 
         let error = self.set_up("check result", result);
         self.update(|status| status.error = error);
@@ -1284,44 +1433,32 @@ impl Worker {
             return;
         }
 
-        if let (Some(vr), Some(until)) = (&mut self.vr, self.check_until)
-            && Instant::now() >= until
-        {
-            self.check_until = None;
+        if let (Some(vr), Some(check)) = (&mut self.vr, &mut self.check) {
+            let now = Instant::now();
 
-            if let Err(error) = vr.hide_all() {
-                self.drawn([Err(error)]);
+            let drawn = if now >= check.until {
+                self.check = None;
+                vr.hide_all()
+            } else {
+                draw_texts(vr, &mut check.texts, now)
+            };
+            if drawn.is_err() {
+                self.drawn([drawn]);
             }
         }
 
-        let (Some(vr), Some(playing)) = (&mut self.vr, &mut self.playing) else {
+        if self.guided.is_some() {
+            self.draw_guided();
+            return;
+        }
+
+        let (Some(vr), Some(playing)) = (&mut self.vr, &self.playing) else {
             return;
         };
 
         let duration = playing.show.duration_s();
         let now = Instant::now();
 
-        // Until the show starts its intro shows, without the dot; then it goes.
-        if let Some(intro) = &mut playing.intro {
-            let result = if now < playing.start {
-                let left = playing.start.duration_since(now).as_secs_f32().ceil() as u32;
-
-                intro.show(vr, left)
-            } else {
-                let hidden = intro.hide(vr);
-                playing.intro = None;
-
-                hidden
-            };
-
-            if let Err(error) = result {
-                self.drawn([Err(error)]);
-                return;
-            }
-            if now < playing.start {
-                return;
-            }
-        }
         let elapsed = now.saturating_duration_since(playing.start).as_secs_f32();
 
         let t = if playing.looping && duration > 0.0 {
@@ -1345,42 +1482,70 @@ impl Worker {
             return;
         }
 
-        let caption = playing
-            .captions
-            .as_mut()
-            .map_or(Ok(()), |captions| captions.show(vr, t));
-
-        let frame = playing.show.frame(t);
-        let dot_deg = playing.show.look().dot_deg;
-
-        // A finished show holds its last dot without a trail.
-        let tail = if frame.phase == Phase::Done {
-            frame.at
-        } else {
-            frame.tail
-        };
-        let frame = Frame { tail, ..frame };
-
-        // Each part draws even when another failed, and the first error shows.
-        let ring = match frame.ring_deg {
-            Some(size) => vr.show_ring(RING, frame.at, size, RING_RIM_DEG, RING_COLOR),
-            None => vr.hide(RING),
-        };
-        let results = [
-            caption,
-            vr.show_dot(DOT, frame.at, dot_deg, DOT_COLOR),
-            ring,
-            vr.show_trail(
-                TRAIL,
-                frame.tail,
-                frame.at,
-                TRAIL_WIDTH_SHARE * dot_deg,
-                TRAIL_COLOR,
-                TRAIL_ALPHA,
-            ),
-        ];
+        let results = playing.show.draw(vr, t);
 
         self.drawn(results);
+    }
+
+    /// Draws where a guided show's job is: the card of the step it waits with, where a
+    /// pulled trigger confirms it, or the running step's show. A moment after the job is
+    /// over everything goes.
+    fn draw_guided(&mut self) {
+        let (Some(vr), Some(guided)) = (&mut self.vr, &mut self.guided) else {
+            return;
+        };
+        let now = Instant::now();
+
+        let Some(at) = guided.guide.at().filter(|at| at.index < guided.steps.len()) else {
+            if now < *guided.over.get_or_insert(now) + SHOW_END_HOLD {
+                guided.set_scene(Scene::Over, now);
+
+                let changes = guided.draw_changes(vr, now);
+                self.drawn(changes);
+
+                return;
+            }
+
+            let hidden = vr.hide_all();
+            self.guided = None;
+
+            if let Some(line) = self.outage.end(now, "the show ended while failing,") {
+                self.log.warn(&line);
+            }
+            if hidden.is_err() {
+                self.drawn([hidden]);
+            }
+
+            return;
+        };
+
+        match at.started {
+            None => {
+                guided.set_scene(Scene::Card(at.index), now);
+
+                let changes = guided.draw_changes(vr, now);
+                let trigger = vr.trigger_pressed();
+
+                if trigger && !guided.trigger {
+                    guided.guide.confirm();
+                }
+                guided.trigger = trigger;
+
+                self.drawn(changes);
+            }
+            Some(started) => {
+                guided.set_scene(Scene::Step(at.index), now);
+
+                let [texts, _] = guided.draw_changes(vr, now);
+                let t = now.saturating_duration_since(started).as_secs_f32();
+                let [dot, ring, trail] = guided.steps[at.index].show.draw(vr, t);
+
+                // A trigger still pulled when the next card shows doesn't confirm it.
+                guided.trigger = true;
+
+                self.drawn([texts, dot, ring, trail]);
+            }
+        }
     }
 
     /// Finishes setting up `what`: logs how it went and what it took, and takes down what

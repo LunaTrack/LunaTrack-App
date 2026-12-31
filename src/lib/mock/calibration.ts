@@ -72,10 +72,12 @@ const RESULT_HOLD_MS = 1000
 // The default layout of the backend, imported from the Rust crate so the two cannot drift apart.
 const LAYOUT = layoutJson as Layout
 
-/** A phase of a fake job and the time it ends. */
+/** One phase of a fake job. */
 interface MockPhase {
     phase: JobPhase
-    endsAt: number
+    ms: number
+    /** What the phase is, for a job whose phases are steps of different kinds. */
+    kind?: JobKind
 }
 
 /** A running or just-finished fake job. */
@@ -84,13 +86,18 @@ interface MockJob {
     kind: JobKind
     /** In order; the last one ends the job. */
     phases: MockPhase[]
-    /** When the whole job ends. */
-    endsAt: number
+    /** The current phase. */
+    index: number
+    /** When it began, or null while the job waits for the user to confirm it. */
+    startedAt: number | null
     /** Set once the job is over; the result is shown until `holdUntil`. */
     holdUntil: number | null
     /** Started from the VR buttons. */
     vr: boolean
 }
+
+/** Whether a job waits before each of its phases until the user confirms. */
+const isGuided = (kind: JobKind) => kind === 'eyelid' || kind === 'gazeAuto'
 
 /** Parameter descriptions, copied from `param_specs` in crates/calib/src/filter/mod.rs (defaults are strength 0.5). */
 const SMOOTH_SPECS: ParamSpec[] = [
@@ -232,47 +239,63 @@ export function createCalibrationHandlers(): Record<string, (args: Args) => unkn
 
     const info: LayoutInfo = { layout: LAYOUT, warning: null, unavailableActions: [] }
 
-    /** The phases a job of this kind runs through, each with the time it ends, counted from `start`. */
-    const phasesOf = (kind: JobKind, start: number): MockPhase[] => {
-        // Durations as the backend runs them; the auto ones of the other kinds last as long as the global setting
-        let plan: { phase: JobPhase; ms: number }[] = [{ phase: 'recording', ms: calibration.global.autoCalibrateSec * 1000 }]
+    /** The phases a job of this kind runs through, with the durations of the backend. */
+    const phasesOf = (kind: JobKind): MockPhase[] => {
+        const lookAround = calibration.global.autoCalibrateSec * 1000
 
-        if (kind === 'recenter') plan = [{ phase: 'countdown', ms: calibration.global.recenterDelaySec * 1000 }]
-        if (kind === 'eyelid') {
-            plan = [
-                { phase: 'countdown', ms: 10000 },
-                { phase: 'keepOpen', ms: 5000 },
-                { phase: 'closeEyes', ms: 5000 },
-                { phase: 'openWide', ms: 5000 }
-            ]
+        switch (kind) {
+            case 'recenter':
+                return [{ phase: 'countdown', ms: calibration.global.recenterDelaySec * 1000 }]
+            case 'eyelid':
+                return [
+                    { phase: 'keepOpen', ms: 5000 },
+                    { phase: 'closeEyes', ms: 5000 },
+                    { phase: 'openWide', ms: 5000 }
+                ]
+            case 'expression':
+                return [{ phase: 'recording', ms: 8000 }]
+            // The 17 dots of 2.5 s each after a 1 s lead-in
+            case 'gazeDots':
+                return [{ phase: 'recording', ms: 1000 + 17 * 2500 }]
+            // The precise recenter's five dots of 2.5 s
+            case 'preciseRecenter':
+                return [{ phase: 'recording', ms: 5 * 2500 }]
+            // As src-tauri/src/vr_calibration.rs plays them
+            case 'gazeAuto':
+                return [
+                    { phase: 'recording', ms: 2000, kind: 'recenter' },
+                    { phase: 'recording', ms: lookAround, kind: 'lookAround' },
+                    { phase: 'recording', ms: 17 * 2500, kind: 'gazeDots' },
+                    { phase: 'recording', ms: 5 * 2500, kind: 'gazeCheck' }
+                ]
+            default:
+                return [{ phase: 'recording', ms: lookAround }]
         }
-        if (kind === 'expression') plan = [{ phase: 'recording', ms: 8000 }]
-        // The 17 dots of 2.5 s each after a 1 s lead-in, as src-tauri/src/vr_calibration.rs plays them
-        if (kind === 'gazeDots') plan = [{ phase: 'recording', ms: 1000 + 17 * 2500 }]
-        // The precise recenter's five dots of 2.5 s
-        if (kind === 'preciseRecenter') plan = [{ phase: 'recording', ms: 5 * 2500 }]
-        // A 10 s countdown, then recenter 2 s, look-around, 17 dots of 2.5 s and 5 check dots, as
-        // src-tauri/src/vr_calibration.rs plays them
-        if (kind === 'gazeAuto')
-            plan = [
-                { phase: 'countdown', ms: 10000 },
-                { phase: 'recording', ms: 2000 + calibration.global.autoCalibrateSec * 1000 + 22 * 2500 }
-            ]
-
-        let end = start
-
-        return plan.map(({ phase, ms }) => {
-            end += ms
-
-            return { phase, endsAt: end }
-        })
     }
 
-    /** The job and result the snapshot shows at time `now`; ends the job when its time is up. */
+    /** A new job, which starts now or waits for its first confirmation. */
+    const newJob = (item: string, kind: JobKind, vr: boolean, phases = phasesOf(kind)): MockJob => ({
+        item,
+        kind,
+        phases,
+        index: 0,
+        startedAt: isGuided(kind) ? null : Date.now(),
+        holdUntil: null,
+        vr
+    })
+
+    /** The job and result the snapshot shows at time `now`; moves the job on when a phase's time is up. */
     const jobView = (now: number): { status: JobStatus | null; result: JobResultView | null } => {
         if (!job) return { status: null, result: null }
 
-        if (job.holdUntil === null && now >= job.endsAt) job.holdUntil = now + RESULT_HOLD_MS
+        if (job.holdUntil === null && job.startedAt !== null && now >= job.startedAt + job.phases[job.index].ms) {
+            if (job.index === job.phases.length - 1) {
+                job.holdUntil = now + RESULT_HOLD_MS
+            } else {
+                job.index += 1
+                job.startedAt = isGuided(job.kind) ? null : now
+            }
+        }
         if (job.holdUntil !== null) {
             if (now >= job.holdUntil) {
                 job = null
@@ -283,20 +306,21 @@ export function createCalibrationHandlers(): Record<string, (args: Args) => unkn
             return { status: null, result: job.item === watched ? { kind: job.kind, ok: true, message: null } : null }
         }
 
-        // The phase running now; the last phase holds if nothing else matches
-        const current = job.phases.find(phase => now < phase.endsAt) ?? job.phases[job.phases.length - 1]
+        const current = job.phases[job.index]
+        const left = job.startedAt === null ? current.ms : Math.max(0, job.startedAt + current.ms - now)
+        const later = job.phases.slice(job.index + 1).reduce((sum, { ms }) => sum + ms, 0)
 
         return {
             status: {
                 kind: job.kind,
                 item: job.item,
                 phase: current.phase,
-                phaseRemainingMs: Math.max(0, Math.round(current.endsAt - now)),
-                remainingMs: Math.max(0, Math.round(job.endsAt - now)),
+                phaseRemainingMs: Math.round(left),
+                remainingMs: Math.round(left + later),
                 vr: job.vr,
-                // The sequence reports no stage before its first step; after that the mock stays on the first one
-                ...(job.kind === 'gazeAuto' && current.phase !== 'countdown'
-                    ? { stage: { kind: 'recenter' as const, index: 0, count: 4 } }
+                waiting: job.startedAt === null,
+                ...(isGuided(job.kind)
+                    ? { stage: { kind: current.kind ?? job.kind, index: job.index, count: job.phases.length } }
                     : {})
             },
             result: null
@@ -419,9 +443,7 @@ export function createCalibrationHandlers(): Record<string, (args: Args) => unkn
             const kind = args.kind as JobKind
             if (!item) throw `unknown item ${String(args.item)}`
 
-            const phases = phasesOf(kind, Date.now())
-
-            job = { item: item.id, kind, phases, endsAt: phases[phases.length - 1].endsAt, holdUntil: null, vr: false }
+            job = newJob(item.id, kind, false)
         },
         // Connection isn't checked here: the VR mock keeps that state, and the page only offers this when connected.
         start_vr_calibration: args => {
@@ -437,11 +459,12 @@ export function createCalibrationHandlers(): Record<string, (args: Args) => unkn
             if (!kind) throw `unknown VR calibration ${String(args.kind)}`
 
             // The headset's fast recenter takes 2 s
-            const phases =
-                kind === 'recenter' ? [{ phase: 'recording' as const, endsAt: Date.now() + 2000 }] : phasesOf(kind, Date.now())
+            const phases: MockPhase[] = kind === 'recenter' ? [{ phase: 'recording', ms: 2000 }] : phasesOf(kind)
 
-            const item = kind === 'eyelid' ? 'eyelid' : 'gaze'
-            job = { item, kind, phases, endsAt: phases[phases.length - 1].endsAt, holdUntil: null, vr: true }
+            job = newJob(kind === 'eyelid' ? 'eyelid' : 'gaze', kind, true, phases)
+        },
+        confirm_calibration_step: () => {
+            if (job && job.holdUntil === null) job.startedAt ??= Date.now()
         },
         cancel_calibration_job: () => {
             job = null

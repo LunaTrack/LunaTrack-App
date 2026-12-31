@@ -4,7 +4,7 @@ use calib::gaze_fit::{self, EyeFit};
 use calib::{
     AxisKey, AxisOutput, AxisParams, Calibration, Domain, DotSample, DotWindow, Engine, FilterMode,
     FilterSettings, FilterTuning, GazeCheck, GazeFit, GazeRun, Job, JobKind, JobPhase, JobStep,
-    Layout, MapMode, MonotoneCubic, Outputs, Point, RawFrame, RunContext,
+    Layout, MapMode, MonotoneCubic, Outputs, Point, RawFrame, RunContext, StepAt,
 };
 
 const FULL_SCALE: f32 = 30.0;
@@ -473,18 +473,16 @@ fn a_look_around_replaces_a_dot_fit() {
 #[test]
 fn the_auto_sequence_chains_its_steps_and_applies_once() {
     // Property: recenter, look-around, dots, recenter and check run one after
-    // another as one job; it reports each step, the dots fit what it learned, the
-    // last recenter centers the gaze under that fit, and the check measures the
-    // result, center included.
+    // another as one job, each from the moment it is confirmed; it reports each step,
+    // the dots fit what it learned, the last recenter centers the gaze under that fit,
+    // and the check measures the result, center included.
     let layout = Layout::embedded();
     let calibration = unfiltered(&layout);
     let item = layout.item("gaze").expect("gaze").clone();
     let base = calibration.items["gaze"].clone();
     let targets = grid();
 
-    // Recenter 0..1, look-around 1..11, dots 11..37, recenter 37..39, check 39.5..49.5.
-    let dots_from = 11.0;
-    let check_from = 39.5;
+    // Each step is built from 0 and moves to its confirmation.
     let checks = [
         [0.5, 0.3],
         [-0.5, 0.3],
@@ -496,8 +494,8 @@ fn the_auto_sequence_chains_its_steps_and_applies_once() {
         .iter()
         .enumerate()
         .map(|(i, &target)| DotWindow {
-            from: check_from + i as f64 * 2.0 + 1.5,
-            to: check_from + i as f64 * 2.0 + 2.0,
+            from: i as f64 * 2.0 + 1.5,
+            to: i as f64 * 2.0 + 2.0,
             targets: [target, target],
         })
         .collect();
@@ -505,8 +503,8 @@ fn the_auto_sequence_chains_its_steps_and_applies_once() {
         .iter()
         .enumerate()
         .map(|(i, &target)| DotWindow {
-            from: dots_from + i as f64 * 2.0 + 1.5,
-            to: dots_from + i as f64 * 2.0 + 2.0,
+            from: i as f64 * 2.0 + 1.5,
+            to: i as f64 * 2.0 + 2.0,
             targets: [target, target],
         })
         .collect();
@@ -521,58 +519,69 @@ fn the_auto_sequence_chains_its_steps_and_applies_once() {
                 global.auto_calibrate_sec = 10.0;
                 global
             },
-            1.0,
+            0.0,
         )
         .expect("look around"),
-        Job::start_dots(&item, &base, windows, FULL_SCALE, dots_from).expect("dots"),
-        Job::start_recenter(&item, &base, 2.0, 37.0).expect("recenter"),
-        Job::start_check(&item, &base, check_windows, FULL_SCALE, check_from).expect("check"),
+        Job::start_dots(&item, &base, windows, FULL_SCALE, 0.0).expect("dots"),
+        Job::start_recenter(&item, &base, 2.0, 0.0).expect("recenter"),
+        Job::start_check(&item, &base, check_windows, FULL_SCALE, 0.0).expect("check"),
     ];
     let context = RunContext {
         started_unix_ms: Some(1),
         model: Some("etvrLeap".to_owned()),
         eye_positions: None,
     };
-    let mut job = Job::start_sequence(JobKind::GazeAuto, steps)
+    let mut job = Job::start_sequence(JobKind::GazeAuto, steps, 0.0)
         .expect("sequence")
         .with_run_context(context.clone());
 
-    // Where the eye looks: around during the look-around, the grid's dots, a
-    // little right of the middle for the last recenter, then the check dots.
-    let look = |t: f64| -> [f32; 2] {
-        if (1.0..11.0).contains(&t) {
-            let a = t as f32 * 2.0;
-            [a.cos() * 0.8, a.sin() * 0.6]
-        } else if (dots_from..37.0).contains(&t) {
-            targets[(((t - dots_from) / 2.0) as usize).min(targets.len() - 1)]
-        } else if t >= check_from {
-            checks[(((t - check_from) / 2.0) as usize).min(checks.len() - 1)]
-        } else if t >= 37.0 {
-            [0.1, 0.0]
-        } else {
-            [0.0, 0.0]
+    // Where the eye looks, by step and seconds into it: around during the look-around,
+    // the grid's dots, a little right of the middle for the last recenter, then the
+    // check dots. While a step waits it looks far off, which must not count.
+    let look = |step: StepAt, t: f64| -> [f32; 2] {
+        let Some(from) = step.started else {
+            return [-0.9, 0.9];
+        };
+        let t = t - from;
+
+        match step.index {
+            0 => [0.0, 0.0],
+            1 => {
+                let a = t as f32 * 2.0;
+                [a.cos() * 0.8, a.sin() * 0.6]
+            }
+            2 => targets[((t / 2.0) as usize).min(targets.len() - 1)],
+            3 => [0.1, 0.0],
+            _ => checks[((t / 2.0) as usize).min(checks.len() - 1)],
         }
     };
 
     let mut stages = Vec::new();
+    let mut waited = 0;
     for k in 0..10_000 {
         let t = f64::from(k) / 60.0;
-        let raw = camera(look(t));
+
+        // Each step is read for a second before it is confirmed.
+        if job.step().expect("steps").started.is_none() {
+            waited += 1;
+            if waited > 60 {
+                assert!(job.confirm(t));
+                waited = 0;
+            }
+        }
+
+        let at = look(job.step().expect("steps"), t);
+        let raw = camera(at);
         // A lid that opens more looking up, so there is a model to learn.
-        let lid = 0.3 + 0.05 * look(t)[1];
+        let lid = 0.3 + 0.05 * at[1];
 
         match job.advance(t, &tick_outputs([raw, raw], [lid, lid])) {
             JobStep::Running(status) => {
                 assert_eq!(status.kind, JobKind::GazeAuto);
 
-                // The wait before the check names no stage.
-                let Some(stage) = status.stage else {
-                    assert!((39.0..39.5).contains(&t), "{t}");
-                    continue;
-                };
-
-                if stages.last() != Some(&stage.kind) {
-                    stages.push(stage.kind);
+                let stage = status.stage.expect("a step, also while it waits");
+                if stages.last() != Some(&(stage.kind, status.waiting)) {
+                    stages.push((stage.kind, status.waiting));
                 }
                 assert_eq!(stage.count, 5);
             }
@@ -587,6 +596,8 @@ fn the_auto_sequence_chains_its_steps_and_applies_once() {
                         JobKind::Recenter,
                         JobKind::GazeCheck
                     ]
+                    .map(|kind| [(kind, true), (kind, false)])
+                    .concat()
                 );
 
                 let left = &result.calib.sides["left"];
@@ -663,28 +674,33 @@ fn a_dot_fit_or_a_look_around_drops_an_old_check() {
 }
 
 #[test]
-fn a_sequence_reports_no_stage_before_its_first_step() {
-    // Property: before the first step starts, the sequence counts down to it and
-    // names no stage, so the UI can tell the lead-in from the steps.
+fn a_sequence_waits_with_its_first_step() {
+    // Property: a new sequence waits with its first step named and its times standing
+    // still, and that step runs its whole length from the confirmation.
     let layout = Layout::embedded();
     let calibration = unfiltered(&layout);
     let item = layout.item("gaze").expect("gaze").clone();
     let base = calibration.items["gaze"].clone();
-    let steps = vec![Job::start_recenter(&item, &base, 2.0, 5.0).expect("recenter")];
-    let mut job = Job::start_sequence(JobKind::GazeAuto, steps).expect("sequence");
+    let steps = vec![Job::start_recenter(&item, &base, 2.0, 0.0).expect("recenter")];
+    let mut job = Job::start_sequence(JobKind::GazeAuto, steps, 5.0).expect("sequence");
     let outputs = tick_outputs([[0.0; 2]; 2], [0.3; 2]);
 
-    let JobStep::Running(waiting) = job.advance(1.0, &outputs) else {
-        panic!("not running");
-    };
-    assert_eq!(waiting.phase, JobPhase::Countdown);
-    assert_eq!(waiting.phase_remaining_ms, 4000);
-    assert!(waiting.stage.is_none());
+    for t in [5.0, 60.0] {
+        let JobStep::Running(waiting) = job.advance(t, &outputs) else {
+            panic!("not running");
+        };
+        assert!(waiting.waiting);
+        assert_eq!(waiting.remaining_ms, 2000);
+        assert_eq!(waiting.stage.expect("stage").kind, JobKind::Recenter);
+    }
 
-    let JobStep::Running(running) = job.advance(5.5, &outputs) else {
+    assert!(job.confirm(60.0));
+    let JobStep::Running(running) = job.advance(60.5, &outputs) else {
         panic!("not running");
     };
-    assert_eq!(running.stage.expect("stage").kind, JobKind::Recenter);
+    assert!(!running.waiting);
+    assert_eq!(running.phase, JobPhase::Countdown);
+    assert_eq!(running.remaining_ms, 1500);
 }
 
 /// A dot fit's curve that doesn't pass through 0, shaped like a saved one: the
