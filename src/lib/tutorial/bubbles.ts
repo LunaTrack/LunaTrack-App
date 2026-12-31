@@ -13,7 +13,6 @@ export type TourTarget =
     | 'captureStart'
     | `crop${number}`
     | 'cropLed'
-    | 'cropFlips'
     | 'cropStage'
     | 'cropTools'
     | 'cropModel'

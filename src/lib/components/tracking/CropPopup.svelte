@@ -1,10 +1,16 @@
 <script lang="ts">
+    import Camera from '@lucide/svelte/icons/camera'
+    import Image from '@lucide/svelte/icons/image'
+    import Move from '@lucide/svelte/icons/move'
+    import RotateCw from '@lucide/svelte/icons/rotate-cw'
+    import Scaling from '@lucide/svelte/icons/scaling'
     import { untrack } from 'svelte'
     import { cubicOut } from 'svelte/easing'
     import { Tween } from 'svelte/motion'
     import { FRAME_SIDE } from '$lib/api/frames'
     import type { CameraCrop } from '$lib/api/types'
     import { CP } from '$lib/components/settings/params'
+    import Emphasis from '$lib/components/tutorial/Emphasis.svelte'
     import { reducedMotion } from '$lib/motion'
     import { paletteOf } from '$lib/palettes'
     import { m } from '$lib/paraglide/messages'
@@ -12,13 +18,14 @@
     import { client } from '$lib/state/client.svelte'
     import { captureOf, clampRoi, roiArea, roiCentre, ROI_SIDE, skipRowsY, TARGET_GLOBAL } from '$lib/state/config'
     import { config } from '$lib/state/config.svelte'
-    import { FrameReader, viewHold } from '$lib/state/frames.svelte'
+    import { FACE_STREAM, FrameReader, viewHold } from '$lib/state/frames.svelte'
     import { OwnCapture } from '$lib/state/ownCapture.svelte'
     import { cameraWarning, leftOutLabel } from '$lib/state/status'
-    import { CROP_SIDE_RANGE, FULL_CROP } from '$lib/state/settings'
+    import { CROP_SIDE_RANGE, DEFAULT_CROPS } from '$lib/state/settings'
     import { settings } from '$lib/state/settings.svelte'
     import { tourTarget } from '$lib/tutorial/targets'
-    import { Button, Dialog, Segmented, Separator } from '$lib/ui'
+    import { Button, Collapsible, Dialog, Segmented, Separator } from '$lib/ui'
+    import CropExample from './CropExample.svelte'
     import CropField from './CropField.svelte'
     import {
         clampCrop,
@@ -78,9 +85,10 @@
     /** How far the turn knob stands above the top edge. */
     const STEM_PX = 16
 
-    /** The Sensor tab above the window's top-left corner. */
-    const TAB_W_PX = 68
+    /** The Sensor tab above the window's top-left corner. Its width follows its text, with this much room on each side. */
     const TAB_H_PX = 20
+    const TAB_PAD_PX = 8
+    const TAB_FONT_PX = 12
 
     /** The window's border is 2 CSS px, too thin to grab, so an invisible band twice as wide takes the drag. */
     const BORDER_GRAB_PX = 12
@@ -141,6 +149,8 @@
     let frameCanvas: HTMLCanvasElement | undefined = $state()
     let modelCanvas: HTMLCanvasElement | undefined = $state()
     let overlay: SVGSVGElement | undefined = $state()
+    let tabText: SVGTextElement | undefined = $state()
+    let tabTextWidth = $state(0)
 
     const capture = $derived(captureOf(client.session))
     const scale = $derived(store.numeric(CP.ROI_SCALE, camera))
@@ -194,6 +204,23 @@
     const tabAbove = $derived(boxY - TAB_H_PX / k >= view.y)
     const tabY = $derived(tabAbove ? boxY - TAB_H_PX / k : boxY)
 
+    $effect(() => {
+        const text = tabText
+        if (!text) return
+
+        // Its length is in area units, so it is set against the size the letters have there now. The scale would not do:
+        // it is ahead of the drawing when the stage has just been measured.
+        const measure = () =>
+            (tabTextWidth = (text.getComputedTextLength() / parseFloat(text.getAttribute('font-size') ?? '')) * TAB_FONT_PX)
+
+        measure()
+
+        // A font file may come after the popup opened
+        document.fonts.addEventListener('loadingdone', measure)
+
+        return () => document.fonts.removeEventListener('loadingdone', measure)
+    })
+
     // The sensor area with the window cut out, so the area is filled and the window shows the picture.
     const areaPath = $derived(
         `M0 0H${area.width}V${area.height}H0Z M${boxX} ${boxY}H${boxX + ROI_SIDE}V${boxY + ROI_SIDE}H${boxX}Z`
@@ -206,6 +233,13 @@
 
         return `M0 0H${ROI_SIDE}V${ROI_SIDE}H0Z ${corners.join('')}Z`
     })
+
+    /** What to look for in the two pictures. */
+    const checks = $derived(
+        camera === FACE_STREAM
+            ? [m.config_crop_check_face_whole(), m.config_crop_check_face_level()]
+            : [m.config_crop_check_eye_whole(), m.config_crop_check_eye_level(), m.config_crop_check_eye_uncut()]
+    )
 
     // The turn knob's centre, in the crop's own units, above the top edge.
     const turnY = $derived(-shownCrop.height / 2 - STEM_PX / k)
@@ -729,8 +763,20 @@
                             onpointerdown={pressWindow}
                             onkeydown={keydown}
                         >
-                            <rect x={boxX} y={tabY} width={TAB_W_PX / k} height={TAB_H_PX / k} rx={4 / k} />
-                            <text x={boxX + 8 / k} y={tabY + TAB_H_PX / k / 2} dominant-baseline="central" font-size={12 / k}>
+                            <rect
+                                x={boxX}
+                                y={tabY}
+                                width={(tabTextWidth + 2 * TAB_PAD_PX) / k}
+                                height={TAB_H_PX / k}
+                                rx={4 / k}
+                            />
+                            <text
+                                bind:this={tabText}
+                                x={boxX + TAB_PAD_PX / k}
+                                y={tabY + TAB_H_PX / k / 2}
+                                dominant-baseline="central"
+                                font-size={TAB_FONT_PX / k}
+                            >
                                 {m.config_crop_sensor_tab()}
                             </text>
                         </g>
@@ -752,62 +798,91 @@
                     </div>
                 </div>
 
-                <div class="controls" {@attach tourTarget('cropTools')}>
-                    <Segmented
-                        bind:value={() => String(scale), next => void changeScale(Number(next))}
-                        disabled={busy || opening === null || (capture !== 'stopped' && capture !== 'running')}
-                        aria-label={m.config_roi_scale()}
-                        options={[
-                            { value: '0', label: m.config_roi_scale_wide() },
-                            { value: '1', label: m.config_roi_scale_zoom() }
-                        ]}
-                    />
-
-                    <Button variant="secondary" disabled={busy || opening === null} onclick={reset}>
-                        {m.config_crop_reset_window()}
-                    </Button>
-
-                    <div class="view-switch">
+                <div class="tools" {@attach tourTarget('cropTools')}>
+                    <div class="controls">
                         <Segmented
-                            bind:value={() => shownMode, next => (mode = next as StageMode)}
-                            disabled={!zoomable}
-                            aria-label={m.config_crop_view()}
+                            bind:value={() => String(scale), next => void changeScale(Number(next))}
+                            disabled={busy || opening === null || (capture !== 'stopped' && capture !== 'running')}
+                            aria-label={m.config_roi_scale()}
                             options={[
-                                { value: 'whole', label: m.config_crop_view_whole() },
-                                { value: 'window', label: m.config_crop_view_window() }
+                                { value: '0', label: m.config_roi_scale_wide() },
+                                { value: '1', label: m.config_roi_scale_zoom() }
                             ]}
                         />
+
+                        <Button variant="secondary" disabled={busy || opening === null} onclick={reset}>
+                            {m.config_crop_reset_window()}
+                        </Button>
+
+                        <div class="view-switch">
+                            <Segmented
+                                bind:value={() => shownMode, next => (mode = next as StageMode)}
+                                disabled={!zoomable}
+                                aria-label={m.config_crop_view()}
+                                options={[
+                                    { value: 'whole', label: m.config_crop_view_whole() },
+                                    { value: 'window', label: m.config_crop_view_window() }
+                                ]}
+                            />
+                        </div>
                     </div>
+
+                    {#if turboCamera}
+                        <p class="hint">{m.config_roi_turbo_note()}</p>
+                    {/if}
+
+                    {#if skipRows}
+                        <p class="hint">{m.config_roi_skip_rows_note()}</p>
+                    {/if}
+
+                    <!-- What each part of the box does, in the colours it has in the picture -->
+                    <ul class="key">
+                        <li><Move size="1.1em" aria-hidden="true" /><span><Emphasis text={m.config_crop_key_move()} /></span></li>
+                        <li>
+                            <RotateCw size="1.1em" aria-hidden="true" /><span><Emphasis text={m.config_crop_key_turn()} /></span>
+                        </li>
+                        <li>
+                            <Scaling size="1.1em" aria-hidden="true" /><span><Emphasis text={m.config_crop_key_size()} /></span>
+                        </li>
+                        <li>
+                            <span class="window-sign" data-palette={picturePalette} aria-hidden="true"></span>
+                            <span><Emphasis text={m.config_crop_key_window()} /></span>
+                        </li>
+                    </ul>
                 </div>
-
-                {#if turboCamera}
-                    <p class="hint">{m.config_roi_turbo_note()}</p>
-                {/if}
-
-                {#if skipRows}
-                    <p class="hint">{m.config_roi_skip_rows_note()}</p>
-                {/if}
-
-                <p class="hint">{m.config_crop_stage_hint()}</p>
             </div>
 
             <div class="side-column">
-                <h3>{m.config_crop_model_input()}</h3>
+                <div class="compare" {@attach tourTarget('cropModel')}>
+                    <figure>
+                        <figcaption><Image size="1.1em" aria-hidden="true" />{m.config_crop_example()}</figcaption>
 
-                <div class="model" data-palette={picturePalette} {@attach tourTarget('cropModel')}>
-                    <canvas
-                        bind:this={modelCanvas}
-                        width={FRAME_SIDE}
-                        height={FRAME_SIDE}
-                        class:hidden={!live}
-                        aria-label={m.config_crop_model_input()}
-                    ></canvas>
+                        <CropExample {camera} />
+                    </figure>
 
-                    <!-- What the model found in it, so a crop that cuts the eye shows at once -->
-                    <LandmarkOverlay {camera} visible={live && settings.value.showLandmarks} />
+                    <figure>
+                        <figcaption><Camera size="1.1em" aria-hidden="true" />{m.config_crop_live()}</figcaption>
+
+                        <div class="model" data-palette={picturePalette}>
+                            <canvas
+                                bind:this={modelCanvas}
+                                width={FRAME_SIDE}
+                                height={FRAME_SIDE}
+                                class:hidden={!live}
+                                aria-label={m.config_crop_model_input()}
+                            ></canvas>
+
+                            <!-- What the model found in it, so a crop that cuts the eye shows at once -->
+                            <LandmarkOverlay {camera} visible={live && settings.value.showLandmarks} />
+                        </div>
+                    </figure>
+
+                    <ul class="checks">
+                        {#each checks as check (check)}
+                            <li>{check}</li>
+                        {/each}
+                    </ul>
                 </div>
-
-                <p class="hint">{m.config_crop_model_hint()}</p>
 
                 <!-- Here too, since nothing shows in the pictures before the LED is on. Like the flips, it acts at once and
                      Discard leaves it. -->
@@ -815,58 +890,60 @@
                     <LedRow {camera} />
                 </div>
 
-                <div class="orientation" {@attach tourTarget('cropFlips')}>
-                    {#if camera === 0}
-                        <p class="hint">{m.config_crop_orientation_left()}</p>
-                    {:else if camera === 1}
-                        <p class="hint">{m.config_crop_orientation_right()}</p>
-                    {/if}
-
-                    <div class="flips">
-                        <FlipButtons {camera} disabled={capture === null} />
-                    </div>
-                </div>
-
                 <Separator />
 
-                <div class="fields">
-                    <CropField
-                        label={m.config_crop_center_x()}
-                        value={shownCrop.centerX}
-                        min={0}
-                        max={FRAME_SIDE}
-                        onCommit={centerX => setCrop({ ...shownCrop, centerX })}
-                    />
-                    <CropField
-                        label={m.config_crop_center_y()}
-                        value={shownCrop.centerY}
-                        min={0}
-                        max={FRAME_SIDE}
-                        onCommit={centerY => setCrop({ ...shownCrop, centerY })}
-                    />
-                    <CropField
-                        label={m.config_crop_width()}
-                        value={shownCrop.width}
-                        min={CROP_SIDE_RANGE.min}
-                        max={CROP_SIDE_RANGE.max}
-                        onCommit={width => setCrop({ ...shownCrop, width })}
-                    />
-                    <CropField
-                        label={m.config_crop_height()}
-                        value={shownCrop.height}
-                        min={CROP_SIDE_RANGE.min}
-                        max={CROP_SIDE_RANGE.max}
-                        onCommit={height => setCrop({ ...shownCrop, height })}
-                    />
-                    <CropField
-                        label={m.config_crop_angle()}
-                        value={shownCrop.angleDeg}
-                        min={-180}
-                        max={180}
-                        onCommit={angleDeg => setCrop({ ...shownCrop, angleDeg })}
-                    />
-                    <Button variant="secondary" onclick={() => setCrop(FULL_CROP)}>{m.config_crop_reset()}</Button>
-                </div>
+                <Collapsible>
+                    {#snippet title()}{m.config_crop_details()}{/snippet}
+                    {#snippet aside()}<span class="hint">{m.config_crop_details_note()}</span>{/snippet}
+
+                    <div class="details">
+                        <div class="fields">
+                            <CropField
+                                label={m.config_crop_center_x()}
+                                value={shownCrop.centerX}
+                                min={0}
+                                max={FRAME_SIDE}
+                                onCommit={centerX => setCrop({ ...shownCrop, centerX })}
+                            />
+                            <CropField
+                                label={m.config_crop_center_y()}
+                                value={shownCrop.centerY}
+                                min={0}
+                                max={FRAME_SIDE}
+                                onCommit={centerY => setCrop({ ...shownCrop, centerY })}
+                            />
+                            <CropField
+                                label={m.config_crop_width()}
+                                value={shownCrop.width}
+                                min={CROP_SIDE_RANGE.min}
+                                max={CROP_SIDE_RANGE.max}
+                                onCommit={width => setCrop({ ...shownCrop, width })}
+                            />
+                            <CropField
+                                label={m.config_crop_height()}
+                                value={shownCrop.height}
+                                min={CROP_SIDE_RANGE.min}
+                                max={CROP_SIDE_RANGE.max}
+                                onCommit={height => setCrop({ ...shownCrop, height })}
+                            />
+                            <CropField
+                                label={m.config_crop_angle()}
+                                value={shownCrop.angleDeg}
+                                min={-180}
+                                max={180}
+                                onCommit={angleDeg => setCrop({ ...shownCrop, angleDeg })}
+                            />
+                            <Button variant="secondary" onclick={() => setCrop(DEFAULT_CROPS[camera])}
+                                >{m.config_crop_reset()}</Button
+                            >
+                        </div>
+
+                        <div class="flips">
+                            <p class="hint">{m.config_crop_flip_hint()}</p>
+                            <FlipButtons {camera} disabled={capture === null} />
+                        </div>
+                    </div>
+                </Collapsible>
             </div>
         </div>
 
@@ -900,43 +977,44 @@
         color: var(--ink);
     }
 
+    /*
+     * The stage takes the room the window has, both ways: across, what is left beside the side column (the dialog's margins
+     * and padding, 2 x 24 px each, the 24 px gap, the column with at least 300 px, and some for a scrollbar), up to the
+     * dialog's 92rem; and down, what is left under the title, the controls, the key, the buttons and the tutorial's row of
+     * icons. The dialog fits around it, so a wide window leaves no gap between the columns. No percentage here: the dialog
+     * sizes itself from this width, and a percentage of it would leave the column its content's width, too narrow for the
+     * side column to fit.
+     */
     .columns {
+        --stage: max(500px, min(calc(100vw - 440px), calc(92rem - 512px), calc((100vh - var(--tour-room) - 340px) * 4 / 3)));
+
         display: flex;
         align-items: flex-start;
         gap: var(--s-6);
     }
 
-    /*
-     * The stage takes the room the window has, both ways: across, what is left beside the side column (the dialog's
-     * margins and padding, 2 x 24 px each, the 300 px column and the 24 px gap: 420 px, and some for a scrollbar), and
-     * down, what is left under the title, the controls, the hints, the buttons and the tutorial's row of icons. The dialog fits around it, so a wide
-     * window leaves no gap between the columns.
-     */
     .stage-column {
         flex: 0 0 auto;
-        /* No percentage here: the dialog sizes itself from this width, and a percentage of it would leave the column
-           its content's width, too narrow for the side column to fit */
-        width: max(500px, min(calc(100vw - 440px), calc((100vh - var(--tour-room) - 340px) * 4 / 3)));
+        width: var(--stage);
         display: grid;
         gap: var(--s-3);
         align-content: start;
         min-width: 0;
     }
 
+    /* As wide as the stage leaves it, so the two pictures are as large as they can be */
     .side-column {
-        flex: 0 0 300px;
+        flex: 0 0 clamp(300px, calc(100vw - var(--stage) - 140px), 420px);
         display: grid;
         gap: var(--s-3);
         align-content: start;
         min-width: 0;
     }
 
-    h3 {
-        margin: 0;
-        color: var(--ink);
-        font-family: var(--font-display);
-        font-size: var(--fs-md);
-        font-weight: 500;
+    .tools {
+        display: grid;
+        gap: var(--s-3);
+        min-width: 0;
     }
 
     .hint {
@@ -1110,26 +1188,96 @@
         }
     }
 
+    .key,
+    .checks {
+        display: grid;
+        margin: 0;
+        padding: 0;
+        color: var(--ink);
+        font-size: var(--fs-sm);
+        list-style: none;
+    }
+
+    .key {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: var(--s-2) var(--s-4);
+    }
+
+    .key li,
+    .checks li,
+    figcaption {
+        display: flex;
+        align-items: center;
+        gap: var(--s-2);
+    }
+
+    .key li :global(svg),
+    figcaption :global(svg) {
+        flex: none;
+    }
+
+    /* A piece of the window's border, in the colour it has in the picture */
+    .window-sign {
+        flex: none;
+        width: 1.1em;
+        height: 1.1em;
+        border: 2px solid var(--star);
+        border-radius: 2px;
+    }
+
+    .compare {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: var(--s-3);
+    }
+
+    figure {
+        display: grid;
+        gap: var(--s-2);
+        margin: 0;
+        min-width: 0;
+    }
+
+    figcaption {
+        font-weight: 600;
+    }
+
+    .checks {
+        grid-column: 1 / -1;
+        gap: var(--s-1);
+
+        /* Rings, not check marks: these are what to look for, and nothing here knows whether it is so */
+        & li::before {
+            content: '';
+            flex: none;
+            width: 0.5em;
+            height: 0.5em;
+            border: 1.5px solid var(--ink-dim);
+            border-radius: 50%;
+        }
+    }
+
     .model {
         position: relative;
-        width: 224px;
-        max-width: 100%;
-        height: auto;
         aspect-ratio: 1;
         overflow: hidden;
         border-radius: var(--r-control);
         background: var(--void);
     }
 
-    .orientation {
+    .details {
         display: grid;
-        gap: var(--s-3);
+        gap: var(--s-4);
     }
 
     .flips {
         display: flex;
-        flex-wrap: wrap;
+        align-items: center;
         gap: var(--s-2);
+
+        & .hint {
+            flex: 1;
+        }
     }
 
     .fields {

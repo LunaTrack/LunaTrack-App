@@ -356,7 +356,7 @@ export function installBackend(scenario: string | null): void {
             channel.onmessage(renderFrame(stream, frameIndex, epoch, light))
         }
 
-        // The eye cameras get an outline round their ellipse, as LEAP would place it on an uncropped picture
+        // The eye cameras get an outline round their ellipse, as LEAP would place it on the picture new settings show
         // Now and then a frame shows what the quality gate refusing its gaze looks like.
         landmarkChannel?.onmessage(
             [0, 1].map(camera => ({ camera, points: mockLandmarks(camera, frameIndex), refused: frameIndex % 90 < 6 }))
@@ -376,13 +376,15 @@ function ellipseCentre(stream: number, index: number): { cx: number; cy: number 
 }
 
 /**
- * LEAP-like points round a camera's ellipse: six round the edge, from the left corner over the top, then the pupil.
+ * LEAP-like points round a camera's ellipse: six round the edge, from the left corner over the top, then the pupil. They are
+ * on the picture as the first crop turns it, a quarter turn one way or the other.
  *
  * @param stream Camera 0 or 1.
  * @param index Frame number.
  */
 function mockLandmarks(stream: number, index: number): [number, number][] {
-    const { cx, cy } = ellipseCentre(stream, index)
+    const frame = ellipseCentre(stream, index)
+    const [cx, cy] = stream === 0 ? [frame.cy, FRAME_SIDE - frame.cx] : [FRAME_SIDE - frame.cy, frame.cx]
     const edge = [180, 120, 60, 0, 300, 240].map(deg => {
         const angle = (deg * Math.PI) / 180
 

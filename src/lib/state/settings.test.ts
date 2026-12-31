@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { clampFontScale, normalizeLocale, withMember } from './settings'
+import { clampFontScale, DEFAULT_CROPS, DEFAULT_SETTINGS, normalizeLocale, withMember } from './settings'
 
 describe('clampFontScale', () => {
     it('keeps in-range values and clamps the rest to the bounds', () => {
@@ -21,6 +21,14 @@ describe('normalizeLocale', () => {
         // An unknown tag must never reach the message runtime.
         expect(normalizeLocale('ko')).toBe('ko')
         expect(normalizeLocale('fr')).toBe('en')
+    })
+})
+
+describe('DEFAULT_CROPS', () => {
+    it('turns each camera upright, and is what new settings start with', () => {
+        // The backend's own test holds the same angles; the two must not drift apart.
+        expect(DEFAULT_CROPS.map(crop => crop.angleDeg)).toEqual([90, -90, 90])
+        expect(DEFAULT_SETTINGS.cameraCrops).toEqual(DEFAULT_CROPS)
     })
 })
 

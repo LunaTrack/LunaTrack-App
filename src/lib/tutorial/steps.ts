@@ -141,28 +141,12 @@ export const TUTORIAL_STEPS: readonly TutorialStep[] = [
                 ready: ({ ledOn }) => ledOn
             },
             {
-                target: 'cropFlips',
-                row: 'crop',
-                gesture: 'look',
-                title: () => m.tour_crop_flips_title(),
-                detail: () => m.tour_crop_flips_detail(),
-                lit: ['cropStage', 'cropModel']
-            },
-            {
                 target: 'cropStage',
                 row: 'crop',
                 gesture: 'drag',
                 title: () => m.tour_crop_stage_title(),
                 detail: () => m.tour_crop_stage_detail(),
                 lit: ['cropTools', 'cropModel']
-            },
-            {
-                target: 'cropModel',
-                row: 'crop',
-                gesture: 'look',
-                title: () => m.tour_crop_model_title(),
-                detail: () => m.tour_crop_model_detail(),
-                lit: ['cropStage', 'cropTools']
             },
             {
                 target: 'cropSave',

@@ -12,7 +12,7 @@ const nothing: TutorialContext = {
     calibrated: new Set()
 }
 
-const CROP_ROW: TourTarget[] = ['cropLed', 'cropFlips', 'cropStage', 'cropModel', 'cropSave']
+const CROP_ROW: TourTarget[] = ['cropLed', 'cropStage', 'cropSave']
 
 /** The bubble of a step while exactly these targets are on screen. */
 const pick = (id: string, onScreen: TourTarget[], context: Partial<TutorialContext> = {}, read = 0, free = false) =>
@@ -52,11 +52,11 @@ describe('pickBubble', () => {
     })
 
     it('reads a row in order, and stays on its last bubble', () => {
-        const row = [0, 1, 2, 3, 4, 9].map(read => pick('cameras', CROP_ROW, {}, read))
+        const row = [0, 1, 2, 9].map(read => pick('cameras', CROP_ROW, {}, read))
 
         expect(row.map(bubble => bubble?.target)).toEqual([...CROP_ROW, 'cropSave'])
-        expect(row[0]?.place).toEqual({ index: 0, count: 5 })
-        expect(row[5]?.place).toEqual({ index: 4, count: 5 })
+        expect(row[0]?.place).toEqual({ index: 0, count: 3 })
+        expect(row[3]?.place).toEqual({ index: 2, count: 3 })
     })
 
     it('is ready to go on from the brightness once the LED is on, and from the rest at any time', () => {
@@ -64,38 +64,35 @@ describe('pickBubble', () => {
         expect(pick('cameras', CROP_ROW)?.ready).toBe(false)
         expect(pick('cameras', CROP_ROW, { ledOn: true })?.ready).toBe(true)
 
-        for (const read of [1, 2, 3, 4]) expect(pick('cameras', CROP_ROW, {}, read)?.ready).toBe(true)
+        for (const read of [1, 2]) expect(pick('cameras', CROP_ROW, {}, read)?.ready).toBe(true)
     })
 
     it('keeps the pictures lit while the crop window is used', () => {
-        // The LED and the flips are judged by what the pictures show, which must not be darkened.
-        for (const read of [0, 1, 4])
-            expect(pick('cameras', CROP_ROW, {}, read)?.lit).toEqual(expect.arrayContaining(['cropStage', 'cropModel']))
+        // The LED and the box are judged by what the pictures show, and the box by the example beside them.
+        for (const read of [0, 1, 2]) {
+            const bubble = pick('cameras', CROP_ROW, {}, read)
+
+            expect([bubble?.target, ...(bubble?.lit ?? [])]).toEqual(expect.arrayContaining(['cropStage', 'cropModel']))
+        }
     })
 
     it('gives the buttons under the picture from the crop on, when the user has met what they change', () => {
-        const usable = [0, 1, 2, 3, 4].map(read => pick('cameras', CROP_ROW, {}, read)?.lit.includes('cropTools'))
+        const usable = [0, 1, 2].map(read => pick('cameras', CROP_ROW, {}, read)?.lit.includes('cropTools'))
 
-        expect(usable).toEqual([false, false, true, true, true])
+        expect(usable).toEqual([false, true, true])
     })
 
     it('gives the whole crop window at its last instruction, and from the first on after one camera', () => {
         const again = { cropped: new Set([0]) }
 
         // The first camera is the one the user learns it with.
-        expect([0, 1, 2, 3, 4].map(read => pick('cameras', CROP_ROW, {}, read)?.free)).toEqual([
-            null,
-            null,
-            null,
-            null,
-            'offered'
-        ])
-        expect([0, 3, 4].map(read => pick('cameras', CROP_ROW, again, read)?.free)).toEqual(['offered', 'offered', 'offered'])
+        expect([0, 1, 2].map(read => pick('cameras', CROP_ROW, {}, read)?.free)).toEqual([null, null, 'offered'])
+        expect([0, 1, 2].map(read => pick('cameras', CROP_ROW, again, read)?.free)).toEqual(['offered', 'offered', 'offered'])
 
         // It then points at Save from wherever the user was, and says something else than the last instruction.
         const free = pick('cameras', CROP_ROW, again, 1, true)
-        expect(free).toMatchObject({ target: 'cropSave', free: 'on', detail: null, place: { index: 4, count: 5 } })
-        expect(free?.title()).not.toBe(pick('cameras', CROP_ROW, again, 4)?.title())
+        expect(free).toMatchObject({ target: 'cropSave', free: 'on', detail: null, place: { index: 2, count: 3 } })
+        expect(free?.title()).not.toBe(pick('cameras', CROP_ROW, again, 2)?.title())
 
         // Outside the window it means nothing.
         expect(pick('cameras', ['crop0'], {}, 0, true)).toMatchObject({ target: 'crop0', free: null })
