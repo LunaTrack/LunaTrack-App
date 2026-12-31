@@ -412,7 +412,7 @@ describe('TutorialStore', () => {
 
         // Even with the eyes set up before, the step opens for the face.
         models(null)
-        show('eyeImport', 'faceImport')
+        show('eyeDownload', 'eyeImport', 'faceImport')
         const store = await working(3, '/settings/tracking')
 
         expect(store.instruction).toMatchObject({ target: 'faceImport', extra: true })

@@ -1,7 +1,10 @@
 import {
+    downloadLeapModel,
     getTrackingState,
     getTrackingStats,
     importModel,
+    isNoReleaseError,
+    isUnreachableError,
     removeModel,
     selectCheekModel,
     selectModel,
@@ -34,6 +37,14 @@ function swapMessage(slot: TrackingSlot | null, restored: boolean): string {
     return restored ? m.track_eye_swap_saved() : m.track_eye_swap_defaults()
 }
 
+/** What the user reads when the LunaTrack-LEAP download failed. */
+function downloadError(message: string): string {
+    if (isNoReleaseError(message)) return m.track_leap_no_release()
+    if (isUnreachableError(message)) return m.track_leap_unreachable()
+
+    return m.track_leap_failed({ error: message })
+}
+
 /** Tracking settings, mirrored from the backend. Call {@link TrackingStore.watch} while a page showing it lives. */
 export class TrackingStore {
     /** The tracking state, or null until the first read. */
@@ -47,6 +58,9 @@ export class TrackingStore {
 
     /** The group the failure belongs to, so only that group shows it; null for a poll failure or a whole-page one. */
     errorSlot = $state<ErrorGroup | null>(null)
+
+    /** LunaTrack-LEAP is being downloaded. */
+    downloading = $state(false)
 
     // Plain fields: nothing renders from these.
     #watchers = 0
@@ -186,6 +200,31 @@ export class TrackingStore {
      */
     importModel(kind: ModelKind): Promise<void> {
         return this.#run(slotOfKind(kind), () => importModel(kind))
+    }
+
+    /**
+     * Download the newest LunaTrack-LEAP and use it as the eye model. Does nothing while a download is under way.
+     *
+     * How it ended shows as a toast: it can take a while, and it also starts from places without a group for the error.
+     */
+    async downloadLeap(): Promise<void> {
+        if (this.downloading) return
+        this.downloading = true
+
+        try {
+            const next = await downloadLeapModel()
+
+            this.#keepAction(next)
+            this.error = null
+            this.errorSlot = null
+            this.#pollFailed = false
+
+            toasts.info(m.track_leap_done())
+        } catch (reason) {
+            toasts.error(downloadError(toError(reason).message))
+        } finally {
+            this.downloading = false
+        }
     }
 
     /**

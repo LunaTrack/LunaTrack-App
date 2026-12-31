@@ -4,6 +4,7 @@
     import { m } from '$lib/paraglide/messages'
     import { releasePage, type Product } from '$lib/state/releases'
     import { releases } from '$lib/state/releases.svelte'
+    import { tracking } from '$lib/state/tracking.svelte'
     import { Button } from '$lib/ui'
     import SettingRow from './SettingRow.svelte'
 
@@ -19,6 +20,13 @@
 
 <SettingRow label={RELEASE_TEXTS[product].title()} hint={RELEASE_TEXTS[product].text(versions)}>
     {#snippet children()}
-        <Button onclick={() => openLink(releasePage(product))}>{m.app_update_open()}</Button>
+        <!-- The app installs this one itself; the others come from their release page -->
+        {#if product === 'leap'}
+            <Button busy={tracking.downloading} disabled={!tracking.state?.usable} onclick={() => tracking.downloadLeap()}>
+                {m.track_leap_download()}
+            </Button>
+        {:else}
+            <Button onclick={() => openLink(releasePage(product))}>{m.app_update_open()}</Button>
+        {/if}
     {/snippet}
 </SettingRow>

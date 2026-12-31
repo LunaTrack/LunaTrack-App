@@ -52,11 +52,15 @@ protocol = { path = "../crates/protocol" }
 tracking = { path = "../crates/tracking" }
 vr = { path = "../crates/vr" }
 sim = { path = "../crates/sim", optional = true }
+sha2 = "0.11"
+thiserror = "2"
 tokio = { version = "1.53", features = ["sync", "time"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"
+# Downloads LunaTrack-LEAP, with the system's TLS.
+ureq = { version = "3.5", default-features = false, features = ["native-tls-no-default"] }
 
 [dev-dependencies]
 tauri = { version = "2", features = ["test"] }

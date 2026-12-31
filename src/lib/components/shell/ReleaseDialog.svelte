@@ -5,6 +5,7 @@
     import { firstRun } from '$lib/state/firstRun.svelte'
     import { releasePage, type Product } from '$lib/state/releases'
     import { releases } from '$lib/state/releases.svelte'
+    import { tracking } from '$lib/state/tracking.svelte'
     import { tutorial } from '$lib/state/tutorial.svelte'
     import { update } from '$lib/state/update.svelte'
     import { Button, Dialog } from '$lib/ui'
@@ -19,9 +20,17 @@
     // One at a time; closing it brings the next
     const product = $derived(occupied ? null : releases.popup)
 
-    function download(from: Product) {
+    function openPage(of: Product) {
         releases.dismiss()
-        void openLink(releasePage(from))
+        void openLink(releasePage(of))
+    }
+
+    // The dialog stays until the model is there, and shows with the button that it is coming
+    async function downloadLeap() {
+        await tracking.downloadLeap()
+
+        // A new model closes it by itself, and another product's may have come up
+        if (releases.popup === 'leap') releases.dismiss()
     }
 </script>
 
@@ -34,7 +43,12 @@
 
         {#snippet actions()}
             <Button onclick={() => releases.dismiss()}>{m.app_update_later()}</Button>
-            <Button variant="primary" onclick={() => download(product)}>{m.app_update_open()}</Button>
+
+            {#if product === 'leap'}
+                <Button variant="primary" busy={tracking.downloading} onclick={downloadLeap}>{m.track_leap_download()}</Button>
+            {:else}
+                <Button variant="primary" onclick={() => openPage(product)}>{m.app_update_open()}</Button>
+            {/if}
         {/snippet}
     </Dialog>
 {/if}

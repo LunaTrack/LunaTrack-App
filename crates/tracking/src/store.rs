@@ -91,7 +91,7 @@ pub struct ModelEntry {
     pub version: Option<String>,
 }
 
-/// A model file that passed the checks of [`read_model_file`].
+/// A model file that passed the checks of [`check_model`].
 #[derive(Debug)]
 pub struct CheckedModel {
     pub bytes: Vec<u8>,
@@ -225,6 +225,12 @@ pub fn read_model_file(path: &Path, kind: ModelKind) -> Result<CheckedModel, Sto
         .and_then(|file| file.take(MAX_MODEL_BYTES + 1).read_to_end(&mut bytes))
         .map_err(|error| io_error(&format!("cannot read {}", file_label(path)), &error))?;
 
+    check_model(bytes, kind)
+}
+
+/// Checks that a model file's slot can run it, and reads its version. As slow as
+/// [`read_model_file`].
+pub fn check_model(bytes: Vec<u8>, kind: ModelKind) -> Result<CheckedModel, StoreError> {
     let size = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
     if size > MAX_MODEL_BYTES {
         return Err(StoreError::TooBig { size });

@@ -24,6 +24,9 @@ const LAYOUT = layoutJson as Layout
 /** How long a fake model takes to load, so the page shows the loading state for a moment. */
 const LOAD_MS = 400
 
+/** How long the fake download of LunaTrack-LEAP takes, so the button shows that it is busy. */
+const DOWNLOAD_MS = 1500
+
 /**
  * Which model kinds give each calibration item, the mock's own small table. An item not listed here is given by no
  * model, so its axes read as not provided. LEAP has no brow, which matches the contract's example.
@@ -40,6 +43,9 @@ const PROVIDERS: Record<string, ModelKind[]> = {
     mouth_pucker: ['babbleFace'],
     mouth_x: ['babbleFace']
 }
+
+/** The LunaTrack-LEAP that the fake download brings. */
+const LEAP_VERSION = '0.1.0'
 
 /** Name of a model kind as the mock shows it in file names. */
 const STEMS: Record<ModelKind, string> = {
@@ -221,14 +227,40 @@ export function createTrackingHandlers(): Record<string, (args: Args) => unknown
                 fileName: `${stem}.onnx`,
                 sizeBytes: 1_250_000 + counter * 1000,
                 importedAt: Math.floor(Date.now() / 1000),
-                // As if every LEAP model were ours
-                version: kind === 'etvrLeap' ? '0.1.0' : null
+                version: null
             }
             models = [...models, model]
 
             // Importing selects the model only when its slot has none
             const slot = slotOfKind(kind)
             if (slots[slot].modelId === null) select(slot, model.id)
+
+            return view()
+        },
+        download_leap_model: async () => {
+            await new Promise(resolve => setTimeout(resolve, DOWNLOAD_MS))
+
+            const stored = models.find(model => model.version === LEAP_VERSION)
+            if (stored) {
+                select('eye', stored.id)
+
+                return view()
+            }
+
+            counter += 1
+
+            const name = `LunaTrack-LEAP-${LEAP_VERSION}`
+            const model: ModelInfo = {
+                id: `model${counter}`,
+                kind: 'etvrLeap',
+                name,
+                fileName: `${name}.onnx`,
+                sizeBytes: 8_421_138,
+                importedAt: Math.floor(Date.now() / 1000),
+                version: LEAP_VERSION
+            }
+            models = [...models, model]
+            select('eye', model.id)
 
             return view()
         },

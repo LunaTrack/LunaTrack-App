@@ -39,7 +39,7 @@ describe('pickBubble', () => {
         // Pair stays on screen behind the dialog it opened, and so does Crop.
         expect(pick('connect', ['devicePair', 'deviceKey'])?.target).toBe('deviceKey')
         expect(pick('cameras', ['crop0', 'crop1', 'crop2', ...CROP_ROW])?.target).toBe('cropLed')
-        expect(pick('models', ['eyeImport', 'faceImport', 'eyeFile'])?.target).toBe('eyeFile')
+        expect(pick('models', ['eyeDownload', 'eyeImport', 'faceImport', 'eyeFile'])?.target).toBe('eyeFile')
     })
 
     it('stops pointing at a button that was pressed', () => {
@@ -117,12 +117,16 @@ describe('pickBubble', () => {
     })
 
     it('leads from the eye model to the face model', () => {
-        const targets: TourTarget[] = ['eyeModel', 'eyeImport', 'faceImport']
+        const targets: TourTarget[] = ['eyeModel', 'eyeDownload', 'eyeImport', 'faceImport']
 
-        expect(pick('models', targets, { tracking: tracking([], null, null) })?.target).toBe('eyeImport')
+        const first = pick('models', targets, { tracking: tracking([], null, null) })
+        expect(first?.target).toBe('eyeDownload')
+
+        // Whoever has a model already imports it instead.
+        expect(first?.lit).toContain('eyeImport')
 
         // A face model is no eye model.
-        expect(pick('models', targets, { tracking: tracking(['babbleFace'], null, 'face') })?.target).toBe('eyeImport')
+        expect(pick('models', targets, { tracking: tracking(['babbleFace'], null, 'face') })?.target).toBe('eyeDownload')
 
         // Imported, but none is chosen.
         expect(pick('models', targets, { tracking: tracking(['etvrLeap'], null, null) })?.target).toBe('eyeModel')

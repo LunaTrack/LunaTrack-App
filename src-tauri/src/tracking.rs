@@ -28,11 +28,12 @@ use tracking::service::{RecordRequest, Tracker};
 use tracking::source::TrackingSource;
 use tracking::stats::SlotStats;
 use tracking::store::{
-    ModelEntry, ModelStore, Processor, SlotSettings, TrackingSettings, read_model_file,
+    ModelEntry, ModelStore, Processor, SlotSettings, TrackingSettings, check_model, read_model_file,
 };
 use tracking::worker::{Landmarks, LoadRequest, SlotState};
 
 use crate::calibration::{CalibrationService, OutputSink};
+use crate::leap_release::LeapReleases;
 use crate::settings::CameraCrop;
 use crate::state::lock;
 
@@ -555,6 +556,60 @@ impl TrackingService {
             apply_slot(&self.shared.tracker, store, kind.slot());
             self.switch(store, kind.slot(), calibration)?;
         }
+
+        Ok(self.view_of(Some(&*store)))
+    }
+
+    /// Downloads the newest LunaTrack-LEAP and makes it the eye model. A version that is
+    /// already stored is only selected.
+    pub fn download_leap(
+        &self,
+        releases: &LeapReleases,
+        calibration: &CalibrationService,
+    ) -> Result<TrackingStateView, String> {
+        if lock(&self.shared.store).is_none() {
+            return Err(UNUSABLE.to_owned());
+        }
+
+        // The store stays free while the network and the check take their time.
+        let release = releases.latest().map_err(|error| error.to_string())?;
+
+        let stored = usable(&mut lock(&self.shared.store))?
+            .settings()
+            .models
+            .iter()
+            .find(|entry| entry.version.as_ref() == Some(&release.version))
+            .map(|entry| entry.id.clone());
+
+        if let Some(id) = stored {
+            return self.select(TrackingSlot::Eye, Some(&id), calibration);
+        }
+
+        let bytes = releases
+            .download(&release)
+            .map_err(|error| error.to_string())?;
+        let model = check_model(bytes, ModelKind::EtvrLeap).map_err(|error| error.to_string())?;
+
+        // With another version inside, the app would offer the same release again and again.
+        if model.version.as_ref() != Some(&release.version) {
+            return Err(format!(
+                "the file of release {} has another version inside",
+                release.version
+            ));
+        }
+
+        let mut guard = lock(&self.shared.store);
+        let store = usable(&mut guard)?;
+
+        let entry = store
+            .add(&model, ModelKind::EtvrLeap, &release.file_name)
+            .map_err(|error| error.to_string())?;
+        store
+            .select(TrackingSlot::Eye, Some(&entry.id))
+            .map_err(|error| error.to_string())?;
+
+        apply_slot(&self.shared.tracker, store, TrackingSlot::Eye);
+        self.switch(store, TrackingSlot::Eye, calibration)?;
 
         Ok(self.view_of(Some(&*store)))
     }

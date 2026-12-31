@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
+    downloadLeapModel,
     getTrackingState,
     getTrackingStats,
     importModel,
@@ -15,6 +16,7 @@ import { toasts } from './toast.svelte'
 
 vi.mock('../api/commands', async importActual => ({
     ...(await importActual<typeof import('../api/commands')>()),
+    downloadLeapModel: vi.fn(),
     getTrackingState: vi.fn(),
     getTrackingStats: vi.fn(),
     importModel: vi.fn(),
@@ -207,6 +209,63 @@ describe('TrackingStore.setPaused', () => {
 
         expect(store.state).toBe(state)
         expect(store.error).toBeNull()
+    })
+})
+
+describe('TrackingStore.downloadLeap', () => {
+    beforeEach(() => {
+        vi.mocked(downloadLeapModel).mockReset()
+    })
+
+    afterEach(() => {
+        vi.restoreAllMocks()
+    })
+
+    // Property: the buttons in three places start one download between them, and are busy until it ends.
+    it('downloads once at a time and tells when the model is there', async () => {
+        const info = vi.spyOn(toasts, 'info').mockImplementation(() => {})
+        const store = new TrackingStore()
+        const next = { ...state, eye: { ...slot, modelId: 'model1' } }
+        store.error = 'an earlier error'
+
+        let finish = (_: TrackingState): void => {}
+        vi.mocked(downloadLeapModel).mockReturnValueOnce(new Promise(resolve => (finish = resolve)))
+
+        const first = store.downloadLeap()
+        await store.downloadLeap()
+        expect(downloadLeapModel).toHaveBeenCalledTimes(1)
+        expect(store.downloading).toBe(true)
+        expect(info).not.toHaveBeenCalled()
+
+        finish(next)
+        await first
+        expect(store.downloading).toBe(false)
+        expect(store.state).toBe(next)
+        expect(store.error).toBeNull()
+        expect(info).toHaveBeenCalledWith(m.track_leap_done())
+    })
+
+    // Property: a failure says what the user can do, changes nothing, and lets them try again.
+    it('tells why it failed', async () => {
+        const error = vi.spyOn(toasts, 'error').mockImplementation(() => {})
+        const store = new TrackingStore()
+        store.state = state
+
+        const cases = [
+            ['there is no release yet', m.track_leap_no_release()],
+            ["GitHub can't be reached: io: timed out", m.track_leap_unreachable()],
+            ['the downloaded file is damaged', m.track_leap_failed({ error: 'the downloaded file is damaged' })]
+        ]
+
+        for (const [reason, shown] of cases) {
+            vi.mocked(downloadLeapModel).mockRejectedValueOnce(reason)
+            await store.downloadLeap()
+
+            expect(error).toHaveBeenLastCalledWith(shown)
+        }
+
+        expect(store.state).toBe(state)
+        expect(store.downloading).toBe(false)
     })
 })
 
