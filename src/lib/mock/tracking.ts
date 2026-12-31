@@ -220,7 +220,9 @@ export function createTrackingHandlers(): Record<string, (args: Args) => unknown
                 name: stem,
                 fileName: `${stem}.onnx`,
                 sizeBytes: 1_250_000 + counter * 1000,
-                importedAt: Math.floor(Date.now() / 1000)
+                importedAt: Math.floor(Date.now() / 1000),
+                // As if every LEAP model were ours
+                version: kind === 'etvrLeap' ? '0.1.0' : null
             }
             models = [...models, model]
 

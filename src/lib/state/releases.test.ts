@@ -3,7 +3,7 @@ import { version as packageVersion } from '../../../package.json'
 import capability from '../../../src-tauri/capabilities/default.json'
 import cargo from '../../../src-tauri/Cargo.toml?raw'
 import { version as tauriVersion } from '../../../src-tauri/tauri.conf.json'
-import { fetchLatestVersion, isNewer, LATEST_RELEASE_API, RELEASE_PAGE, versionOf } from './appUpdate'
+import { fetchLatestVersion, isNewer, latestReleaseApi, newerThan, PRODUCTS, releasePage, versionOf } from './releases'
 
 afterEach(() => vi.unstubAllGlobals())
 
@@ -29,6 +29,26 @@ describe('isNewer', () => {
     })
 })
 
+describe('newerThan', () => {
+    it('compares each product on its own', () => {
+        const latest = { app: '0.2.0', firmware: '0.2.0', leap: '1.0.0' }
+
+        expect(newerThan(latest, { app: '0.1.0', firmware: '0.2.0', leap: '0.9.0' })).toEqual({
+            app: '0.2.0',
+            firmware: null,
+            leap: '1.0.0'
+        })
+    })
+
+    it('says nothing about what is not known', () => {
+        const nothing = { app: null, firmware: null, leap: null }
+
+        expect(newerThan({ app: '0.2.0', firmware: null, leap: '1.0.0' }, { app: null, firmware: '0.1.0', leap: null })).toEqual(
+            nothing
+        )
+    })
+})
+
 describe('versionOf', () => {
     it('reads the tag with or without a v', () => {
         expect(versionOf({ tag_name: 'v0.2.0' })).toBe('0.2.0')
@@ -42,19 +62,35 @@ describe('versionOf', () => {
 })
 
 describe('fetchLatestVersion', () => {
-    it('asks for the newest release', async () => {
-        const fetch = vi.fn().mockResolvedValue(Response.json({ tag_name: 'v0.2.0' }))
-        vi.stubGlobal('fetch', fetch)
+    it('asks for the newest release of the product', async () => {
+        for (const product of PRODUCTS) {
+            const fetch = vi.fn().mockResolvedValue(Response.json({ tag_name: 'v0.2.0' }))
+            vi.stubGlobal('fetch', fetch)
 
-        expect(await fetchLatestVersion()).toBe('0.2.0')
-        expect(fetch.mock.calls[0][0]).toBe(LATEST_RELEASE_API)
+            expect(await fetchLatestVersion(product)).toBe('0.2.0')
+            expect(fetch.mock.calls[0][0]).toBe(latestReleaseApi(product))
+        }
     })
 
-    it('fails when there is no release', async () => {
+    it('fails when there is no release of the app, while the others may have none yet', async () => {
         // GitHub answers 404 then, with a body that must not be read as a release
-        vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({ message: 'Not Found' }, { status: 404 })))
+        vi.stubGlobal(
+            'fetch',
+            vi.fn(async () => Response.json({ message: 'Not Found' }, { status: 404 }))
+        )
 
-        await expect(fetchLatestVersion()).rejects.toThrow('404')
+        await expect(fetchLatestVersion('app')).rejects.toThrow('404')
+        expect(await fetchLatestVersion('firmware')).toBeNull()
+        expect(await fetchLatestVersion('leap')).toBeNull()
+    })
+
+    it('fails when GitHub refuses, as it does after too many questions', async () => {
+        vi.stubGlobal(
+            'fetch',
+            vi.fn(async () => Response.json({}, { status: 403 }))
+        )
+
+        for (const product of PRODUCTS) await expect(fetchLatestVersion(product)).rejects.toThrow('403')
     })
 })
 
@@ -72,6 +108,10 @@ describe('a release', () => {
             typeof permission === 'object' ? permission.allow.map(entry => entry.url) : []
         )
 
-        expect(allowed.some(url => url.endsWith('/*') && RELEASE_PAGE.startsWith(url.slice(0, -1)))).toBe(true)
+        for (const page of PRODUCTS.map(releasePage))
+            expect(
+                allowed.some(url => url.endsWith('/*') && page.startsWith(url.slice(0, -1))),
+                page
+            ).toBe(true)
     })
 })

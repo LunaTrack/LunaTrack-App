@@ -3,11 +3,13 @@
     import GuideButton from '$lib/components/shell/GuideButton.svelte'
     import { reveal } from '$lib/motion'
     import { m } from '$lib/paraglide/messages'
+    import { releases } from '$lib/state/releases.svelte'
     import { kindsOfSlot } from '$lib/state/tracking'
     import { tracking } from '$lib/state/tracking.svelte'
     import { settings } from '$lib/state/settings.svelte'
     import { tourTarget } from '$lib/tutorial/targets'
     import { Button, ConfirmButton, Dialog, NumberStepper, Segmented, Select } from '$lib/ui'
+    import ReleaseRow from './ReleaseRow.svelte'
     import SettingBlock from './SettingBlock.svelte'
     import SettingGroup from './SettingGroup.svelte'
     import SettingRow from './SettingRow.svelte'
@@ -138,6 +140,10 @@
                 <p class="hint">{m.track_no_model_hint()}</p>
             {/if}
         </SettingBlock>
+
+        {#if slot === 'eye' && releases.newer.leap !== null}
+            <div class="setting" transition:reveal><ReleaseRow product="leap" /></div>
+        {/if}
 
         <SettingRow label={m.track_import_row()}>
             {#snippet children()}

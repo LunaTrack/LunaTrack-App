@@ -1,6 +1,6 @@
 <script lang="ts">
     import { m } from '$lib/paraglide/messages'
-    import { appUpdate } from '$lib/state/appUpdate.svelte'
+    import { releases } from '$lib/state/releases.svelte'
     import { settings } from '$lib/state/settings.svelte'
     import { Switch } from '$lib/ui'
     import SettingGroup from './SettingGroup.svelte'
@@ -13,7 +13,7 @@
             <Switch
                 checked={settings.value.checkUpdates}
                 aria-labelledby={labelId}
-                onCheckedChange={enabled => appUpdate.setAutomatic(enabled)}
+                onCheckedChange={enabled => releases.setAutomatic(enabled)}
             />
         {/snippet}
     </SettingRow>

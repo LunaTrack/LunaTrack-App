@@ -4,14 +4,15 @@
     import { openLink } from '$lib/links'
     import { logoOf, paletteOf } from '$lib/palettes'
     import { m } from '$lib/paraglide/messages'
-    import { RELEASE_PAGE } from '$lib/state/appUpdate'
-    import { appUpdate } from '$lib/state/appUpdate.svelte'
     import { guide } from '$lib/state/guide.svelte'
+    import { releasePage } from '$lib/state/releases'
+    import { releases } from '$lib/state/releases.svelte'
     import { settings } from '$lib/state/settings.svelte'
     import { Button, Dialog, Panel } from '$lib/ui'
     import license from '../../../../LICENSE?raw'
     import LicenseText from './LicenseText.svelte'
     import NoticesDialog from './NoticesDialog.svelte'
+    import ReleaseRow from './ReleaseRow.svelte'
     import SettingGroup from './SettingGroup.svelte'
     import SettingRow from './SettingRow.svelte'
 
@@ -30,10 +31,10 @@
 
     // Empty until a check has something to say
     const updateText = $derived.by(() => {
-        if (appUpdate.newer !== null) return m.app_update_available({ version: appUpdate.newer })
-        if (appUpdate.checking || appUpdate.outcome === null) return ''
+        if (releases.newer.app !== null) return m.app_update_available({ version: releases.newer.app })
+        if (releases.checking || releases.outcome === null) return ''
 
-        return appUpdate.outcome === 'latest' ? m.app_update_latest() : m.app_update_failed()
+        return releases.outcome === 'latest' ? m.app_update_latest() : m.app_update_failed()
     })
 </script>
 
@@ -61,13 +62,26 @@
 
         <p class="update" role="status">{updateText}</p>
 
-        {#if appUpdate.newer !== null}
-            <Button variant="primary" onclick={() => openLink(RELEASE_PAGE)}>{m.app_update_open()}</Button>
+        {#if releases.newer.app !== null}
+            <Button variant="primary" onclick={() => openLink(releasePage('app'))}>{m.app_update_open()}</Button>
         {:else}
-            <Button busy={appUpdate.checking} onclick={() => appUpdate.checkNow()}>{m.app_update_check()}</Button>
+            <Button busy={releases.checking} onclick={() => releases.checkNow()}>{m.app_update_check()}</Button>
         {/if}
     </div>
 </Panel>
+
+<!-- The app's own version is above; these are here because the button there checks for them too -->
+{#if releases.newer.firmware !== null || releases.newer.leap !== null}
+    <SettingGroup title={m.settings_updates()}>
+        {#if releases.newer.firmware !== null}
+            <ReleaseRow product="firmware" />
+        {/if}
+
+        {#if releases.newer.leap !== null}
+            <ReleaseRow product="leap" />
+        {/if}
+    </SettingGroup>
+{/if}
 
 <SettingGroup title={m.about_guides()}>
     {#each GUIDE_IDS as id (id)}

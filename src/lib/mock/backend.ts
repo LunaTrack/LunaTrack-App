@@ -3,11 +3,11 @@ import { mockIPC, mockWindows } from '@tauri-apps/api/mocks'
 import { version } from '../../../package.json'
 import { FRAME_HEADER_BYTES, FRAME_MESSAGE_BYTES, FRAME_SIDE } from '../api/frames'
 import { CLIENT_EVENT } from '../api/events'
-import { LATEST_RELEASE_API } from '../state/appUpdate'
 import type { LandmarksChange } from '../api/landmarks'
 import type {
     CaptureView,
     ClientEvent,
+    DeviceInfoView,
     DeviceView,
     LogLevel,
     SessionState,
@@ -16,6 +16,7 @@ import type {
     UiSettings
 } from '../api/types'
 import { SAFETY_NOTICE_VERSION } from '../guides'
+import { latestReleaseApi, PRODUCTS } from '../state/releases'
 import { DEFAULT_SETTINGS } from '../state/settings'
 import { CP } from '../components/settings/params'
 import { createCalibrationHandlers } from './calibration'
@@ -52,6 +53,32 @@ function mockProfile() {
         saving: false
     }
 }
+
+/** What the tracker says about itself, with the first release of its firmware. */
+function mockDeviceInfo(): DeviceInfoView {
+    return {
+        c5Identity: '0.1.0+g1a2b3c4.3fa81c02',
+        ag32Identity: '0.1.0+g5d6e7f8',
+        bitstreamPrefix: '5a5a5a5a5a5a5a5a',
+        ag32BootId: 7,
+        uartVersion: 2,
+        uptimeS: 4210,
+        resetReason: 1,
+        lastFault: 0,
+        faultCount: 0,
+        bootNumber: 12,
+        trial: false,
+        rolledBack: false,
+        ag32Programmed: false,
+        probeActive: false,
+        logArmed: false,
+        logRecording: false,
+        logStored: false,
+        logFull: false,
+        logErasing: false
+    }
+}
+
 const STATS_INTERVAL_MS = 100
 
 const LUNA_ID = 'a1b2c3d4e5f60718'
@@ -77,8 +104,8 @@ const device = (patch: Partial<DeviceView> & Pick<DeviceView, 'deviceId' | 'name
  * Install a fake Tauri backend with a few canned devices. Scenarios, chosen by `?mock=`:
  * `empty` has no devices, `first` neither until a search finds a new tracker with its LEDs off, `fail` is a client that
  * did not start, `slow` delays every command, `notice` has a paired device but nobody confirmed the safety notice yet.
- * SteamVR is missing in `novr` and `first-novr`. In `update` GitHub has a newer version of the app, and in `offline` it
- * does not answer.
+ * SteamVR is missing in `novr` and `first-novr`. In `update` GitHub has newer versions of the app, the firmware and the
+ * eye model, which shows once one is imported, and in `offline` it does not answer.
  *
  * @param scenario The query value, if any.
  */
@@ -195,6 +222,8 @@ export function installBackend(scenario: string | null): void {
             version,
             startupError: scenario === 'fail' ? 'Could not bind the control socket (address already in use)' : null
         }),
+        // Its firmware can be compared with the newest release
+        ...(scenario === 'update' ? { get_device_info: mockDeviceInfo } : {}),
         list_devices: () => devices,
         get_session: () => session,
         get_stats: statsView,
@@ -337,7 +366,7 @@ export function installBackend(scenario: string | null): void {
     const realFetch = window.fetch.bind(window)
 
     window.fetch = async (input, init) => {
-        if (input !== LATEST_RELEASE_API) return realFetch(input, init)
+        if (!PRODUCTS.some(product => input === latestReleaseApi(product))) return realFetch(input, init)
         if (scenario === 'offline') throw new TypeError('Failed to fetch')
 
         return Response.json({ tag_name: scenario === 'update' ? 'v9.9.9' : `v${version}` })

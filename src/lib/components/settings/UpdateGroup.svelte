@@ -4,9 +4,11 @@
     import { m } from '$lib/paraglide/messages'
     import { client } from '$lib/state/client.svelte'
     import { captureOf } from '$lib/state/config'
+    import { releases } from '$lib/state/releases.svelte'
     import { updateCancellable, updateOutcome, updateShare, updateWarning } from '$lib/state/update'
     import { update } from '$lib/state/update.svelte'
     import { Button, Panel } from '$lib/ui'
+    import ReleaseRow from './ReleaseRow.svelte'
     import SettingRow from './SettingRow.svelte'
     import { megabytes, updatePhaseText } from './updateText'
 
@@ -23,6 +25,10 @@
 
 <Panel>
     {#snippet heading()}{m.update_group()}{/snippet}
+
+    {#if releases.newer.firmware !== null && !update.active}
+        <div transition:reveal><ReleaseRow product="firmware" /></div>
+    {/if}
 
     <SettingRow
         label={m.update_file()}

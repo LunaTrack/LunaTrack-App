@@ -3,10 +3,10 @@
     import { onMount } from 'svelte'
     import { onNavigate } from '$app/navigation'
     import AutoCalibrateOverlay from '$lib/components/calibration/AutoCalibrateOverlay.svelte'
-    import AppUpdateDialog from '$lib/components/shell/AppUpdateDialog.svelte'
     import FirstRun from '$lib/components/shell/FirstRun.svelte'
     import GuideDialog from '$lib/components/shell/GuideDialog.svelte'
     import Rail from '$lib/components/shell/Rail.svelte'
+    import ReleaseDialog from '$lib/components/shell/ReleaseDialog.svelte'
     import Splash from '$lib/components/shell/Splash.svelte'
     import TitleBar from '$lib/components/shell/TitleBar.svelte'
     import UpdateResultDialog from '$lib/components/shell/UpdateResultDialog.svelte'
@@ -118,7 +118,7 @@
 
         <UpdateResultDialog />
 
-        <AppUpdateDialog />
+        <ReleaseDialog />
 
         <!-- Outside the shell, which they make inert in part, and which a calibration makes inert as a whole -->
         {#if !firstRun.open}
