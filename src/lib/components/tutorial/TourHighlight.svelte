@@ -5,7 +5,7 @@
     import { calibration } from '$lib/state/calibration.svelte'
     import { settings } from '$lib/state/settings.svelte'
     import { tutorial } from '$lib/state/tutorial.svelte'
-    import type { Gesture } from '$lib/tutorial/bubbles'
+    import type { Gesture, TourTarget } from '$lib/tutorial/bubbles'
     import {
         arrowBetween,
         dimPath,
@@ -13,7 +13,7 @@
         intersection,
         LIT_RADIUS,
         mergeRects,
-        placeWords,
+        placeOnDark,
         roomAround,
         type Arrow,
         type Rect,
@@ -176,7 +176,7 @@
         const element = target
         if (!element) return
 
-        if (!comfortable(element)) element.scrollIntoView({ block: 'center', behavior: reducedMotion() ? 'auto' : 'smooth' })
+        reveal(element, reducedMotion() ? 'auto' : 'smooth')
 
         const header = headerHeight()
 
@@ -237,11 +237,16 @@
         if (covered || listOpen || seen === null || !mostlyVisible(element, seen)) return null
 
         const ring = rounded(grow(seen, RING_GAP))
-        const lit = litElements(element).flatMap(each => visiblePart(each) ?? [])
-        const around = lit.map(rect => rounded(grow(rect, LIT_GAP)))
-        const holes = mergeRects([rounded(grow(seen, LIT_GAP)), ...around].flatMap(rect => intersection(rect, veiled) ?? []))
+        const around = (names: readonly TourTarget[]) =>
+            litElements(element, names)
+                .flatMap(each => visiblePart(each) ?? [])
+                .map(rect => rounded(grow(rect, LIT_GAP)))
 
-        const place = rounded(placeWords(ring, around, sizes, area))
+        const { lit = [], litLess = null } = instruction ?? {}
+        const found = placeOnDark(ring, litLess ? [around(lit), around(litLess)] : [around(lit)], sizes, area)
+
+        const holes = mergeRects([rounded(grow(seen, LIT_GAP)), ...found.lit].flatMap(rect => intersection(rect, veiled) ?? []))
+        const place = rounded(found.words)
         const strip = { left: 0, top: 0, right: innerWidth, bottom: veiled.top }
         const onLit = holes.some(hole => intersection(place, hole) !== null)
 
@@ -269,12 +274,12 @@
     }
 
     /** What stays lit besides the target: what the instruction names, and toasts, which a dialog covers anyway. */
-    function litElements(element: Element): Element[] {
+    function litElements(element: Element, names: readonly TourTarget[]): Element[] {
         const dialog = element.closest('.lt-dialog')
 
         if (dialog && free) return [dialog]
 
-        const named = (tutorial.instruction?.lit ?? []).flatMap(id => tourTargets.get(id) ?? [])
+        const named = names.flatMap(id => tourTargets.get(id) ?? [])
 
         return dialog ? named : [...named, ...document.querySelectorAll('[data-tour-lit]')]
     }
@@ -296,6 +301,13 @@
         }
 
         return part
+    }
+
+    function reveal(element: Element, behavior: ScrollBehavior) {
+        if (comfortable(element)) return
+
+        // In a dialog no further than it takes, since what the target changes shows above it
+        element.scrollIntoView({ block: element.closest('.lt-dialog') ? 'nearest' : 'center', behavior })
     }
 
     /** Whether all of an element is in view, with room for the line around it. */
@@ -323,6 +335,11 @@
         if (!reducedMotion()) words?.animate({ scale: [1, 1.03, 1] }, { duration: 220, easing: 'ease-out' })
     }
 
+    /** A smaller window may leave the target out of view, and with it the words. */
+    function onResize() {
+        if (target) reveal(target, 'auto')
+    }
+
     /** Escape turns the highlight off, except in a dialog, which it closes. */
     function onKeydown(event: KeyboardEvent) {
         if (event.key !== 'Escape' || event.defaultPrevented || !drawing || dialogOpen()) return
@@ -331,7 +348,7 @@
     }
 </script>
 
-<svelte:window onkeydown={onKeydown} />
+<svelte:window onkeydown={onKeydown} onresize={onResize} />
 
 <!-- Only what is dark takes the pointer; it has holes where the page can be used -->
 <svg class="veil" class:dark aria-hidden="true" data-tour-layer>

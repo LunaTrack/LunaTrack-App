@@ -51,18 +51,23 @@ the next step, and the row of icons turns it on again.
 - Each step lists its instructions (`steps.ts`), and `bubbles.ts` picks the first whose target is on screen and still has
   to be used. Elements register with `{@attach tourTarget('...')}` (`targets.ts`).
 - `TourHighlight.svelte` draws the veil, the line, the words and the arrow. The geometry is in `spotlight.ts`: the words go
-  near their target but, while there is room, not over anything lit, and the arrow gets as long as that takes.
+  near their target but, while there is room, not over anything lit, and the arrow gets as long as that takes. In a low window
+  an instruction may light less instead (`litLess`): the LED and the box keep the example and the live picture beside it, and
+  Save keeps the stage; the camera settings keep the left eye's picture. Only where that does not help either do the words lie
+  on something lit, with a dark ground.
 - The veil stays from one instruction to the next and under the screens in between, so the page never flashes up. Behind the
   words the page is blurred instead of shaded, which fits light palettes as well as dark ones. The blur grows in layers towards
   the words, so it has no visible edge, and stays off what is lit.
-- `PointerDemo.svelte` shows the press, the slide or the drag on the target. It has none for the flips, since nothing has to
-  be pressed when the picture is right, and none with reduced motion.
+- `PointerDemo.svelte` shows the press, the slide or the drag on the target. It has none where the user only has to look,
+  and none with reduced motion.
 - `StepRow.svelte` is the row of icons. The current one unfolds with its name and how far it is; pressing another one shows
   what that step is about, and offers to go there. Pages, dialogs and toasts end above the row (`--tour-room`).
 - `StepScreen.svelte` is the screen that opens a step. It also asks before the tutorial is stopped, names the skipped steps at
   the end, and checks SteamVR: until that is connected, the step can only be passed over.
 - The crop popup also has the LED brightness. On its last instruction the user may use the whole popup (**Edit more**), and
   from the second camera on at any time (**Skip the details**).
+- The crop popup is learned in three instructions: the LED, the box, Save. The box is judged by an example beside the live
+  picture. The flips are not among them, since a tracker put together as designed needs none.
 - After the last camera the settings panel turns to the left eye, only to say that the settings are at their defaults and can be
   fine-tuned there. Next goes on without a change. The default values themselves are still to be chosen.
 - The app cannot see whether the cameras were adjusted before, so that step also offers **Already set up**, which marks it done.

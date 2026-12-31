@@ -13,10 +13,10 @@ export type TourTarget =
     | 'captureStart'
     | `crop${number}`
     | 'cropLed'
-    | 'cropFlips'
     | 'cropStage'
     | 'cropTools'
     | 'cropModel'
+    | 'cropPictures'
     | 'cropSave'
     | `picture${number}`
     | 'cameraSettings'
@@ -45,6 +45,8 @@ export interface Bubble {
     detail?: (context: TutorialContext) => string
     /** What else stays lit and can be used, since the instruction needs it. */
     lit?: readonly TourTarget[]
+    /** What stays lit instead in a window where the words would lie on some of that. Left out where all of it is needed. */
+    litLess?: readonly TourTarget[]
     /** Whether the user still has to do it; left out where the target only shows while that is so. */
     when?: (context: TutorialContext) => boolean
     /** One of a row the user reads through with Next, since the app cannot tell when each is done. */
@@ -67,6 +69,8 @@ export interface ShownBubble {
     title: () => string
     detail: (() => string) | null
     lit: readonly TourTarget[]
+    /** What stays lit instead where the words have no place otherwise, if anything may go dark. */
+    litLess: readonly TourTarget[] | null
     /** Where it is in its row; null for one that goes by itself. */
     place: { index: number; count: number } | null
     /** Whether Next is what to press now, where there is one. */
@@ -115,7 +119,7 @@ export function pickBubble(
 }
 
 function shown(
-    { target, gesture, title, detail, lit, ready, extra }: Bubble,
+    { target, gesture, title, detail, lit, litLess, ready, extra }: Bubble,
     context: TutorialContext,
     place: ShownBubble['place']
 ): ShownBubble {
@@ -125,6 +129,7 @@ function shown(
         title,
         detail: detail ? () => detail(context) : null,
         lit: lit ?? [],
+        litLess: litLess ?? null,
         place,
         ready: ready?.(context) ?? true,
         free: null,

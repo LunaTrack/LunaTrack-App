@@ -372,18 +372,18 @@ describe('TutorialStore', () => {
 
     it('counts the instructions of the crop window towards the camera', async () => {
         steamVr(true)
-        show('crop0', 'cropLed', 'cropFlips', 'cropStage', 'cropModel', 'cropSave')
+        show('crop0', 'cropLed', 'cropStage', 'cropSave')
         const store = await working(2, '/tracking')
 
         store.noteCrop(0)
-        store.read(2)
+        store.read(1)
 
-        expect(store.parts).toEqual([1, 0.4, 0])
+        expect(store.parts).toEqual([1, 1 / 3, 0])
     })
 
     it('goes back from the whole crop window to where the user was, and starts over with the next camera', async () => {
         steamVr(true)
-        show('cropLed', 'cropFlips', 'cropStage', 'cropModel', 'cropSave')
+        show('cropLed', 'cropStage', 'cropSave')
         const store = await working(2, '/tracking')
 
         store.read(1)
@@ -391,7 +391,7 @@ describe('TutorialStore', () => {
         expect(store.instruction).toMatchObject({ target: 'cropSave', free: 'on' })
 
         store.workFreely(false)
-        expect(store.instruction?.target).toBe('cropFlips')
+        expect(store.instruction?.target).toBe('cropStage')
 
         // The highlight reads from the start once the window is closed.
         store.workFreely(true)

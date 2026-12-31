@@ -1,0 +1,10 @@
+The example eye and face in the crop window are rendered pictures, not
+recordings of a person. They were made in Blender with MPFB and the MakeHuman
+system assets (body, skin, eyes, eyelashes, teeth, tongue and clothes):
+
+    https://github.com/makehumancommunity/mpfb2
+
+The MakeHuman community released these assets under CC0 1.0, which allows any
+use without conditions:
+
+    https://creativecommons.org/publicdomain/zero/1.0/

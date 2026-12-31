@@ -118,6 +118,20 @@ fn unknown_palette_falls_back_to_the_default() {
 }
 
 #[test]
+fn new_crops_show_the_whole_frame_upright() {
+    // Property: a new PC starts with the pictures turned upright, as the UI's own
+    // defaults do, and the turn survives the range check.
+    let crops = UiSettings::default().normalized().camera_crops;
+
+    assert_eq!(crops.map(|crop| crop.angle_deg), [90.0, -90.0, 90.0]);
+    assert!(
+        crops
+            .iter()
+            .all(|crop| crop.width == 224.0 && crop.height == 224.0)
+    );
+}
+
+#[test]
 fn camera_crops_are_forced_into_range() {
     // Property: a hand-edited file cannot give the crop a center off the frame, a
     // side that hides the picture or a turn outside half a circle, and a number

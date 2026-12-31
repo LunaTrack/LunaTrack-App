@@ -139,11 +139,12 @@ frame-forwarder ──tap──► FrameSlots ──► tracking-eye thread  ─
   Only eyes with a new frame report values, because repeating a value under a new time would
   make a filter see a change that didn't happen.
 - **NaN:** non-finite outputs are dropped per axis, because one sticks in a filter for good.
-- **Gaze direction:** the camera flips are set so the picture shows the eye as someone facing
-  the user sees it (for the left eye the nose is on the left of the picture, for the right eye on
-  the right, brow at the top). Each adapter gives gaze with positive x = right and positive y = up
-  for such a picture: LEAP is `1 - 2·p6`, and NEXT is as the model gives it (to be checked on the
-  rig). There are no gaze flips. Because the LEAP sign changed with this rule, LEAP gaze
+- **Gaze direction:** the crop's angle, and the camera flips where a build needs them, are set so
+  the picture shows the eye as someone facing the user sees it (for the left eye the nose is on the
+  left of the picture, for the right eye on the right, brow at the top). Each adapter gives gaze
+  with positive x = right and positive y = up for such a picture: LEAP is `1 - 2·p6`, and NEXT is
+  as the model gives it (to be checked on the rig). There are no gaze flips.
+  Because the LEAP sign changed with this rule, LEAP gaze
   calibrations saved before were cleared once, on the first start after the change, as the NEXT
   eyelid calibration was cleared for the squeeze change. The saved LEAP gaze is dropped, the live
   one is reset when LEAP is the calibrated type, and the UI asks the user to set the flips and

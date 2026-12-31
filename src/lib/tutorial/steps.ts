@@ -138,15 +138,8 @@ export const TUTORIAL_STEPS: readonly TutorialStep[] = [
                 title: () => m.tour_crop_led_title(),
                 detail: () => m.tour_crop_led_detail(),
                 lit: ['cropStage', 'cropModel'],
+                litLess: ['cropModel'],
                 ready: ({ ledOn }) => ledOn
-            },
-            {
-                target: 'cropFlips',
-                row: 'crop',
-                gesture: 'look',
-                title: () => m.tour_crop_flips_title(),
-                detail: () => m.tour_crop_flips_detail(),
-                lit: ['cropStage', 'cropModel']
             },
             {
                 target: 'cropStage',
@@ -154,15 +147,8 @@ export const TUTORIAL_STEPS: readonly TutorialStep[] = [
                 gesture: 'drag',
                 title: () => m.tour_crop_stage_title(),
                 detail: () => m.tour_crop_stage_detail(),
-                lit: ['cropTools', 'cropModel']
-            },
-            {
-                target: 'cropModel',
-                row: 'crop',
-                gesture: 'look',
-                title: () => m.tour_crop_model_title(),
-                detail: () => m.tour_crop_model_detail(),
-                lit: ['cropStage', 'cropTools']
+                lit: ['cropTools', 'cropModel'],
+                litLess: ['cropPictures']
             },
             {
                 target: 'cropSave',
@@ -172,6 +158,7 @@ export const TUTORIAL_STEPS: readonly TutorialStep[] = [
                 detail: ({ cropped }) =>
                     cropped.size < CAMERAS.length - 1 ? m.tour_crop_save_detail() : m.tour_crop_save_last_detail(),
                 lit: ['cropStage', 'cropTools', 'cropModel'],
+                litLess: ['cropStage', 'cropTools'],
                 // The second and third camera go like the first
                 free: { title: () => m.tour_crop_free_title(), early: ({ cropped }) => cropped.size > 0 }
             },
@@ -189,6 +176,8 @@ export const TUTORIAL_STEPS: readonly TutorialStep[] = [
                 title: () => m.tour_camera_settings_title(),
                 detail: () => m.tour_camera_settings_detail(),
                 lit: CAMERAS.map((_, camera): TourTarget => `picture${camera}`),
+                // The one whose settings the panel shows then
+                litLess: ['picture0'],
                 when: allCropped,
                 extra: true
             }

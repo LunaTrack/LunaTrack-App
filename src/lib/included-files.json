@@ -55,5 +55,11 @@
         "license": "Free use",
         "url": "https://github.com/hinzka/52blendshapes-for-VRoid-face",
         "text": "/licenses/preview-avatar.txt"
+    },
+    {
+        "name": "Example pictures in the crop window (MakeHuman, MPFB)",
+        "license": "CC0-1.0",
+        "url": "https://github.com/makehumancommunity/mpfb2",
+        "text": "/licenses/crop-examples.txt"
     }
 ]

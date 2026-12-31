@@ -41,6 +41,10 @@ pub const TUTORIAL_MARKS: [&str; 2] = ["done", "skipped"];
 /// the crop reaches outside the frame and shows the picture smaller.
 pub const CROP_SIDE_RANGE: (f32, f32) = (16.0, 448.0);
 
+/// How far each camera's crop is turned at first. The cameras sit on their side in
+/// the headset, so this shows the eyes and the mouth upright.
+pub const DEFAULT_CROP_ANGLES: [f32; 3] = [90.0, -90.0, 90.0];
+
 /// The part of one camera's frame that the Tracking page shows and the tracking
 /// models read, in frame pixels. The device knows nothing of it.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -202,7 +206,10 @@ impl Default for UiSettings {
             reduce_motion: false,
             developer_mode: false,
             save_gaze_runs: false,
-            camera_crops: Default::default(),
+            camera_crops: DEFAULT_CROP_ANGLES.map(|angle_deg| CameraCrop {
+                angle_deg,
+                ..CameraCrop::default()
+            }),
             show_landmarks: true,
             pane_sizes: BTreeMap::new(),
             advanced_items: Vec::new(),

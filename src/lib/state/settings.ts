@@ -20,6 +20,12 @@ export const FULL_CROP: CameraCrop = {
     angleDeg: 0
 }
 
+/**
+ * What each camera starts with: the whole frame, turned upright, since the cameras sit on their side in the headset. Mirrors
+ * `DEFAULT_CROP_ANGLES` in the backend.
+ */
+export const DEFAULT_CROPS: readonly CameraCrop[] = [90, -90, 90].map(angleDeg => ({ ...FULL_CROP, angleDeg }))
+
 /** Settings used before the backend answers. */
 export const DEFAULT_SETTINGS: UiSettings = {
     fontScale: 1,
@@ -28,7 +34,7 @@ export const DEFAULT_SETTINGS: UiSettings = {
     reduceMotion: false,
     developerMode: false,
     saveGazeRuns: false,
-    cameraCrops: [FULL_CROP, FULL_CROP, FULL_CROP],
+    cameraCrops: [...DEFAULT_CROPS],
     showLandmarks: true,
     paneSizes: {},
     advancedItems: [],
