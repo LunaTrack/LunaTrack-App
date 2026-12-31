@@ -134,7 +134,8 @@
                 {#if device.encryptionRefused}
                     <ConfirmButton
                         label={m.devices_connect_plaintext()}
-                        confirmLabel={m.devices_connect_plaintext_confirm()}
+                        question={m.devices_connect_plaintext_confirm()}
+                        action={m.devices_connect()}
                         disabled={action.pending || !device.discovered}
                         onConfirm={() => connectDevice(true)}
                     />

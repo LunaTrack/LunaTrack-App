@@ -12,7 +12,7 @@
     import { toasts } from '$lib/state/toast.svelte'
     import { vr } from '$lib/state/vr.svelte'
     import { tourTarget } from '$lib/tutorial/targets'
-    import { Button, Switch, ValueSlider } from '$lib/ui'
+    import { Button, ConfirmButton, Switch, ValueSlider } from '$lib/ui'
     import SettingBlock from '$lib/components/settings/SettingBlock.svelte'
     import SettingGroup from '$lib/components/settings/SettingGroup.svelte'
     import SettingRow from '$lib/components/settings/SettingRow.svelte'
@@ -277,9 +277,14 @@
                                         </Button>
                                     {/if}
 
-                                    <Button variant="secondary" disabled={!available(action) || busy} onclick={resetCenter}>
-                                        {m.calib_reset_center()}
-                                    </Button>
+                                    <ConfirmButton
+                                        size="md"
+                                        label={m.calib_reset_center()}
+                                        question={m.calib_reset_center_confirm()}
+                                        action={m.common_reset()}
+                                        disabled={!available(action) || busy}
+                                        onConfirm={resetCenter}
+                                    />
                                 {/each}
                             </div>
                         </div>

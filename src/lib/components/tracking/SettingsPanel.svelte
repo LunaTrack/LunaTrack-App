@@ -319,7 +319,7 @@
                             compact
                             size="md"
                             label={m.tracking_reset()}
-                            confirmLabel={m.tracking_reset_confirm()}
+                            question={m.tracking_reset_confirm()}
                             disabled={draft.pending || resets.length === 0}
                             onConfirm={resetTarget}
                         >

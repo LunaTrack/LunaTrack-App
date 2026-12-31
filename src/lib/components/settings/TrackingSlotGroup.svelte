@@ -131,7 +131,7 @@
 
                     <ConfirmButton
                         label={m.track_remove()}
-                        confirmLabel={m.track_remove_confirm({ name: selected?.name ?? '' })}
+                        question={m.track_remove_confirm({ name: selected?.name ?? '' })}
                         disabled={!selected}
                         onConfirm={removeSelected}
                     />

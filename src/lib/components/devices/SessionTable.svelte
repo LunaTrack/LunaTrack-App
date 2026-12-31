@@ -45,7 +45,8 @@
             {#if others}
                 <ConfirmButton
                     label={m.sessions_revoke_others()}
-                    confirmLabel={m.sessions_revoke_others_confirm()}
+                    question={m.sessions_revoke_others_confirm()}
+                    action={m.sessions_revoke()}
                     disabled={busy}
                     onConfirm={() => remove(null)}
                 />
@@ -84,7 +85,7 @@
                             {:else}
                                 <ConfirmButton
                                     label={m.sessions_revoke()}
-                                    confirmLabel={m.sessions_revoke_confirm()}
+                                    question={m.sessions_revoke_confirm({ name: session.pcName || shortId(session.sessionId) })}
                                     disabled={busy}
                                     onConfirm={() => remove(session.sessionId)}
                                 />
