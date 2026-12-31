@@ -1,5 +1,4 @@
 <script lang="ts">
-    import RotateCcw from '@lucide/svelte/icons/rotate-ccw'
     import { scaleLinear } from 'd3-scale'
     import { onMount } from 'svelte'
     import { sampleCurve } from '$lib/api/commands'
@@ -9,8 +8,9 @@
     import { m } from '$lib/paraglide/messages'
     import { calibration } from '$lib/state/calibration.svelte'
     import { domainRange } from '$lib/state/calibration'
-    import { Button, IconButton, Menu, Switch } from '$lib/ui'
+    import { Button, Menu, Switch } from '$lib/ui'
     import CopyPaste from './CopyPaste.svelte'
+    import ResetButton from './ResetButton.svelte'
     import {
         insertAtWidestGap,
         insertPoint,
@@ -343,9 +343,7 @@
                     onPaste={pasted => onCommit(mirrored ? symmetrize(pasted) : pasted)}
                 />
 
-                <IconButton size="sm" aria-label={m.calib_graph_reset()} onclick={reset}>
-                    <RotateCcw size="1em" aria-hidden="true" />
-                </IconButton>
+                <ResetButton label={m.calib_graph_reset()} question={m.calib_graph_reset_confirm()} onConfirm={reset} />
             </span>
         </div>
     </div>

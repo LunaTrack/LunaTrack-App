@@ -62,7 +62,11 @@
     <div class="row">
         <h3>{name}</h3>
 
-        <ResetButton label={m.calib_reset_axis({ axis: name })} confirmLabel={m.calib_reset_confirm()} onConfirm={reset} />
+        <ResetButton
+            label={m.calib_reset_axis({ axis: name })}
+            question={m.calib_reset_axis_confirm({ axis: name })}
+            onConfirm={reset}
+        />
     </div>
 
     <div class="sections" class:graph>
@@ -118,7 +122,7 @@
 
                         <ResetButton
                             label={m.calib_reset_sensitivity()}
-                            confirmLabel={m.calib_reset_confirm()}
+                            question={m.calib_reset_sensitivity_confirm()}
                             onConfirm={() => change({ range: defaults.range })}
                         />
                     </span>
@@ -160,7 +164,7 @@
 
                     <ResetButton
                         label={m.calib_reset_clamp()}
-                        confirmLabel={m.calib_reset_confirm()}
+                        question={m.calib_reset_clamp_confirm()}
                         onConfirm={() => change({ clamp: defaults.clamp })}
                     />
                 </span>

@@ -24,7 +24,7 @@
     import { CROP_SIDE_RANGE, DEFAULT_CROPS } from '$lib/state/settings'
     import { settings } from '$lib/state/settings.svelte'
     import { tourTarget } from '$lib/tutorial/targets'
-    import { Button, Collapsible, Dialog, Segmented, Separator } from '$lib/ui'
+    import { Button, Collapsible, ConfirmButton, Dialog, Segmented, Separator } from '$lib/ui'
     import CropExample from './CropExample.svelte'
     import CropField from './CropField.svelte'
     import {
@@ -810,9 +810,14 @@
                             ]}
                         />
 
-                        <Button variant="secondary" disabled={busy || opening === null} onclick={reset}>
-                            {m.config_crop_reset_window()}
-                        </Button>
+                        <ConfirmButton
+                            size="md"
+                            label={m.config_crop_reset_window()}
+                            question={m.config_crop_reset_window_confirm()}
+                            action={m.common_reset()}
+                            disabled={busy || opening === null}
+                            onConfirm={reset}
+                        />
 
                         <div class="view-switch">
                             <Segmented
@@ -935,9 +940,13 @@
                                 max={180}
                                 onCommit={angleDeg => setCrop({ ...shownCrop, angleDeg })}
                             />
-                            <Button variant="secondary" onclick={() => setCrop(DEFAULT_CROPS[camera])}
-                                >{m.config_crop_reset()}</Button
-                            >
+                            <ConfirmButton
+                                size="md"
+                                label={m.config_crop_reset()}
+                                question={m.config_crop_reset_confirm()}
+                                action={m.common_reset()}
+                                onConfirm={() => setCrop(DEFAULT_CROPS[camera])}
+                            />
                         </div>
 
                         <div class="flips">

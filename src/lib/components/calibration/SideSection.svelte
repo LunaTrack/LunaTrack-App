@@ -107,7 +107,7 @@
                 {#if !axis.derived}
                     <ResetButton
                         label={m.calib_reset_axis({ axis: name })}
-                        confirmLabel={m.calib_reset_confirm()}
+                        question={m.calib_reset_axis_confirm({ axis: name })}
                         onConfirm={() => resetAxis(axis)}
                     />
                 {/if}

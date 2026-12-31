@@ -49,7 +49,8 @@
             {#snippet children()}
                 <ConfirmButton
                     label={m.config_enter_setup()}
-                    confirmLabel={m.config_enter_setup_confirm()}
+                    question={m.config_enter_setup_confirm()}
+                    tone="primary"
                     disabled={setup.pending || update.active || !connected}
                     onConfirm={() => setup.runToast(enterSetup)}
                 />

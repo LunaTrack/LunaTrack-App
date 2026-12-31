@@ -4,12 +4,12 @@
     import { reveal } from '$lib/motion'
     import { m } from '$lib/paraglide/messages'
     import type { ConfigDraft, ConfigStore } from '$lib/state/config.svelte'
-    import { Button } from '$lib/ui'
+    import { Button, ConfirmBubble } from '$lib/ui'
 
     interface Props {
         store: ConfigStore
         draft: ConfigDraft
-        /** Ask before applying, with this question on the button after the first click. */
+        /** Ask this in a bubble at the button before applying. */
         applyConfirm?: string | null
         /** Replaces the plain draft Apply, for a form with something to add. */
         apply?: () => Promise<ConfigError | null>
@@ -39,31 +39,11 @@
         extra
     }: Props = $props()
 
-    /** How long the button waits for the second click before it relaxes. */
-    const CONFIRM_MS = 3000
-
     let applying = $state(false)
-    let armed = $state(false)
 
-    // The question only stands while what it asks about does.
-    const asking = $derived(armed && applyConfirm !== null)
+    const label = $derived(applyLabel ?? m.config_apply())
 
-    $effect(() => {
-        if (!armed) return
-
-        const timer = setTimeout(() => (armed = false), CONFIRM_MS)
-
-        return () => clearTimeout(timer)
-    })
-
-    async function clickApply() {
-        if (applyConfirm !== null && !armed) {
-            armed = true
-
-            return
-        }
-
-        armed = false
+    async function runApply() {
         applying = true
 
         await apply()
@@ -75,14 +55,17 @@
 <div class="actions">
     <div class="buttons" class:fill>
         {#if showApply}
-            <Button
-                variant="primary"
-                busy={applying}
+            <ConfirmBubble
+                question={applyConfirm}
+                action={label}
+                tone="primary"
                 disabled={disabled || draft.pending || !(draft.dirty || unsaved)}
-                onclick={clickApply}
+                onConfirm={runApply}
             >
-                {asking ? applyConfirm : (applyLabel ?? m.config_apply())}
-            </Button>
+                {#snippet trigger(props)}
+                    <Button {...props} variant="primary" busy={applying}>{label}</Button>
+                {/snippet}
+            </ConfirmBubble>
         {/if}
 
         {@render extra?.()}
@@ -113,7 +96,7 @@
     }
 
     /* An icon-only button keeps its square, so the ones with a label are the large ones */
-    .fill > :global(button:not(.compact)) {
+    .fill > :global(button:not(.lt-icon-button)) {
         flex: 1 1 auto;
     }
 
