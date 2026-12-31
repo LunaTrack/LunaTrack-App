@@ -248,6 +248,8 @@ def main() -> None:
     first_pixels("face_second_row", [1, 1, 224, 224], 45, start=224)
     first_pixels("face_wrong_side", [1, 1, 256, 256], 45)
     first_pixels("leap", [1, 1, 112, 112], 14)
+    first_pixels("leap_release", [1, 1, 112, 112], 14, {"name": "LunaTrack-LEAP", "version": "1.2.0"})
+    first_pixels("leap_other_release", [1, 1, 112, 112], 14, {"name": "Another LEAP", "version": "1.2.0"})
     first_pixels(
         "next",
         [1, 6, 64, 64],

@@ -299,6 +299,9 @@ Users import ONNX files and say which type each one is. The app ships and downlo
 - **Where things live:** model files are in `models/` under the app's local data folder, not
   the roaming config folder, because they're large. `tracking.json` in the state folder lists
   them with each slot's choices. A corrupt one moves to `tracking.json.corrupt`.
+- **Version:** a released LunaTrack-LEAP file has the metadata `name` (`LunaTrack-LEAP`) and
+  `version`. The import keeps the version in `tracking.json`, and the UI compares it with the
+  newest release (frontend.md, "New versions"). Every other model has none.
 - **Selecting:** importing selects the model if its slot is empty. Models load on their slot's
   thread, so the state shows `loading` and then `running` or `failed`.
 - **Automatic processor:** it uses the CPU until T7 adds measuring.

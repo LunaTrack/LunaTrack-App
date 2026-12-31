@@ -10,7 +10,7 @@ use tracking::adapter::{Availability, ModelKind, TrackingSlot, axis_availability
 use tracking::osc::OutputSettings;
 use tracking::runtime;
 use tracking::store::{
-    MAX_CPU_THREADS, ModelStore, Processor, SlotSettings, StoreError, read_model_file,
+    CheckedModel, MAX_CPU_THREADS, ModelStore, Processor, SlotSettings, StoreError, read_model_file,
 };
 
 /// Points the runtime at the DLLs the build fetched. Every test calls this first,
@@ -68,6 +68,14 @@ impl TempDir {
 impl Drop for TempDir {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A checked file without a version, as all but released LunaTrack-LEAP models are.
+fn unversioned(bytes: Vec<u8>) -> CheckedModel {
+    CheckedModel {
+        bytes,
+        version: None,
     }
 }
 
@@ -133,10 +141,55 @@ fn custom_operator_is_refused() {
 // A right file is read back whole, so what is stored is what was checked.
 #[test]
 fn right_type_is_read_whole() {
-    let bytes = read_model_file(&fixture_path("face.onnx"), ModelKind::BabbleFace)
+    let model = read_model_file(&fixture_path("face.onnx"), ModelKind::BabbleFace)
         .expect("a face model is accepted");
 
-    assert_eq!(bytes, fixture("face.onnx"));
+    assert_eq!(model.bytes, fixture("face.onnx"));
+}
+
+// Only a file that calls itself LunaTrack-LEAP has a version to compare with its releases.
+#[test]
+fn version_is_read_from_a_released_leap_model_only() {
+    let version = |name: &str| {
+        read_model_file(&fixture_path(name), ModelKind::EtvrLeap)
+            .expect("a LEAP model is accepted")
+            .version
+    };
+
+    assert_eq!(version("leap_release.onnx").as_deref(), Some("1.2.0"));
+    assert_eq!(version("leap_other_release.onnx"), None);
+    assert_eq!(version("leap.onnx"), None);
+}
+
+// The version stays with the model, and a model stored before there was one still loads.
+#[test]
+fn version_is_kept_and_may_be_missing() {
+    let dir = TempDir::new();
+    let (state, models) = dir.folders();
+    let mut store = store_in(&dir);
+
+    let model = read_model_file(&fixture_path("leap_release.onnx"), ModelKind::EtvrLeap)
+        .expect("a LEAP model is accepted");
+    store
+        .add(&model, ModelKind::EtvrLeap, "leap_release.onnx")
+        .expect("add");
+
+    let stored = |store: &ModelStore| store.settings().models[0].version.clone();
+    assert_eq!(
+        stored(&ModelStore::load(&state, &models)).as_deref(),
+        Some("1.2.0")
+    );
+
+    let path = state.join("tracking.json");
+    let mut settings: serde_json::Value =
+        serde_json::from_slice(&fs::read(&path).expect("read")).expect("JSON");
+    settings["models"][0]
+        .as_object_mut()
+        .expect("a model")
+        .remove("version");
+    fs::write(&path, settings.to_string()).expect("write");
+
+    assert_eq!(stored(&ModelStore::load(&state, &models)), None);
 }
 
 // Adding writes the file, and the first model of a slot is selected for it.
@@ -147,7 +200,11 @@ fn add_writes_the_file_and_selects_an_empty_slot() {
     let bytes = fixture("face.onnx");
 
     let entry = store
-        .add(&bytes, ModelKind::BabbleFace, "face.onnx")
+        .add(
+            &unversioned(bytes.clone()),
+            ModelKind::BabbleFace,
+            "face.onnx",
+        )
         .expect("add");
 
     let (_, models) = dir.folders();
@@ -168,10 +225,10 @@ fn add_keeps_an_existing_selection() {
     let bytes = fixture("face.onnx");
 
     let first = store
-        .add(&bytes, ModelKind::BabbleFace, "a.onnx")
+        .add(&unversioned(bytes.clone()), ModelKind::BabbleFace, "a.onnx")
         .expect("add");
     let second = store
-        .add(&bytes, ModelKind::BabbleFace, "b.onnx")
+        .add(&unversioned(bytes.clone()), ModelKind::BabbleFace, "b.onnx")
         .expect("add");
 
     assert_ne!(first.id, second.id);
@@ -189,7 +246,11 @@ fn duplicate_names_get_a_number() {
     let names: Vec<String> = (0..3)
         .map(|_| {
             store
-                .add(&bytes, ModelKind::BabbleFace, "model.onnx")
+                .add(
+                    &unversioned(bytes.clone()),
+                    ModelKind::BabbleFace,
+                    "model.onnx",
+                )
                 .expect("add")
                 .name
         })
@@ -204,7 +265,11 @@ fn remove_clears_the_selection_and_the_file() {
     let dir = TempDir::new();
     let mut store = store_in(&dir);
     let entry = store
-        .add(&fixture("face.onnx"), ModelKind::BabbleFace, "face.onnx")
+        .add(
+            &unversioned(fixture("face.onnx")),
+            ModelKind::BabbleFace,
+            "face.onnx",
+        )
         .expect("add");
 
     store.remove(&entry.id).expect("remove");
@@ -222,7 +287,11 @@ fn select_refuses_wrong_slot_and_unknown_id() {
     let dir = TempDir::new();
     let mut store = store_in(&dir);
     let face = store
-        .add(&fixture("face.onnx"), ModelKind::BabbleFace, "face.onnx")
+        .add(
+            &unversioned(fixture("face.onnx")),
+            ModelKind::BabbleFace,
+            "face.onnx",
+        )
         .expect("add");
 
     assert!(matches!(
@@ -241,7 +310,11 @@ fn store_with_two_faces(dir: &TempDir) -> (ModelStore, String, String) {
     let mut store = store_in(dir);
     let mut add = |name: &str| {
         store
-            .add(&fixture("face.onnx"), ModelKind::BabbleFace, name)
+            .add(
+                &unversioned(fixture("face.onnx")),
+                ModelKind::BabbleFace,
+                name,
+            )
             .expect("add")
             .id
     };
@@ -258,7 +331,11 @@ fn cheek_model_is_another_face_model() {
     let dir = TempDir::new();
     let (mut store, face, cheek) = store_with_two_faces(&dir);
     let leap = store
-        .add(&fixture("leap.onnx"), ModelKind::EtvrLeap, "leap.onnx")
+        .add(
+            &unversioned(fixture("leap.onnx")),
+            ModelKind::EtvrLeap,
+            "leap.onnx",
+        )
         .expect("add");
 
     assert!(store.read_cheek().is_none());
@@ -332,7 +409,11 @@ fn settings_survive_a_reload() {
     let dir = TempDir::new();
     let mut store = store_in(&dir);
     let entry = store
-        .add(&fixture("face.onnx"), ModelKind::BabbleFace, "face.onnx")
+        .add(
+            &unversioned(fixture("face.onnx")),
+            ModelKind::BabbleFace,
+            "face.onnx",
+        )
         .expect("add");
 
     store

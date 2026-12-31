@@ -536,7 +536,7 @@ impl TrackingService {
         }
 
         // Checking the file can take seconds, so the store stays free meanwhile.
-        let bytes = read_model_file(path, kind).map_err(|error| error.to_string())?;
+        let model = read_model_file(path, kind).map_err(|error| error.to_string())?;
         let file_name = path
             .file_name()
             .and_then(|name| name.to_str())
@@ -545,7 +545,7 @@ impl TrackingService {
         let mut guard = lock(&self.shared.store);
         let store = usable(&mut guard)?;
         let entry = store
-            .add(&bytes, kind, file_name)
+            .add(&model, kind, file_name)
             .map_err(|error| error.to_string())?;
 
         if store
