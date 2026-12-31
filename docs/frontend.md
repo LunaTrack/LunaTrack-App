@@ -42,6 +42,9 @@ The app is a SvelteKit SPA with `ssr = false` and `adapter-static` (see [`src/ro
 | [`src/lib/state/calibration.svelte.ts`](../src/lib/state/calibration.svelte.ts) | `calibration`: layout, calibration, filter specs, the live snapshot, the running job, edits and watching (section 4.9). |
 | [`src/lib/state/calibration.ts`](../src/lib/state/calibration.ts) | Pure helpers: defaults that mirror the Rust ones, `applyEdit`, `findItem`, `effectiveFilter`, `actionKey`. |
 | [`src/lib/calibration/labels.ts`](../src/lib/calibration/labels.ts) | `layoutLabel`: a layout label is an i18n key or plain text. |
+| [`src/lib/calibration/guide.ts`](../src/lib/calibration/guide.ts) | The title and text of each step of the guided calibrations, for the page and the headset. |
+| [`src/lib/calibration/vr-text.ts`](../src/lib/calibration/vr-text.ts) | Draws text for the headset on a canvas, in the app's language and fonts (`docs/vr.md`). |
+| [`src/lib/calibration/wrap.ts`](../src/lib/calibration/wrap.ts) | `wrapText`: breaks a text into even lines that fit a width. |
 | [`src/lib/mock/calibration.ts`](../src/lib/mock/calibration.ts) | The browser mock of the calibration commands (section 8.3). |
 | [`src/lib/debounce.ts`](../src/lib/debounce.ts) | `debounce` with `flush` and `cancel`, for sliders that save or send while dragged. |
 
@@ -175,7 +178,7 @@ Removed with turbo mode; see the note above.
 - **Edits.** `edit(edit)` applies the change locally with `applyEdit` so the UI reacts at once, sends it, and replaces the state with the normalized answer. When edits overlap (a dragged slider), only the answer of the newest one is shown. A rejected edit restores the last confirmed calibration. `applyEdit` also previews `resetCenter` and, given the layout, `resetAxis`; whole-side and whole-item resets are left to the backend.
 - **Previews.** `preview(edit)` is for the frames of a drag (L/R sync, range and clamp handles, filter strength, curve points). It applies the edit locally at once and sends `edit_calibration` with `persist: false` at most once per animation frame, so nothing is written to disk. `PreviewQueue` (`preview.ts`) keeps only the newest edit per target (`targetKey`), and one batch is in flight at a time so the backend sees them in order. The answers of previews are not shown, since the final `edit` of the drag answers with the normalized calibration; a refused preview restores the confirmed calibration and reports through its `onError`. `edit` cancels a waiting preview of the same target and waits for a preview already on its way, so a late preview can never overwrite it.
 - **Live values.** `watch(item)` subscribes to the snapshot channel; a replaced watch ignores late snapshots of the old one. The newest snapshot is kept in a plain field (`latest()`, for canvas loops) and published to `live` at most once per animation frame. `job` and `jobResult` derive from `live`.
-- **Jobs.** `startJob`, `cancelJob` and `undoJob`. A successful `jobResult` makes the store fetch the calibration once.
+- **Jobs.** `startJob`, `confirmStep`, `cancelJob` and `undoJob`. A successful `jobResult` makes the store fetch the calibration once.
 - **Presets.** `loadPresets(domain)` caches the curve presets per domain.
 
 The `watchItem` helper in `components/calibration/watch.svelte.ts` watches an item for the life of a page and unwatches on teardown.
@@ -292,6 +295,7 @@ The M9 additions, all pure:
 | --- | --- |
 | `src/lib/state/calibration.test.ts` | The defaults, `applyEdit` (including the resets), the range text, `findItem`, `effectiveFilter` and the action keys behave as the Rust side does. |
 | `src/lib/calibration/labels.test.ts` | A known key gives its message and anything else is shown as written. |
+| `src/lib/calibration/wrap.test.ts` | Wrapped lines keep every word in order, fit the width and come out even. |
 | `src/lib/components/calibration/curve-edit.test.ts` | Curve points are inserted, moved, removed and nudged while keeping order, the minimum gap and the two ends. |
 | `src/lib/state/preview.test.ts` | Previews of one target collapse to the newest, other targets are kept, and a cancelled target is forgotten. |
 | `src/lib/components/calibration/range-edit.test.ts` | Range bar handles snap to the step grid, never cross, and the nearest one is picked; typed text parses. |

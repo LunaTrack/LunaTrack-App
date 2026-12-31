@@ -201,31 +201,12 @@ fn an_eye_angle_goes_back_to_the_head_angle() {
 }
 
 #[test]
-fn text_draws_known_glyphs_in_their_colors() {
-    // Property: each span keeps its color, a space stays clear, and the image is
-    // as wide as the characters.
-    let red = [255, 0, 0];
-    let blue = [0, 0, 255];
-    let text = image::text(&[("L", red), (" ", red), ("1", blue)]);
-    let pixel = |x: u32, y: u32| &text.rgba[((y * text.width + x) * 4) as usize..][..4];
+fn a_mask_becomes_the_opacity_of_its_color() {
+    // Property: every pixel has the color with the mask's byte as its alpha, and a mask
+    // that doesn't fill the size makes no image.
+    let text = image::mask(2, 1, &[0, 200], [10, 20, 30]).expect("two pixels");
 
-    assert_eq!(text.width, image::text_width_px(3) * 4);
-    // The L's left column, the gap, and the 1's stem.
-    assert_eq!(pixel(4 + 1, 4 * 4 + 1), [255, 0, 0, 255]);
-    assert_eq!(pixel(4 * 9, 4 * 4), [0, 0, 0, 0]);
-    assert_eq!(pixel(4 * 15 + 1, 4 * 4 + 1), [0, 0, 255, 255]);
-}
-
-#[test]
-fn text_draws_letters_as_capitals() {
-    // Property: a small letter draws as its capital, and a character the font
-    // lacks is left clear.
-    let white = [255, 255, 255];
-
-    assert_eq!(
-        image::text(&[("dot", white)]),
-        image::text(&[("DOT", white)])
-    );
-    assert_eq!(image::text(&[("#", white)]), image::text(&[(" ", white)]));
-    assert_ne!(image::text(&[("A", white)]), image::text(&[(" ", white)]));
+    assert_eq!((text.width, text.height), (2, 1));
+    assert_eq!(text.rgba, [10, 20, 30, 0, 10, 20, 30, 200]);
+    assert!(image::mask(2, 2, &[0, 200], [10, 20, 30]).is_none());
 }

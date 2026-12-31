@@ -30,9 +30,9 @@ pub const EXPRESSION_SEC: f64 = 8.0;
 /// Smallest movement an expression must show to be trusted.
 pub const MIN_EXPRESSION_SPAN: f32 = 0.05;
 
-/// Countdown before the eyelid job records anything: time to read all the steps,
-/// since closed eyes can't read the next one.
-pub const EYELID_PREPARE_SEC: f64 = 10.0;
+/// A step can't be confirmed sooner than this after its instructions appear, so a
+/// double press doesn't skip the next ones unread.
+pub const MIN_READ_SEC: f64 = 0.5;
 
 /// Length of the eyelid job's open window, settle time included.
 pub const EYELID_OPEN_SEC: f64 = 5.0;
@@ -43,8 +43,8 @@ pub const EYELID_CLOSED_SEC: f64 = 5.0;
 /// Length of the eyelid job's wide window, settle time included.
 pub const EYELID_WIDE_SEC: f64 = 5.0;
 
-/// Start of each eyelid window that is skipped: the user hears the beep (or sees the
-/// step change), reacts, and the lid still moves. About a second goes to the reaction.
+/// Start of each eyelid window that is skipped: the user has just confirmed the step,
+/// and the lid still moves.
 pub const EYELID_SETTLE_SEC: f64 = 1.5;
 
 /// How much of the closed window, after the settle, gives the closed level. A closed
@@ -65,6 +65,13 @@ pub const OPEN_CEILING_PERCENTILE: f32 = 0.95;
 /// A smaller one is noise, and the widen keeps its fallback (the engine treats a
 /// stored one the same way).
 pub const MIN_WIDE_RATIO: f32 = crate::params::MIN_WIDE_RATIO;
+
+/// The eyelid job's steps, with the length of each.
+const EYELID_STEPS: [(JobPhase, f64); 3] = [
+    (JobPhase::KeepOpen, EYELID_OPEN_SEC),
+    (JobPhase::CloseEyes, EYELID_CLOSED_SEC),
+    (JobPhase::OpenWide, EYELID_WIDE_SEC),
+];
 
 /// Fewest samples each eyelid window needs.
 pub const MIN_EYELID_SAMPLES: usize = 5;
@@ -106,7 +113,8 @@ pub enum JobKind {
     /// Measures center and range while the user looks around.
     LookAround,
 
-    /// Measures the lid range while the user opens and then closes the eyes.
+    /// Measures the lid range while the user keeps the eyes open, closes them and opens
+    /// them wide, each step once the user confirms it.
     Eyelid,
 
     /// Measures the range of an expression the user makes a few times.
@@ -120,11 +128,12 @@ pub enum JobKind {
     GazeCheck,
 
     /// The gaze's automatic calibration in a VR headset: a sequence of the jobs
-    /// above (recenter, look-around, dots, recenter), applied together at the end.
+    /// above (recenter, look-around, dots, check), each once the user confirms it,
+    /// applied together at the end.
     GazeAuto,
 }
 
-/// Where a sequence job is.
+/// Where a job of several steps is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct JobStage {
@@ -179,7 +188,12 @@ pub struct JobStatus {
     #[serde(default)]
     pub vr: bool,
 
-    /// A sequence job only: its current step.
+    /// Whether the step in `stage` (and `phase`) hasn't begun: the user reads what it
+    /// asks for, and it begins with [`Job::confirm`]. The times left stand still.
+    #[serde(default)]
+    pub waiting: bool,
+
+    /// A job of several steps only (the eyelids, a sequence): its current step.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stage: Option<JobStage>,
 }
@@ -240,8 +254,8 @@ pub enum JobError {
     #[error("the dot calibration needs the gaze item and at least one dot")]
     NoDots,
 
-    /// A sequence needs steps on one item, in time order.
-    #[error("a calibration sequence needs steps on one item, in order")]
+    /// A sequence needs steps on one item.
+    #[error("a calibration sequence needs steps on one item")]
     BadSequence,
 }
 
@@ -263,6 +277,26 @@ struct DotTick {
     window: usize,
     gaze: [f32; 2],
     lid: Option<f32>,
+}
+
+/// Where a job of several steps is, for whoever shows them ([`Job::step`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StepAt {
+    /// The current step, counted from 0.
+    pub index: usize,
+
+    /// When it began, or `None` while it waits to be confirmed.
+    pub started: Option<f64>,
+}
+
+/// Whether the current step of a job of several steps runs.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Gate {
+    /// The user reads what the step asks for, since this time.
+    Waiting(f64),
+
+    /// The step runs since this time, when the user confirmed it.
+    Open(f64),
 }
 
 /// Samples collected for one (side, axis).
@@ -315,9 +349,16 @@ pub struct Job {
     /// Shown in the status, so the UI can point the user at the headset.
     vr: bool,
 
-    /// A sequence only: its steps, each started at its own time, and the one running.
+    /// A sequence only: its steps, each moved to the time the user confirms it.
     stages: Vec<Job>,
+
+    /// A job of several steps only (the eyelids, a sequence): the current step and
+    /// whether it runs. `None` on a job that runs straight through.
     current: usize,
+    gate: Option<Gate>,
+
+    /// The eyelid job only: when each step confirmed so far began.
+    eyelid_from: Vec<f64>,
 }
 
 impl Job {
@@ -325,7 +366,8 @@ impl Job {
     ///
     /// `base` is the item's current calibration (the result keeps everything
     /// the job does not change) and `global` supplies the recenter and
-    /// look-around durations.
+    /// look-around durations. An eyelid job waits for [`Self::confirm`] before each
+    /// of its steps, the first included.
     pub fn start(
         kind: JobKind,
         item: &Item,
@@ -343,7 +385,7 @@ impl Job {
                 centerable_targets(item)?,
             ),
             JobKind::Eyelid => (
-                EYELID_PREPARE_SEC + EYELID_OPEN_SEC + EYELID_CLOSED_SEC + EYELID_WIDE_SEC,
+                EYELID_STEPS.iter().map(|(_, seconds)| seconds).sum(),
                 unit_targets(item)?,
             ),
             JobKind::Expression => (EXPRESSION_SEC, targets_where(item, |_| true)),
@@ -371,6 +413,8 @@ impl Job {
             vr: false,
             stages: Vec::new(),
             current: 0,
+            gate: (kind == JobKind::Eyelid).then_some(Gate::Waiting(t)),
+            eyelid_from: Vec::new(),
         })
     }
 
@@ -394,35 +438,29 @@ impl Job {
         Ok(job)
     }
 
-    /// Runs `steps` one after another as one job, each from the time it was started
-    /// with; nothing is collected between them. Each step starts from what the one
-    /// before it found, and the result is applied only once the last one is done.
-    /// The steps are marked as guided in VR when the sequence is.
-    pub fn start_sequence(kind: JobKind, steps: Vec<Job>) -> Result<Self, JobError> {
-        let (Some(first), Some(last)) = (steps.first(), steps.last()) else {
+    /// Runs `steps` one after another as one job, started at time `t`. Before each step,
+    /// the first included, it waits for [`Self::confirm`] and collects nothing; the step
+    /// then moves to that moment, so the times it was built with only count from its own
+    /// start. Each step starts from what the one before it found, and the result is
+    /// applied only once the last one is done. The steps are marked as guided in VR when
+    /// the sequence is.
+    pub fn start_sequence(kind: JobKind, steps: Vec<Job>, t: f64) -> Result<Self, JobError> {
+        let Some(first) = steps.first() else {
             return Err(JobError::BadSequence);
         };
-        let in_order = steps
-            .windows(2)
-            .all(|pair| pair[1].started >= pair[0].end() && pair[1].item == pair[0].item);
-
-        if !in_order {
+        if steps.iter().any(|step| step.item != first.item) {
             return Err(JobError::BadSequence);
         }
 
-        let (item, started, end, base) = (
-            first.item.clone(),
-            first.started,
-            last.end(),
-            first.base.clone(),
-        );
+        let (item, base) = (first.item.clone(), first.base.clone());
+        let duration = steps.iter().map(|step| step.duration).sum();
         let vr = steps.iter().any(|step| step.vr);
 
         Ok(Self {
             kind,
             item,
-            started,
-            duration: end - started,
+            started: t,
+            duration,
             base,
             targets: Vec::new(),
             lid_samples: [Vec::new(), Vec::new()],
@@ -436,6 +474,8 @@ impl Job {
             vr,
             stages: steps,
             current: 0,
+            gate: Some(Gate::Waiting(t)),
+            eyelid_from: Vec::new(),
         })
     }
 
@@ -518,6 +558,8 @@ impl Job {
             vr: true,
             stages: Vec::new(),
             current: 0,
+            gate: None,
+            eyelid_from: Vec::new(),
         })
     }
 
@@ -561,6 +603,46 @@ impl Job {
         self.kind
     }
 
+    /// Begins the step the job waits with, at time `t`: the user has read what it asks
+    /// for. True when a step began; false when none waits, or its instructions have
+    /// shown for less than [`MIN_READ_SEC`].
+    pub fn confirm(&mut self, t: f64) -> bool {
+        match self.gate {
+            Some(Gate::Waiting(since)) if t >= since + MIN_READ_SEC => {}
+            _ => return false,
+        }
+
+        match self.stages.get_mut(self.current) {
+            Some(stage) => stage.move_to(t),
+            None => self.eyelid_from.push(t),
+        }
+        self.gate = Some(Gate::Open(t));
+
+        true
+    }
+
+    /// Where a job of several steps is; `None` for a job that runs straight through.
+    pub fn step(&self) -> Option<StepAt> {
+        self.gate.map(|gate| StepAt {
+            index: self.current,
+            started: match gate {
+                Gate::Waiting(_) => None,
+                Gate::Open(from) => Some(from),
+            },
+        })
+    }
+
+    /// Moves the job, with its dots, to start at time `t`.
+    fn move_to(&mut self, t: f64) {
+        let by = t - self.started;
+
+        self.started = t;
+        for dot in &mut self.dots {
+            dot.from += by;
+            dot.to += by;
+        }
+    }
+
     /// Takes this tick's samples (`outputs`) and reports the progress.
     ///
     /// Call it once per engine tick with the outputs of that tick. After it
@@ -568,6 +650,11 @@ impl Job {
     pub fn advance(&mut self, t: f64, outputs: &Outputs) -> JobStep {
         if !self.stages.is_empty() {
             return self.advance_sequence(t, outputs);
+        }
+
+        // Nothing is measured while the user reads what the next step asks for.
+        if let Some(Gate::Waiting(_)) = self.gate {
+            return JobStep::Running(self.eyelid_status(t));
         }
 
         // Collect first, so the final tick's sample counts.
@@ -616,6 +703,22 @@ impl Job {
             }
         }
 
+        if self.kind == JobKind::Eyelid {
+            let (_, seconds) = EYELID_STEPS[self.current];
+
+            if t < self.eyelid_from[self.current] + seconds {
+                return JobStep::Running(self.eyelid_status(t));
+            }
+            if self.current + 1 < EYELID_STEPS.len() {
+                self.current += 1;
+                self.gate = Some(Gate::Waiting(t));
+
+                return JobStep::Running(self.eyelid_status(t));
+            }
+
+            return self.conclude();
+        }
+
         let remaining = (self.end() - t).max(0.0);
         if remaining > 0.0 {
             let (phase, phase_end) = self.phase_at(t);
@@ -627,10 +730,46 @@ impl Job {
                 remaining_ms: millis(remaining),
                 phase_remaining_ms: millis((phase_end - t).max(0.0)),
                 vr: self.vr,
+                waiting: false,
                 stage: None,
             });
         }
 
+        self.conclude()
+    }
+
+    /// The status of the eyelid job at time `t`.
+    fn eyelid_status(&self, t: f64) -> JobStatus {
+        let (phase, seconds) = EYELID_STEPS[self.current];
+        let later: f64 = EYELID_STEPS[self.current + 1..]
+            .iter()
+            .map(|(_, seconds)| seconds)
+            .sum();
+
+        // A step not begun yet has its whole time left.
+        let left = match self.gate {
+            Some(Gate::Open(from)) => (from + seconds - t).clamp(0.0, seconds),
+            _ => seconds,
+        };
+
+        JobStatus {
+            kind: self.kind,
+            item: self.item.clone(),
+            phase,
+            remaining_ms: millis(left + later),
+            phase_remaining_ms: millis(left),
+            vr: self.vr,
+            waiting: matches!(self.gate, Some(Gate::Waiting(_))),
+            stage: Some(JobStage {
+                kind: self.kind,
+                index: self.current as u32,
+                count: EYELID_STEPS.len() as u32,
+            }),
+        }
+    }
+
+    /// Works the result out once everything is collected.
+    fn conclude(&self) -> JobStep {
         match self.finish() {
             Ok((calib, notes, gaze_run)) => JobStep::Done(JobResult {
                 kind: self.kind,
@@ -762,80 +901,91 @@ impl Job {
     }
 
     /// One tick of a sequence: the running step takes it, and a step that is done
-    /// hands what it found to the next.
+    /// hands what it found to the next, which waits for the user.
     fn advance_sequence(&mut self, t: f64, outputs: &Outputs) -> JobStep {
+        if let Some(Gate::Waiting(_)) = self.gate {
+            return JobStep::Running(self.waiting_status());
+        }
+
+        let index = self.current;
         let count = self.stages.len();
+        let later = self.duration_from(index + 1);
+        let step = &mut self.stages[index];
 
-        loop {
-            let index = self.current;
-            let stage = JobStage {
-                kind: self.stages[index].kind,
-                index: index as u32,
-                count: count as u32,
-            };
-            let step = &mut self.stages[index];
-            let waiting = t < step.started;
-
-            // Before a step nothing is collected; the wait counts as a countdown. It
-            // reports no stage, so a lead-in before the first step reads as one.
-            let status = if waiting {
-                Some(JobStatus {
-                    kind: step.kind,
-                    item: step.item.clone(),
-                    phase: JobPhase::Countdown,
-                    remaining_ms: 0,
-                    phase_remaining_ms: millis(step.started - t),
-                    vr: self.vr,
-                    stage: None,
-                })
-            } else {
-                match step.advance(t, outputs) {
-                    JobStep::Running(status) => Some(status),
-                    JobStep::Failed { message } => return JobStep::Failed { message },
-                    JobStep::Done(result) => {
-                        let lid_samples = std::mem::take(&mut step.lid_samples);
-
-                        if let Some(run) = result.gaze_run {
-                            match &mut self.gaze_run {
-                                Some(earlier) => earlier.merge(run),
-                                None => self.gaze_run = Some(run),
-                            }
-                        }
-
-                        self.current += 1;
-                        if self.current == count {
-                            let gaze_run = self.gaze_run.take().map(|run| self.with_context(run));
-
-                            return JobStep::Done(JobResult {
-                                kind: self.kind,
-                                item: self.item.clone(),
-                                calib: result.calib,
-                                notes: result.notes,
-                                gaze_run,
-                            });
-                        }
-
-                        let next = &mut self.stages[self.current];
-                        next.base = result.calib;
-                        if next.kind == JobKind::GazeDots {
-                            next.extra_lid_samples = lid_samples;
-                        }
-
-                        None
-                    }
-                }
-            };
-
-            if let Some(status) = status {
+        let result = match step.advance(t, outputs) {
+            JobStep::Failed { message } => return JobStep::Failed { message },
+            JobStep::Running(status) => {
                 return JobStep::Running(JobStatus {
                     kind: self.kind,
-                    remaining_ms: millis((self.end() - t).max(0.0)),
+                    remaining_ms: status.remaining_ms + millis(later),
                     vr: self.vr,
-                    stage: (!waiting).then_some(stage),
+                    stage: Some(JobStage {
+                        kind: step.kind,
+                        index: index as u32,
+                        count: count as u32,
+                    }),
                     ..status
                 });
             }
+            JobStep::Done(result) => result,
+        };
+
+        let lid_samples = std::mem::take(&mut step.lid_samples);
+
+        if let Some(run) = result.gaze_run {
+            match &mut self.gaze_run {
+                Some(earlier) => earlier.merge(run),
+                None => self.gaze_run = Some(run),
+            }
         }
+
+        if index + 1 == count {
+            let gaze_run = self.gaze_run.take().map(|run| self.with_context(run));
+
+            return JobStep::Done(JobResult {
+                kind: self.kind,
+                item: self.item.clone(),
+                calib: result.calib,
+                notes: result.notes,
+                gaze_run,
+            });
+        }
+
+        self.current += 1;
+        self.gate = Some(Gate::Waiting(t));
+
+        let next = &mut self.stages[self.current];
+        next.base = result.calib;
+        if next.kind == JobKind::GazeDots {
+            next.extra_lid_samples = lid_samples;
+        }
+
+        JobStep::Running(self.waiting_status())
+    }
+
+    /// The status of a sequence that waits with its current step.
+    fn waiting_status(&self) -> JobStatus {
+        let step = &self.stages[self.current];
+
+        JobStatus {
+            kind: self.kind,
+            item: self.item.clone(),
+            phase: JobPhase::Countdown,
+            remaining_ms: millis(self.duration_from(self.current)),
+            phase_remaining_ms: millis(step.duration),
+            vr: self.vr,
+            waiting: true,
+            stage: Some(JobStage {
+                kind: step.kind,
+                index: self.current as u32,
+                count: self.stages.len() as u32,
+            }),
+        }
+    }
+
+    /// How long a sequence's steps from `index` on take, the waits not counted.
+    fn duration_from(&self, index: usize) -> f64 {
+        self.stages[index..].iter().map(|step| step.duration).sum()
     }
 
     /// `run` with this job's context on it.
@@ -873,21 +1023,7 @@ impl Job {
                     None => (JobPhase::Recording, self.end()),
                 }
             }
-            JobKind::Eyelid => {
-                let open_from = self.started + EYELID_PREPARE_SEC;
-                let closed_from = open_from + EYELID_OPEN_SEC;
-                let wide_from = closed_from + EYELID_CLOSED_SEC;
-
-                if t < open_from {
-                    (JobPhase::Countdown, open_from)
-                } else if t < closed_from {
-                    (JobPhase::KeepOpen, closed_from)
-                } else if t < wide_from {
-                    (JobPhase::CloseEyes, wide_from)
-                } else {
-                    (JobPhase::OpenWide, self.end())
-                }
-            }
+            JobKind::Eyelid => unreachable!("reported by its own status"),
         }
     }
 
@@ -1338,18 +1474,18 @@ impl Job {
         timed: &[(f64, f32)],
         target: &Target,
     ) -> Result<([f32; 2], Option<f32>, f32), String> {
-        let open_start = self.started + EYELID_PREPARE_SEC;
-        let closed_start = open_start + EYELID_OPEN_SEC;
-        let wide_start = closed_start + EYELID_CLOSED_SEC;
+        let &[open_start, closed_start, wide_start] = self.eyelid_from.as_slice() else {
+            return Err("not enough samples".to_owned());
+        };
 
-        let open_from = open_start + EYELID_SETTLE_SEC;
-        let open = window_median_values(timed, open_from, closed_start);
-        let ceiling = window_percentile(timed, open_from, closed_start, OPEN_CEILING_PERCENTILE);
+        let (open_from, open_to) = (open_start + EYELID_SETTLE_SEC, open_start + EYELID_OPEN_SEC);
+        let open = window_median_values(timed, open_from, open_to);
+        let ceiling = window_percentile(timed, open_from, open_to, OPEN_CEILING_PERCENTILE);
         let closed_from = closed_start + EYELID_SETTLE_SEC;
         let closed = window_median_values(
             timed,
             closed_from,
-            (closed_from + EYELID_CLOSED_MEASURE_SEC).min(wide_start),
+            (closed_from + EYELID_CLOSED_MEASURE_SEC).min(closed_start + EYELID_CLOSED_SEC),
         );
 
         let (Some(open), Some(closed), Some(ceiling)) = (open, closed, ceiling) else {
@@ -1361,8 +1497,12 @@ impl Job {
             return Err(format!("the eye didn't seem to close on {}", target.side));
         }
 
-        let wide = window_median_values(timed, wide_start + EYELID_SETTLE_SEC, self.end())
-            .filter(|&wide| wide >= MIN_WIDE_RATIO * open);
+        let wide = window_median_values(
+            timed,
+            wide_start + EYELID_SETTLE_SEC,
+            wide_start + EYELID_WIDE_SEC,
+        )
+        .filter(|&wide| wide >= MIN_WIDE_RATIO * open);
 
         Ok(([closed, open], wide, ceiling))
     }

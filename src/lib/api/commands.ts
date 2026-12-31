@@ -43,8 +43,10 @@ import type {
     UiSettings,
     UpdatePhase,
     VrCalibration,
+    VrGuideText,
     VrStatus,
-    VrTest
+    VrTest,
+    VrText
 } from './types'
 
 /**
@@ -282,8 +284,17 @@ export const unwatchCalibration = () => call<void>('unwatch_calibration')
 /** Start a job on an item; only one job runs at a time. */
 export const startCalibrationJob = (item: string, kind: JobKind) => call<void>('start_calibration_job', { item, kind })
 
-/** Start a gaze calibration guided in the headset; SteamVR must be connected. */
-export const startVrCalibration = (kind: VrCalibration) => call<void>('start_vr_calibration', { kind })
+/**
+ * Start a calibration guided in the headset; SteamVR must be connected.
+ *
+ * @param kind The calibration.
+ * @param text What it says before each step; `auto` and `eyelid` need it.
+ */
+export const startVrCalibration = (kind: VrCalibration, text: VrGuideText | null = null) =>
+    call<void>('start_vr_calibration', { kind, text })
+
+/** Begin the step the running job waits with; nothing happens when none waits. */
+export const confirmCalibrationStep = () => call<void>('confirm_calibration_step')
 
 /** Abandon the running job without changing the calibration. */
 export const cancelCalibrationJob = () => call<void>('cancel_calibration_job')
@@ -387,8 +398,8 @@ export const disconnectVr = () => call<VrStatus>('disconnect_vr')
 /** Turn the preview on or off: the dot grid with each eye's live gaze in the headset. */
 export const setVrPreview = (on: boolean) => call<VrStatus>('set_vr_preview', { on })
 
-/** Show the last check's result in the headset for a few seconds. */
-export const showVrCheck = () => call<void>('show_vr_check')
+/** Show the last check's result in the headset for a few seconds, with a text for each eye (left, right). */
+export const showVrCheck = (texts: [VrText | null, VrText | null]) => call<void>('show_vr_check', { texts })
 
 /** Switch the developer test overlay. */
 export const setVrTest = (test: VrTest) => call<VrStatus>('set_vr_test', { test })

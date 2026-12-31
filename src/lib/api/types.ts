@@ -695,7 +695,30 @@ export type JobKind =
  */
 export type VrCalibration = 'recenter' | 'preciseRecenter' | 'auto' | 'eyelid'
 
-/** Where a sequence job is: its current step, counted from 0, of `count`. */
+/** One line of text for the headset, drawn by the frontend (`src/lib/calibration/vr-text.ts`). */
+export interface VrText {
+    /** Size of the picture in pixels. */
+    width: number
+    height: number
+    /** How wide it is in the headset, in degrees. */
+    widthDeg: number
+    /** The opacity of each pixel, one byte each, rows top to bottom, in base64. */
+    mask: string
+}
+
+/** What a step of a guided calibration says in the headset before it begins. */
+export interface VrCardText {
+    title: VrText
+    lines: VrText[]
+}
+
+/** Everything a guided calibration says in the headset: a card per step, and the line that says how to go on. */
+export interface VrGuideText {
+    cards: VrCardText[]
+    prompt: VrText
+}
+
+/** Where a job of several steps is: its current step, counted from 0, of `count`. */
 export interface JobStage {
     kind: JobKind
     index: number
@@ -716,7 +739,12 @@ export interface JobStatus {
     remainingMs: number
     /** Whether the job guides the user in the headset. */
     vr: boolean
-    /** A sequence job only: its current step. */
+    /**
+     * Whether the job waits until the user has read what the step asks for (`confirm_calibration_step`). `phase` and
+     * `stage` then name the step about to begin, and the times stand still.
+     */
+    waiting: boolean
+    /** A job of several steps only (the eyelids, the gaze's sequence): its current step. */
     stage?: JobStage
 }
 

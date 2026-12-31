@@ -42,6 +42,7 @@ use crate::tracking::{
     LandmarksView, RecordingStateView, TrackingService, TrackingStateView, TrackingStatsView,
 };
 use crate::vr_calibration::{self, VrCalibration};
+use crate::vr_text::{GuideText, Text};
 use tracking::adapter::{ModelKind, TrackingSlot};
 use tracking::osc::OutputSettings;
 use tracking::store::Processor;
@@ -742,25 +743,38 @@ pub async fn cancel_calibration_job(
     Ok(())
 }
 
-/// Starts a gaze calibration guided in the headset; SteamVR must be connected.
+/// Begins the step the running job waits with: the user has read what it asks for.
+/// Nothing happens when no job waits, such as when the headset's trigger came first.
+#[tauri::command]
+pub async fn confirm_calibration_step(state: State<'_, AppState>) -> CommandResult<()> {
+    state.calibration().confirm_step();
+
+    Ok(())
+}
+
+/// Starts a calibration guided in the headset; SteamVR must be connected. `text` is what
+/// `auto` and `eyelid` say before each of their steps.
 #[tauri::command]
 pub async fn start_vr_calibration(
     state: State<'_, AppState>,
     vr: State<'_, VrService>,
     kind: VrCalibration,
+    text: Option<GuideText>,
 ) -> CommandResult<()> {
     let model = state.tracking().eye_model();
 
-    Ok(vr_calibration::start(state.calibration(), &vr, kind, model).await?)
+    Ok(vr_calibration::start(state.calibration(), &vr, kind, model, text).await?)
 }
 
-/// Shows the last VR check's result in the headset for a few seconds.
+/// Shows the last VR check's result in the headset for a few seconds, with a text for
+/// each eye (left, right).
 #[tauri::command]
 pub async fn show_vr_check(
     state: State<'_, AppState>,
     vr: State<'_, VrService>,
+    texts: [Option<Text>; 2],
 ) -> CommandResult<()> {
-    Ok(vr_calibration::show_check(state.calibration(), &vr).await?)
+    Ok(vr_calibration::show_check(state.calibration(), &vr, texts).await?)
 }
 
 /// Turns the VR preview on or off: the dot grid with each eye's live gaze.

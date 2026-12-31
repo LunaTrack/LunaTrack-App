@@ -1,5 +1,6 @@
 import {
     cancelCalibrationJob,
+    confirmCalibrationStep,
     curvePresets,
     editCalibration,
     filterParamSpecs,
@@ -389,6 +390,21 @@ class CalibrationStore {
     async startJob(item: string, kind: JobKind): Promise<string | null> {
         try {
             await startCalibrationJob(item, kind)
+
+            return null
+        } catch (error) {
+            return toError(error).message
+        }
+    }
+
+    /**
+     * Begin the step the running job waits with. Harmless when the headset's trigger was quicker.
+     *
+     * @returns An error message if the call failed.
+     */
+    async confirmStep(): Promise<string | null> {
+        try {
+            await confirmCalibrationStep()
 
             return null
         } catch (error) {

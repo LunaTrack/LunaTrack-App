@@ -2,11 +2,11 @@
 
 use std::collections::BTreeSet;
 
-use calib::jobs::EXPRESSION_SEC;
+use calib::jobs::{EXPRESSION_SEC, MIN_READ_SEC};
 use calib::{
     Action, AutoMethod, AxisKey, Calibration, Domain, Engine, FilterMode, FilterSettings,
-    FilterTuning, ItemCalib, Job, JobError, JobKind, JobPhase, JobResult, JobStep, Layout,
-    RawFrame,
+    FilterTuning, ItemCalib, Job, JobError, JobKind, JobPhase, JobResult, JobStatus, JobStep,
+    Layout, RawFrame, StepAt,
 };
 
 const RATE: f64 = 60.0;
@@ -79,7 +79,56 @@ impl Rig {
 
         panic!("job never finished");
     }
+
+    /// Runs an eyelid job to its end, confirming each step [`READ_SEC`] after it shows.
+    /// The lids read `signal(step, seconds)`, with the seconds since the step began, and
+    /// `None` while a step waits. Returns the final step and the statuses before it.
+    fn run_lids(
+        &mut self,
+        signal: impl Fn(Option<usize>, f64) -> f32,
+    ) -> (JobStep, Vec<JobStatus>) {
+        let item = self.layout.item("eyelid").expect("item").clone();
+        let base = self.calibration.items["eyelid"].clone();
+        let global = &self.calibration.global;
+        let mut job = Job::start(JobKind::Eyelid, &item, &base, global, 0.0).expect("start");
+        let mut statuses = Vec::new();
+        let mut waiting_since = 0.0;
+
+        for k in 0..2000 {
+            let t = f64::from(k) / RATE;
+            let step = job.step().expect("an eyelid job has steps");
+
+            let lid = match step.started {
+                Some(from) => {
+                    waiting_since = t;
+                    signal(Some(step.index), t - from)
+                }
+                None if t >= waiting_since + READ_SEC => {
+                    assert!(job.confirm(t));
+                    signal(Some(step.index), 0.0)
+                }
+                None => signal(None, 0.0),
+            };
+
+            let mut frame = RawFrame::new();
+            for side in ["left", "right"] {
+                frame.set("eyelid", side, "openness", lid);
+            }
+            self.engine.ingest(&frame, t, &self.calibration);
+
+            let outputs = self.engine.tick(t, &self.calibration);
+            match job.advance(t, &outputs) {
+                JobStep::Running(status) => statuses.push(status),
+                end => return (end, statuses),
+            }
+        }
+
+        panic!("job never finished");
+    }
 }
+
+/// How long the lid runs take to read each step.
+const READ_SEC: f64 = 1.0;
 
 fn done(step: JobStep) -> ItemCalib {
     done_result(step).calib
@@ -250,12 +299,13 @@ fn job_step_json_shape() {
         remaining_ms: 1500,
         phase_remaining_ms: 900,
         vr: false,
+        waiting: false,
         stage: None,
     };
 
     assert_eq!(
         serde_json::to_value(JobStep::Running(status)).expect("json"),
-        serde_json::json!({"state":"running","kind":"lookAround","item":"gaze","phase":"recording","remainingMs":1500,"phaseRemainingMs":900,"vr":false})
+        serde_json::json!({"state":"running","kind":"lookAround","item":"gaze","phase":"recording","remainingMs":1500,"phaseRemainingMs":900,"vr":false,"waiting":false})
     );
     assert_eq!(
         serde_json::to_value(JobStep::Failed {
@@ -316,16 +366,16 @@ fn a_job_with_nothing_active_fails() {
 #[test]
 fn eyelid_takes_the_median_of_each_window() {
     // Property: the open window gives the top of the range and the closed window
-    // the bottom, both as medians, with center 0. Values during the settle
-    // seconds of each window don't count, and neither does the end of the closed
-    // window, where a closed eye settles lower than a blink reads.
+    // the bottom, both as medians, with center 0. Values while a step waits and during
+    // the settle seconds of each window don't count, and neither does the end of the
+    // closed window, where a closed eye settles lower than a blink reads.
     let mut rig = Rig::new();
-    let (step, _) = rig.run_item("eyelid", JobKind::Eyelid, |t| match t {
-        t if t < 10.0 => 0.9,
-        t if t < 11.5 => 0.05,
-        t if t < 15.0 => 0.3,
-        t if t < 16.5 => 0.6,
-        t if t < 18.5 => 0.1,
+    let (step, _) = rig.run_lids(|step, t| match (step, t) {
+        (None, _) => 0.9,
+        (Some(0), t) if t < 1.4 => 0.05,
+        (Some(0), _) => 0.3,
+        (Some(1), t) if t < 1.4 => 0.6,
+        (Some(1), t) if t < 3.5 => 0.1,
         _ => 0.02,
     });
     let calib = done(step);
@@ -340,15 +390,15 @@ fn eyelid_takes_the_median_of_each_window() {
 }
 
 /// An eyelid run: open 0.5 and closed 0.1, then `wide` in the wide window, with the
-/// settle seconds of each window at values that must not count.
-fn eyelid_signal(wide: f32) -> impl Fn(f64) -> f32 {
-    move |t| match t {
-        t if t < 10.0 => 0.9,
-        t if t < 11.5 => 0.2,
-        t if t < 15.0 => 0.5,
-        t if t < 16.5 => 0.3,
-        t if t < 20.0 => 0.1,
-        t if t < 21.5 => 0.9,
+/// waits and the settle seconds of each window at values that must not count.
+fn eyelid_signal(wide: f32) -> impl Fn(Option<usize>, f64) -> f32 {
+    move |step, t| match (step, t) {
+        (None, _) => 0.9,
+        (Some(0), t) if t < 1.4 => 0.2,
+        (Some(0), _) => 0.5,
+        (Some(1), t) if t < 1.4 => 0.3,
+        (Some(1), _) => 0.1,
+        (_, t) if t < 1.4 => 0.9,
         _ => wide,
     }
 }
@@ -358,7 +408,7 @@ fn eyelid_measures_the_wide_level() {
     // Property: the wide window's median becomes the side's wide level, its settle
     // seconds don't count, and nothing is noted.
     let mut rig = Rig::new();
-    let (step, _) = rig.run_item("eyelid", JobKind::Eyelid, eyelid_signal(0.6));
+    let (step, _) = rig.run_lids(eyelid_signal(0.6));
     let result = done_result(step);
 
     for side in ["left", "right"] {
@@ -393,7 +443,7 @@ fn eyelid_without_a_clear_wide_level_keeps_the_fallback() {
                 .wide = Some(0.7);
         }
 
-        let (step, _) = rig.run_item("eyelid", JobKind::Eyelid, eyelid_signal(wide));
+        let (step, _) = rig.run_lids(eyelid_signal(wide));
         let result = done_result(step);
 
         for side in ["left", "right"] {
@@ -408,49 +458,76 @@ fn eyelid_without_a_clear_wide_level_keeps_the_fallback() {
 }
 
 #[test]
-fn eyelid_reports_its_phases_in_order() {
-    // Property: the job goes countdown, keep open, close eyes, open wide, and each phase
-    // reports how long it has left, while the job reports its whole time.
+fn eyelid_waits_before_each_of_its_phases() {
+    // Property: the job goes keep open, close eyes, open wide, and waits before each with
+    // the phase and the step already named. While it waits the times stand still at the
+    // phase's full length and what is left of the whole job.
     let mut rig = Rig::new();
-    let (_, running) = rig.run_item("eyelid", JobKind::Eyelid, |_| 0.2);
+    let (_, statuses) = rig.run_lids(|_, _| 0.2);
 
-    let statuses: Vec<_> = running
-        .iter()
-        .map(|step| match step {
-            JobStep::Running(status) => status.clone(),
-            other => panic!("{other:?}"),
-        })
-        .collect();
-
-    let mut phases: Vec<JobPhase> = Vec::new();
+    let mut seen: Vec<(JobPhase, bool)> = Vec::new();
     for status in &statuses {
-        if phases.last() != Some(&status.phase) {
-            phases.push(status.phase);
+        if seen.last() != Some(&(status.phase, status.waiting)) {
+            seen.push((status.phase, status.waiting));
         }
     }
+    let phases = [JobPhase::KeepOpen, JobPhase::CloseEyes, JobPhase::OpenWide];
     assert_eq!(
-        phases,
-        [
-            JobPhase::Countdown,
-            JobPhase::KeepOpen,
-            JobPhase::CloseEyes,
-            JobPhase::OpenWide
-        ]
+        seen,
+        phases.map(|phase| [(phase, true), (phase, false)]).concat()
     );
 
-    // The first step of each phase shows that phase's full length.
-    let first_of = |phase| {
-        statuses
-            .iter()
-            .find(|status| status.phase == phase)
-            .expect("phase")
-    };
-    assert_eq!(first_of(JobPhase::Countdown).phase_remaining_ms, 10000);
-    assert_eq!(first_of(JobPhase::KeepOpen).phase_remaining_ms, 5000);
-    assert_eq!(first_of(JobPhase::CloseEyes).phase_remaining_ms, 5000);
-    assert_eq!(first_of(JobPhase::OpenWide).phase_remaining_ms, 5000);
-    assert_eq!(statuses[0].remaining_ms, 25000);
+    for (index, phase) in phases.into_iter().enumerate() {
+        let mut of_phase = statuses.iter().filter(|status| status.phase == phase);
+
+        for status in of_phase.clone().filter(|status| status.waiting) {
+            assert_eq!(status.phase_remaining_ms, 5000);
+            assert_eq!(status.remaining_ms, 15000 - 5000 * index as u32);
+        }
+
+        let running = of_phase.rfind(|status| !status.waiting);
+        let running = running.expect("the phase runs");
+        assert!(running.phase_remaining_ms < 50, "{running:?}");
+
+        let stage = running.stage.expect("a step");
+        assert_eq!((stage.index, stage.count), (index as u32, 3));
+    }
     assert!(statuses.iter().all(|status| status.kind == JobKind::Eyelid));
+}
+
+#[test]
+fn a_waiting_job_goes_on_only_when_confirmed() {
+    // Property: however long the user reads, the job stays at its step. A confirmation
+    // right after the instructions appear, or while a step runs, changes nothing.
+    let rig = Rig::new();
+    let item = rig.layout.item("eyelid").expect("eyelid");
+    let global = &rig.calibration.global;
+    let mut job =
+        Job::start(JobKind::Eyelid, item, &ItemCalib::default(), global, 10.0).expect("start");
+    let waiting = StepAt {
+        index: 0,
+        started: None,
+    };
+    let outputs = calib::Outputs::from_entries(Vec::new());
+
+    assert!(matches!(
+        job.advance(500.0, &outputs),
+        JobStep::Running(JobStatus { waiting: true, .. })
+    ));
+    assert_eq!(job.step(), Some(waiting));
+
+    assert!(!job.confirm(10.0 + MIN_READ_SEC / 2.0));
+    assert_eq!(job.step(), Some(waiting));
+
+    assert!(job.confirm(501.0));
+    assert!(!job.confirm(502.0));
+    assert_eq!(
+        job.step(),
+        Some(StepAt {
+            index: 0,
+            started: Some(501.0)
+        })
+    );
 }
 
 #[test]
@@ -460,9 +537,7 @@ fn eyelid_fails_when_the_lid_does_not_drop() {
     // of open (the eye didn't really close in the window).
     for (open, closed) in [(0.3_f32, 0.29_f32), (0.1, 0.3), (0.5, 0.35)] {
         let mut rig = Rig::new();
-        let (step, _) = rig.run_item("eyelid", JobKind::Eyelid, |t| {
-            if t < 15.0 { open } else { closed }
-        });
+        let (step, _) = rig.run_lids(|step, _| if step == Some(1) { closed } else { open });
         let message = failure(step);
 
         assert!(message.contains("didn't seem to close"), "{message}");
@@ -474,8 +549,9 @@ fn eyelid_needs_samples_in_both_windows() {
     // Property: a closed window with no values fails with "not enough samples"
     // and changes nothing.
     let mut rig = Rig::new();
-    let (step, _) = rig.run_item("eyelid", JobKind::Eyelid, |t| {
-        if t < 16.5 { 0.3 } else { f32::NAN }
+    let (step, _) = rig.run_lids(|step, _| match step {
+        Some(0) | None => 0.3,
+        _ => f32::NAN,
     });
 
     assert!(failure(step).contains("not enough samples"));
@@ -502,13 +578,7 @@ fn eyelid_side_without_samples_keeps_its_calibration() {
     let left_only = BTreeSet::from([AxisKey::new("eyelid", "left", "openness")]);
     rig.engine.set_active(Some(&left_only));
 
-    let (step, _) = rig.run_item(
-        "eyelid",
-        JobKind::Eyelid,
-        |t| {
-            if t < 15.0 { 0.3 } else { 0.1 }
-        },
-    );
+    let (step, _) = rig.run_lids(|step, _| if step == Some(1) { 0.1 } else { 0.3 });
     let calib = done(step);
 
     let left = &calib.sides["left"].axes["openness"];

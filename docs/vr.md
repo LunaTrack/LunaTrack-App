@@ -89,7 +89,7 @@ angle.
     change;
   - an image is uploaded only when its pixels differ from what its overlay holds;
   - `Vr::uploads_left` counts down, and the VR thread connects again when fewer than 100
-    are left and nothing shows, or fewer than 40 before a set-up (the largest needs 32).
+    are left and nothing shows, or fewer than 43 before a set-up (the most one can need).
     A refused upload sets the count to 0.
 
   `cargo test -p vr -- --ignored`, with SteamVR running, checks the number.
@@ -97,7 +97,15 @@ angle.
   an image with a wider rim. Each rim width in whole pixels has an overlay of its own
   (about ten for 7° down to 1.5°), uploaded once by `preload_ring` before the first
   closing, and the ring shows the one it needs and hides the last.
-- **Images** (guidance text the frontend renders, later) go behind rings and dots.
+- **Text** is drawn by the frontend, which has the messages, the user's language and the
+  fonts (`src/lib/calibration/vr-text.ts`). Each line is a picture of its own, 28 px per
+  degree, sent with the command that shows it as a base64 mask: one opacity byte per
+  pixel, its size, and its width in degrees. `src-tauri/src/vr_text.rs` checks it (at most
+  2048 by 256 px and 90°) and colors it. Lines are separate because SteamVR also limits
+  the size of an upload, without saying where. Images go behind rings and dots.
+- **Trigger:** `Vr::trigger_pressed` reads the trigger of every controller with
+  `GetControllerState`, the old input call that needs no action manifest. An overlay app
+  can't keep a pull to itself, so the game under it sees it too.
 - **Per eye:** each eye sits a few centimeters off the head origin. `Vr::eye_angles`
   gives the angle each eye sees a dot under, from the eye-to-head transforms SteamVR
   reports at connect. At 2 m and a 64 mm eye distance, that is about 0.9° inward.
@@ -134,12 +142,23 @@ it fades with its length.
 
 ## Calibration in the headset
 
-The gaze's calibration runs in the headset (`docs/calibration.md` 5.3). Each run starts
-a calibration job and a show on the VR thread at the same moment of the calibration
-service's clock: the service turns the job's start time into an `Instant`, and the
-thread draws `frame(now − start)`, so the capture windows the job collects in and the
+The gaze's calibration runs in the headset (`docs/calibration.md` 5.3), and the eyelids'
+does while SteamVR is connected. The job and its show on the VR thread run on the
+calibration service's clock: the service turns the job's start time into an `Instant`, and
+the thread draws `frame(now − start)`, so the capture windows the job collects in and the
 ring that closes in the headset line up. A finished show stays 0.3 s, then everything
 is hidden; Cancel takes it down at once.
+
+The two Auto calibrates are **guided**: they go step by step, and no step begins by
+itself. Before each one the backdrop shows a card without a dot: the step's title (3°
+letters, `--star`), what to do (2°, `--moon`) and a filled `--star` button that says to
+pull the trigger. The step begins when the user pulls the trigger of any controller, or
+presses Start, Enter or Space in the app. The job is what waits (`Job::confirm`), and the
+VR thread asks it every frame where it is (`Guide`, `VrService::guide`), so the two show
+the same step whoever confirmed it. A card stays at least 0.5 s, and a trigger that was
+already pulled when it appeared doesn't count. If SteamVR goes away or something else
+takes the headset, the job fails and says so. The recenters start at once and have no
+card: they are short, and used in the middle of a game.
 
 - **Fast recenter** (the gaze's Fast recenter button while SteamVR is connected): over
   the scene, with no backdrop. A dot straight ahead with a 40° ring that closes onto it
@@ -150,14 +169,7 @@ is hidden; Cancel takes it down at once.
   with the calibration's timing: straight ahead, then the four half-way corners (±12.5°,
   ±9°), about 12 s. Each dot is read as a calibration dot is, and only the center moves
   (`preciseRecenter` in `docs/calibration.md`).
-- **Auto calibrate**: one `Show::Chain` on the backdrop, after a 10 s lead-in. During
-  the lead-in the backdrop shows, without a dot, the title `AUTO CALIBRATION` in
-  `--star`, three lines of what to do in `--moon` (keep the head still, follow the dot
-  with the eyes only, blink while it moves) and the seconds left, large, counting down
-  10 to 1. Every text overlay and number is uploaded when the show is set up and only
-  shown or hidden after that (`Vr::load_image`, `Vr::place_image`), so the count
-  changes on time; the text goes when the first recenter begins. The fast and precise
-  recenters have no intro.
+- **Auto calibrate**: four guided steps on the backdrop.
   - recenter (2 s, the same large ring), on each eye's angle as above;
   - look-around: `Sweep`, one dot that spirals out from the middle over the first 20%
     of the time (at most 4 s), circles at the gaze full scale on both axes (a turn per
@@ -167,31 +179,34 @@ is hidden; Cancel takes it down at once.
   - the 17 dots from the middle, each captured in its Capture phase. Each eye's target
     is its own angle to the dot at 2 m, from the eye positions SteamVR reports (read
     again on IPD changes and every second);
-  - the check: five dots from the last of the 17 with the same choreography, at random places
+  - the check: five dots from the middle with the same choreography, at random places
     within ±22° by ±16° and at least 8° apart (a new draw each run), each eye's target
     worked out as for the 17 dots.
 
-A chain readies the ring overlays for the largest ring of its parts. Between two parts
-the earlier one holds its last dot.
-
 - **Eyelid calibration** (the eyelids' Auto calibrate while SteamVR is connected): the
-  eyelid job (`docs/calibration.md` 5.3) with its 10 s countdown as the intro, on the
-  backdrop: the title `EYELID CALIBRATION` and four lines (look at the dot with relaxed
-  eyes; first beep: close your eyes; second beep: open them wide; last beep: done).
-  Then one dot straight ahead, its ring closed, held through the three 5 s steps, with
-  a caption at −6° under it in `--moon` (`KEEP YOUR EYES OPEN`, `CLOSE YOUR EYES`,
-  `OPEN THEM WIDE`). The dot keeps the gaze ahead while the open level is taken
-  (looking down at a monitor lowers the lid). Captions are uploaded with the show and
-  switched by show time (`Caption`, `VrService::play`). The app's beeps still mark
-  the steps.
+  eyelid job's three guided steps of 5 s, eyes open, closed and wide, on the backdrop.
+  Each shows one dot straight ahead, its ring closed, with the card's title at −6° under
+  it, at 0.7 of its size. The dot keeps the gaze ahead while the open level is taken
+  (looking down at a monitor lowers the lid). The app beeps when a step begins and when
+  it ends, since closed eyes can't see either.
+
+A guided show uploads all its texts when it is set up and only shows or hides them after
+that (`Vr::load_image`, `Vr::place_image`), so a card changes on time. It readies the ring
+overlays for the largest ring of its steps.
+
+**Text fades.** Every text fades in over 300 ms and out over 200 ms (`Texts` in
+`vr_text.rs`), and what replaces a text comes in once that has gone. Together that is the
+0.5 s in which a card can't be confirmed yet, so nobody starts a step from a card that
+isn't there to read. A finished step's dot and ring fade out with the texts, while a
+starting step's dot appears at once, since its time runs from there. Only the overlay's
+alpha changes, which uploads nothing. A caption has an overlay of its own, because the
+card's title is still fading elsewhere when the caption comes in.
 
 When the sequence succeeds the page asks for the check's result (`show_vr_check`): for
 6 s, on the backdrop, a `--ink-dim` ring on each check dot, each eye's dots where its
-gaze landed (left `--star`, right `--moon`, 1.2°), and a line above at 24° with each
-eye's median miss, `L 1.2°   R 0.9°`, in the eyes' colors. The line is drawn with a
-built-in 5×7 pixel font (`vr::image::text`: digits, capital letters, which small
-letters are drawn as, and `.`, `,`, `:`, `!`, `-`, `°`). The page
-can show it again with **Show the check in VR**.
+gaze landed (left `--star`, right `--moon`, 1.2°), and a line per eye above, around 24°,
+with that eye's median miss in its color and the app's language (`Left eye: 1.2° off`).
+The page can show it again with **Show the check in VR**.
 
 ## Preview
 

@@ -29,6 +29,15 @@ pub const EVENT_IPD_CHANGED: u32 = 105;
 /// `k_unTrackedDeviceIndex_Hmd`.
 pub const HMD: u32 = 0;
 
+/// `k_unMaxTrackedDeviceCount`.
+pub const MAX_DEVICES: u32 = 64;
+
+/// `TrackedDeviceClass_Controller`.
+pub const CLASS_CONTROLLER: i32 = 2;
+
+/// `ButtonMaskFromId(k_EButton_SteamVR_Trigger)`.
+pub const TRIGGER_MASK: u64 = 1 << 33;
+
 /// The SDK version this code was written against, reported to the runtime the
 /// way `VR_Init` in `openvr.h` does.
 pub const SDK_VERSION: [u32; 3] = [2, 15, 6];
@@ -58,6 +67,19 @@ pub struct Event {
 
 // PollNextEvent takes the size and rejects the call when it is wrong.
 const _: () = assert!(size_of::<Event>() == 64);
+
+/// `VRControllerState_t` as Windows lays it out, with the default packing.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ControllerState {
+    pub packet_num: u32,
+    pub buttons_pressed: u64,
+    pub buttons_touched: u64,
+    pub axes: [[f32; 2]; 5],
+}
+
+// GetControllerState takes the size, as PollNextEvent does.
+const _: () = assert!(size_of::<ControllerState>() == 64);
 
 type InitFn = unsafe extern "C" fn(*mut i32, i32, *const c_char) -> u32;
 type ShutdownFn = unsafe extern "C" fn();
@@ -173,11 +195,19 @@ pub struct System {
     /// 5: `HmdMatrix34_t GetEyeToHeadTransform(EVREye)`.
     pub eye_to_head: unsafe extern "system" fn(i32) -> Matrix34,
 
+    /// 20: `ETrackedDeviceClass GetTrackedDeviceClass(TrackedDeviceIndex_t)`.
+    pub device_class: unsafe extern "system" fn(u32) -> i32,
+
     /// 21: `bool IsTrackedDeviceConnected(TrackedDeviceIndex_t)`.
     pub is_connected: unsafe extern "system" fn(u32) -> bool,
 
     /// 30: `bool PollNextEvent(VREvent_t*, uint32_t size)`.
     pub poll_next_event: unsafe extern "system" fn(*mut Event, u32) -> bool,
+
+    /// 37: `bool GetControllerState(TrackedDeviceIndex_t, VRControllerState_t*,
+    /// uint32_t size)`. Deprecated for `IVRInput`, which needs an action manifest and a
+    /// binding file per kind of controller; for one button this does without them.
+    pub controller_state: unsafe extern "system" fn(u32, *mut ControllerState, u32) -> bool,
 
     /// 47: `void AcknowledgeQuit_Exiting()`.
     pub acknowledge_quit: unsafe extern "system" fn(),
@@ -197,8 +227,10 @@ impl System {
         unsafe {
             Ok(Self {
                 eye_to_head: entry(table, 5)?,
+                device_class: entry(table, 20)?,
                 is_connected: entry(table, 21)?,
                 poll_next_event: entry(table, 30)?,
+                controller_state: entry(table, 37)?,
                 acknowledge_quit: entry(table, 47)?,
                 set_sdk_version: entry(table, 50)?,
             })
