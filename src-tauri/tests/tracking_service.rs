@@ -1137,3 +1137,67 @@ fn recordings_need_a_camera_and_a_folder() {
             .is_err()
     );
 }
+
+/// The type tags of the next request to the Babble module, or `None` when none comes in
+/// time. The request repeats every second.
+fn next_module_request(socket: &UdpSocket) -> Option<Vec<u8>> {
+    let deadline = Instant::now() + Duration::from_millis(1500);
+    let mut buffer = [0; 512];
+
+    while Instant::now() < deadline {
+        let Ok(len) = socket.recv(&mut buffer) else {
+            continue;
+        };
+
+        if let Some(tags) = buffer[..len].strip_prefix(b"/vrcft/initialize\0\0\0") {
+            return Some(tags.to_vec());
+        }
+    }
+
+    None
+}
+
+// Property: the Babble module is asked only for what a model is chosen for, paused or not, also after a restart, and no
+// longer once the model is gone.
+#[test]
+fn the_module_is_asked_for_what_has_a_model() {
+    let folders = Folders::new();
+    let calibration = calibration_at(&folders);
+    let service = started(&folders);
+
+    let socket = UdpSocket::bind("127.0.0.1:0").expect("bind the receiver");
+    socket
+        .set_read_timeout(Some(Duration::from_millis(50)))
+        .expect("a read timeout");
+    let port = socket.local_addr().expect("address").port();
+
+    service
+        .set_output(OutputSettings {
+            enabled: true,
+            port,
+            ..OutputSettings::default()
+        })
+        .expect("output on");
+    assert_eq!(next_module_request(&socket), None);
+
+    let imported = service
+        .import(&fixture("face.onnx"), ModelKind::BabbleFace, &calibration)
+        .expect("import");
+    let id = first_model_id(&serde_json::to_value(imported).expect("JSON"));
+    service.set_paused(true);
+    assert_eq!(next_module_request(&socket).as_deref(), Some(&b",FT\0"[..]));
+    service.shutdown();
+
+    let service = started(&folders);
+    assert_eq!(next_module_request(&socket).as_deref(), Some(&b",FT\0"[..]));
+
+    service.remove(&id).expect("remove");
+
+    // One that was already on its way may still arrive.
+    std::thread::sleep(Duration::from_millis(100));
+    let mut buffer = [0; 512];
+    while socket.recv(&mut buffer).is_ok() {}
+    assert_eq!(next_module_request(&socket), None);
+
+    service.shutdown();
+}

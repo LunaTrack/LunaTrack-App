@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use byteorder::{BigEndian, ByteOrder};
 use calib::{AxisKey, AxisOutput, Outputs};
 use tracking::axes::{AXES, OscOutput};
-use tracking::osc::{MAX_SEND_HZ, OscSender, OutputSettings};
+use tracking::osc::{Claims, MAX_SEND_HZ, OscSender, OutputSettings};
 
 /// One decoded message: its address and its float.
 type Message = (String, f32);
@@ -571,4 +571,95 @@ fn sending_goes_false_after_a_second_without_values() {
         !sender.status().sending,
         "still sending a second after the last value"
     );
+}
+
+/// Reads the module request: the eyes, then the face. Returns `None` for anything else.
+fn decode_request(datagram: &[u8]) -> Option<Claims> {
+    let tags = datagram.strip_prefix(b"/vrcft/initialize\0\0\0")?;
+    let on = |tag: u8| tag == b'T';
+
+    (tags.len() == 4).then(|| Claims {
+        eyes: on(tags[1]),
+        face: on(tags[2]),
+    })
+}
+
+/// Every module request that arrives within `span`.
+fn requests(receiver: &Receiver, span: Duration) -> Vec<Claims> {
+    let deadline = Instant::now() + span;
+    let mut seen = Vec::new();
+
+    while Instant::now() < deadline {
+        let mut buffer = [0; 512];
+
+        if let Ok(len) = receiver.socket.recv(&mut buffer) {
+            seen.extend(decode_request(&buffer[..len]));
+        }
+    }
+
+    seen
+}
+
+// Property: the module is asked about once a second without any values, a change of the claims is followed, and nothing
+// is asked while nothing is claimed or output is off. A request is not reported as sending.
+#[test]
+fn the_module_is_asked_while_output_is_on() {
+    const EYES: Claims = Claims {
+        eyes: true,
+        face: false,
+    };
+    const BOTH: Claims = Claims {
+        eyes: true,
+        face: true,
+    };
+
+    let receiver = Receiver::new();
+    let sender = Running::new();
+    sender.configure(settings_for(receiver.port()));
+    assert_eq!(requests(&receiver, Duration::from_millis(200)), []);
+
+    sender.set_claims(EYES);
+    let repeated = requests(&receiver, Duration::from_millis(2500));
+    assert!(
+        (2..=4).contains(&repeated.len()) && repeated.iter().all(|claims| *claims == EYES),
+        "2.5 seconds gave {repeated:?}"
+    );
+    assert!(!sender.status().sending, "a request counted as sending");
+
+    sender.set_claims(BOTH);
+    let changed = requests(&receiver, Duration::from_millis(1300));
+    assert_eq!(changed.last(), Some(&BOTH));
+
+    sender.configure(OutputSettings {
+        enabled: false,
+        ..settings_for(receiver.port())
+    });
+    requests(&receiver, Duration::from_millis(100));
+    assert_eq!(requests(&receiver, Duration::from_millis(1300)), []);
+}
+
+// Property: a receiver with a prefix is not the Babble module, so it is not asked, and its values still arrive.
+#[test]
+fn a_receiver_with_a_prefix_is_not_asked() {
+    let receiver = Receiver::new();
+    let sender = Running::new();
+    sender.set_claims(Claims {
+        eyes: true,
+        face: true,
+    });
+    sender.configure(OutputSettings {
+        prefix: "/tracking".to_owned(),
+        ..settings_for(receiver.port())
+    });
+
+    assert_eq!(requests(&receiver, Duration::from_millis(1300)), []);
+
+    let seen = publish_for(
+        &sender,
+        &receiver,
+        &all_rows(0.1, true),
+        Duration::from_secs(3),
+        |m| has(m, "/tracking/LeftEyeX"),
+    );
+    assert!(has(&seen, "/tracking/LeftEyeX"));
 }

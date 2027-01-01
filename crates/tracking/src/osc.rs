@@ -34,6 +34,14 @@ const RATE_WINDOW: Duration = Duration::from_secs(2);
 /// How long after the last sent round `sending` stays true.
 const SENDING_WINDOW: Duration = Duration::from_secs(1);
 
+/// Asks the Babble module to take over the eyes, the face or both: two booleans, in
+/// that order. Module 4.0.0 and older ignore it and go by their settings file.
+const REQUEST_ADDRESS: &str = "/vrcft/initialize";
+
+/// How often the request goes out. The module waits 10 seconds for one when it
+/// starts, and it can start at any time.
+const REQUEST_PERIOD: Duration = Duration::from_secs(1);
+
 /// Characters a prefix can't contain, besides spaces. They are special in OSC address patterns.
 const PREFIX_FORBIDDEN: &str = "#*,?[]{}";
 
@@ -68,6 +76,15 @@ pub fn encode_float(address: &str, value: f32, out: &mut Vec<u8>) {
     let mut bytes = [0_u8; 4];
     BigEndian::write_f32(&mut bytes, value);
     out.extend_from_slice(&bytes);
+}
+
+/// Appends the request for `claims`. OSC booleans are type tags alone, so the message
+/// has no data after its tags.
+fn encode_request(claims: Claims, out: &mut Vec<u8>) {
+    let tag = |on: bool| if on { b'T' } else { b'F' };
+
+    push_padded(out, REQUEST_ADDRESS.as_bytes());
+    push_padded(out, &[b',', tag(claims.eyes), tag(claims.face)]);
 }
 
 /// Appends `text` followed by NUL bytes, to a multiple of four. OSC always has at
@@ -150,6 +167,14 @@ impl OutputSettings {
     }
 }
 
+/// What the Babble module should take over in VRCFaceTracking. What it doesn't claim
+/// stays free for another module, such as the eyes of a headset with its own trackers.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Claims {
+    pub eyes: bool,
+    pub face: bool,
+}
+
 /// What the output is doing, for the Tracking page.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -173,7 +198,11 @@ struct Latest {
     /// Bumped by each publish, so the thread knows there are new values.
     seq: u64,
 
-    /// Bumped by each configure, so the thread knows to adopt the settings.
+    /// What to ask the module for. Nothing is asked while both are off.
+    claims: Claims,
+
+    /// Bumped by each configure and each change of the claims, so the thread knows to
+    /// look at them.
     config_seq: u64,
 
     /// Set by `stop`.
@@ -228,6 +257,7 @@ impl OscSender {
                 latest: Mutex::new(Latest {
                     values: vec![None; AXES.len()],
                     seq: 0,
+                    claims: Claims::default(),
                     config_seq: 0,
                     stop: false,
                 }),
@@ -271,6 +301,22 @@ impl OscSender {
         *lock(&self.shared.settings) = settings;
 
         let mut latest = lock(&self.shared.latest);
+        latest.config_seq = latest.config_seq.wrapping_add(1);
+        drop(latest);
+
+        self.shared.wake.notify_all();
+    }
+
+    /// Sets what the Babble module is asked to take over. The request repeats for as long
+    /// as output is on, also while no values go out, so the module gets it whenever it
+    /// starts.
+    pub fn set_claims(&self, claims: Claims) {
+        let mut latest = lock(&self.shared.latest);
+        if latest.claims == claims {
+            return;
+        }
+
+        latest.claims = claims;
         latest.config_seq = latest.config_seq.wrapping_add(1);
         drop(latest);
 
@@ -391,6 +437,16 @@ impl Link {
             Err(error) => self.failure = Some(error),
         }
     }
+
+    /// Asks the module to take over `claims`. It doesn't count as sending, since no
+    /// values go out with it.
+    fn request(&mut self, claims: Claims) {
+        self.datagram.clear();
+        encode_request(claims, &mut self.datagram);
+
+        // A failure shows with the values, which go the same way.
+        let _ = self.socket.send_to(&self.datagram, self.target);
+    }
 }
 
 /// Resolves the host and binds a socket of the same family. Runs on the output
@@ -438,20 +494,23 @@ struct Thread {
     seq_seen: u64,
     last_round: Option<Instant>,
 
+    /// When the module was last asked, for the repeat.
+    last_request: Option<Instant>,
+
     /// The newest values, copied out of the lock for each round.
     values: Vec<Option<f32>>,
 }
 
 /// The thread's loop. It sleeps unless it has a configuration to adopt, a link to
-/// make, a round to send, or a stop to see.
+/// make, a request or a round to send, or a stop to see.
 fn run(shared: &SenderShared) {
     let mut thread = Thread::default();
 
     loop {
-        let (stop, config, seq) = {
+        let (stop, config, seq, claims) = {
             let latest = lock(&shared.latest);
 
-            (latest.stop, latest.config_seq, latest.seq)
+            (latest.stop, latest.config_seq, latest.seq, latest.claims)
         };
         if stop {
             break;
@@ -488,15 +547,23 @@ fn run(shared: &SenderShared) {
             continue;
         }
 
+        // The module is asked also while no values come, since it decides at its start.
+        let now = Instant::now();
+        let request_wait = thread.request_wait(claims, now);
+        if request_wait.is_some_and(|wait| wait.is_zero()) {
+            thread.request(claims, now);
+
+            continue;
+        }
+
         if seq == thread.seq_seen {
-            pause(shared, config, Some(seq), None);
+            pause(shared, config, Some(seq), request_wait);
 
             continue;
         }
 
         // Rounds are spaced, so new values wait for the rate limit rather than
         // going out in a burst.
-        let now = Instant::now();
         let wait = thread.last_round.map_or(Duration::ZERO, |last| {
             round_period().saturating_sub(now.saturating_duration_since(last))
         });
@@ -521,6 +588,7 @@ impl Thread {
         self.applied = settings;
         self.link = None;
         self.failed_at = None;
+        self.last_request = None;
 
         if self.applied.enabled {
             self.connect(shared);
@@ -544,6 +612,32 @@ impl Thread {
 
                 lock(&shared.report).error = Some(message);
             }
+        }
+    }
+
+    /// How long until the module is asked again, or `None` when there is nobody to ask:
+    /// nothing is claimed, or the target can't be the module. It takes requests only
+    /// from its own PC, and it knows no prefix.
+    fn request_wait(&self, claims: Claims, now: Instant) -> Option<Duration> {
+        let link = self.link.as_ref()?;
+
+        let wanted = claims != Claims::default();
+        let module = link.target.ip().is_loopback() && self.applied.prefix.is_empty();
+        if !wanted || !module {
+            return None;
+        }
+
+        Some(self.last_request.map_or(Duration::ZERO, |last| {
+            REQUEST_PERIOD.saturating_sub(now.saturating_duration_since(last))
+        }))
+    }
+
+    /// Asks the module to take over `claims`.
+    fn request(&mut self, claims: Claims, now: Instant) {
+        self.last_request = Some(now);
+
+        if let Some(link) = self.link.as_mut() {
+            link.request(claims);
         }
     }
 
@@ -646,6 +740,24 @@ mod tests {
             assert_eq!(&out[..address.len()], address.as_bytes());
             assert!(out[address.len()..padded].iter().all(|&byte| byte == 0));
             assert_eq!(&out[padded..padded + 4], b",f\0\0", "tag after {address}");
+        }
+    }
+
+    // Property: the request is the address, then one type tag per boolean with the eyes first, and no data.
+    #[test]
+    fn encodes_the_request() {
+        let cases: [(bool, bool, &[u8; 4]); 3] = [
+            (true, true, b",TT\0"),
+            (true, false, b",TF\0"),
+            (false, true, b",FT\0"),
+        ];
+
+        for (eyes, face, tags) in cases {
+            let mut out = Vec::new();
+            encode_request(Claims { eyes, face }, &mut out);
+
+            assert_eq!(&out[..20], b"/vrcft/initialize\0\0\0");
+            assert_eq!(&out[20..], tags);
         }
     }
 

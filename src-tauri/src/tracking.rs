@@ -18,7 +18,7 @@ use serde::Serialize;
 use tauri::ipc::Channel;
 use tracking::adapter::{self, Availability, ModelKind, TrackingSlot};
 use tracking::frames::CameraRole;
-use tracking::osc::{OscSender, OutputSettings, OutputStatus};
+use tracking::osc::{Claims, OscSender, OutputSettings, OutputStatus};
 use tracking::player::{ReplaySink, ReplayStatus};
 use tracking::preprocess::Crop;
 use tracking::recorder::RecorderStatus;
@@ -329,6 +329,7 @@ impl TrackingService {
         self.shared
             .output
             .configure(store.settings().output.clone());
+        self.shared.output.set_claims(claims_of(&store));
         *lock(&self.shared.store) = Some(store);
 
         // Reading and opening the models can take seconds, so setup doesn't wait for them.
@@ -554,6 +555,7 @@ impl TrackingService {
             .is_some_and(|selected| selected.id == entry.id)
         {
             apply_slot(&self.shared.tracker, store, kind.slot());
+            self.shared.output.set_claims(claims_of(store));
             self.switch(store, kind.slot(), calibration)?;
         }
 
@@ -609,6 +611,7 @@ impl TrackingService {
             .map_err(|error| error.to_string())?;
 
         apply_slot(&self.shared.tracker, store, TrackingSlot::Eye);
+        self.shared.output.set_claims(claims_of(store));
         self.switch(store, TrackingSlot::Eye, calibration)?;
 
         Ok(self.view_of(Some(&*store)))
@@ -632,6 +635,7 @@ impl TrackingService {
 
         if let Some(slot) = used_in {
             apply_slot(&self.shared.tracker, store, slot);
+            self.shared.output.set_claims(claims_of(store));
         }
 
         Ok(self.view_of(Some(&*store)))
@@ -653,6 +657,7 @@ impl TrackingService {
 
         if store.slot_settings(slot).model_id != before {
             apply_slot(&self.shared.tracker, store, slot);
+            self.shared.output.set_claims(claims_of(store));
             self.switch(store, slot, calibration)?;
         }
 
@@ -974,6 +979,17 @@ fn apply_slot(tracker: &Tracker, store: &ModelStore, slot: TrackingSlot) {
         }
         Some(Err(error)) => tracker.report_failure(slot, entry.kind, error.to_string()),
         None => tracker.unload(slot),
+    }
+}
+
+/// What the Babble module should take over: what a model is chosen for, whether or not it
+/// runs now. Changing the claims restarts the module, so a pause or a reload must not.
+fn claims_of(store: &ModelStore) -> Claims {
+    let chosen = |slot| store.slot_settings(slot).model_id.is_some();
+
+    Claims {
+        eyes: chosen(TrackingSlot::Eye),
+        face: chosen(TrackingSlot::Face),
     }
 }
 
