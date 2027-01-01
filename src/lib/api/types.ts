@@ -930,6 +930,12 @@ export interface OutputStatus {
     error: string | null
 }
 
+/** VRCFaceTracking's Babble module, as its settings file describes it. */
+export interface VrcftModule {
+    /** Whether it takes eye data, or null without a settings file that can be read. */
+    eyes: boolean | null
+}
+
 /** Timing of one stage, in milliseconds. */
 export interface StageStats {
     meanMs: number

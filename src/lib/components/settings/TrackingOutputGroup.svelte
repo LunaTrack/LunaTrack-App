@@ -8,6 +8,7 @@
     import { tracking } from '$lib/state/tracking.svelte'
     import { tourTarget } from '$lib/tutorial/targets'
     import { NumberStepper, Switch, TextInput } from '$lib/ui'
+    import ModuleEyesRow from './ModuleEyesRow.svelte'
     import SettingBlock from './SettingBlock.svelte'
     import SettingGroup from './SettingGroup.svelte'
     import SettingRow from './SettingRow.svelte'
@@ -88,6 +89,9 @@
                 />
             {/snippet}
         </SettingRow>
+
+        <!-- Without an eye model nothing goes to the eyes, and another module may be tracking them -->
+        <ModuleEyesRow needed={output.enabled && tracking.state.eye.modelId !== null} />
 
         <SettingRow label={m.track_output_host()} hint={m.track_output_host_hint()}>
             {#snippet children({ labelId })}

@@ -46,7 +46,8 @@ import type {
     VrGuideText,
     VrStatus,
     VrTest,
-    VrText
+    VrText,
+    VrcftModule
 } from './types'
 
 /**
@@ -449,3 +450,9 @@ export const setTrackingPaused = (paused: boolean) => call<TrackingState>('set_t
 
 /** Set where the tracking values are sent. Rejects with a message for a bad host, port or prefix. */
 export const setOutputSettings = (output: OutputSettings) => call<TrackingState>('set_output_settings', { output })
+
+/** Read whether VRCFaceTracking's Babble module takes eye data. */
+export const getVrcftModule = () => call<VrcftModule>('get_vrcft_module')
+
+/** Turn eye data on in the Babble module's settings. VRCFaceTracking notices when it starts the next time. */
+export const enableVrcftEyes = () => call<VrcftModule>('enable_vrcft_eyes')

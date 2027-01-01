@@ -4,6 +4,7 @@
 //! as a short string.
 
 use std::fmt;
+use std::path::Path;
 
 use crate::update::{FirmwareFile, read_firmware};
 use calib::{
@@ -44,6 +45,7 @@ use crate::tracking::{
 };
 use crate::vr_calibration::{self, VrCalibration};
 use crate::vr_text::{GuideText, Text};
+use crate::vrcft::{self, VrcftModule};
 use tracking::adapter::{ModelKind, TrackingSlot};
 use tracking::osc::OutputSettings;
 use tracking::store::Processor;
@@ -1048,6 +1050,33 @@ pub async fn set_output_settings(
     output: OutputSettings,
 ) -> CommandResult<TrackingStateView> {
     tracking_task(app, move |tracking, _| tracking.set_output(output)).await
+}
+
+/// Runs work on the folder of VRCFaceTracking's modules on a blocking thread, since it
+/// reads and writes files there.
+async fn modules_task<F>(app: AppHandle, work: F) -> CommandResult<VrcftModule>
+where
+    F: FnOnce(&Path) -> Result<VrcftModule, String> + Send + 'static,
+{
+    let data_dir = app.path().data_dir().map_err(|error| error.to_string())?;
+
+    tauri::async_runtime::spawn_blocking(move || work(&vrcft::modules_dir(&data_dir)))
+        .await
+        .map_err(|error| CommandError(error.to_string()))?
+        .map_err(CommandError)
+}
+
+/// Whether VRCFaceTracking's Babble module takes eye data.
+#[tauri::command]
+pub async fn get_vrcft_module(app: AppHandle) -> CommandResult<VrcftModule> {
+    modules_task(app, |modules| Ok(vrcft::read_module(modules))).await
+}
+
+/// Turns eye data on in the settings of the Babble module. VRCFaceTracking notices when
+/// it starts the next time.
+#[tauri::command]
+pub async fn enable_vrcft_eyes(app: AppHandle) -> CommandResult<VrcftModule> {
+    modules_task(app, vrcft::enable_eyes).await
 }
 
 /// Whether SteamVR is there and connected.

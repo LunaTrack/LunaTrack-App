@@ -24,6 +24,7 @@ pub mod update;
 pub mod vr_calibration;
 mod vr_log;
 pub mod vr_text;
+pub mod vrcft;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -360,6 +361,8 @@ pub fn run() {
         commands::set_slot_options,
         commands::set_tracking_paused,
         commands::set_output_settings,
+        commands::get_vrcft_module,
+        commands::enable_vrcft_eyes,
         commands::get_vr_status,
         commands::connect_vr,
         commands::disconnect_vr,
@@ -444,6 +447,8 @@ pub fn run() {
         commands::set_slot_options,
         commands::set_tracking_paused,
         commands::set_output_settings,
+        commands::get_vrcft_module,
+        commands::enable_vrcft_eyes,
         commands::get_vr_status,
         commands::connect_vr,
         commands::disconnect_vr,
