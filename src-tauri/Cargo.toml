@@ -1,6 +1,6 @@
 [package]
 name = "lunatrack"
-version = "0.1.0"
+version = "1.0.0"
 description = "Eye and face tracking for VRChat with the LunaTrack tracker"
 authors = ["LunaTrack contributors"]
 license.workspace = true
