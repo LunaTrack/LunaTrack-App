@@ -6,10 +6,19 @@
 
 LunaTrack is an open eye and face tracker for VRChat that you build yourself and fit to your headset. Three small cameras watch your eyes and the lower half of your face, and your avatar follows them.
 
-This repository is the PC app. It receives the pictures from the tracker over Wi-Fi, runs the tracking models and sends the result to VRCFaceTracking, which passes it on to your avatar. The board, the firmware and the case are in repositories of their own, which are not public yet.
+This repository is the PC app. It receives the pictures from the tracker over Wi-Fi, runs the tracking models and sends the result to VRCFaceTracking, which passes it on to your avatar.
+
+| Repository                                                    | What it is                                                          |
+| ------------------------------------------------------------- | ------------------------------------------------------------------- |
+| **This one**                                                  | PC app: tracking models, calibration, output to VRCFaceTracking     |
+| [LunaTrack-HDL](https://github.com/LunaTrack/LunaTrack-HDL)   | Boards, FPGA logic, AG32 firmware, and the protocol all parts share |
+| [LunaTrack-C5](https://github.com/LunaTrack/LunaTrack-C5)     | Firmware of the ESP32-C5: Wi-Fi, setup page, updates                |
+| [LunaTrack-LEAP](https://github.com/LunaTrack/LunaTrack-LEAP) | The recommended eye model, which the app downloads for you          |
+
+The case is not public yet.
 
 > [!IMPORTANT]
-> LunaTrack is a design, not a finished product. It lights up your eyes with infrared LEDs, and nobody has tested or certified the tracker you built. Read the [safety notice](SAFETY.md) before you wear it.
+> LunaTrack is a design, not a finished product. It lights up your eyes with infrared LEDs, and nobody has tested or certified the tracker you built. Read the [safety notice](SAFETY.md) before you wear it. A board built exactly from the published schematic must not be worn before its LED circuit is changed.
 
 ## What the app does
 
@@ -24,14 +33,22 @@ On the first start it leads you through all of this, from the tracker's Wi-Fi to
 ## What you need
 
 - A PC with 64-bit Windows, on the same network as the tracker
-- A LunaTrack tracker
+- A LunaTrack tracker: [the boards](https://github.com/LunaTrack/LunaTrack-HDL#boards), with [the firmware](https://github.com/LunaTrack/LunaTrack-C5/releases/latest) installed
 - SteamVR, for adjusting the cameras and calibrating with the headset on
 - [VRCFaceTracking](https://docs.vrcft.io/docs/intro/getting-started) with the Babble module: [how to set it up](docs/guide/vrcfacetracking.md)
 - Tracking models, which don't come with the app: [which ones, and where to get them](docs/guide/models.md)
 
+## Install it
+
+1. Download `LunaTrack_<version>_x64-setup.exe` from the [latest release](https://github.com/LunaTrack/LunaTrack-App/releases/latest) and run it.
+2. The installer is not signed, so Windows may say that it protected your PC. If you downloaded the file from that page, press **More info** and then **Run anyway**.
+3. Start LunaTrack and follow its steps.
+
+The app tells you when there is a newer version. To update, run the new installer; your settings stay.
+
 ## Build it
 
-There is no release to download yet, so you build the app yourself. Besides Git, this needs
+You only have to build the app if you want to change it. Besides Git, this needs
 
 - what [Tauri needs on Windows](https://tauri.app/start/prerequisites/): the Microsoft C++ Build Tools and a recent version of Rust (so far, only nightly was used),
 - Node.js 22.12 or newer, and [pnpm](https://pnpm.io/installation), and
