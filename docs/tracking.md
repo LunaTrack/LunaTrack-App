@@ -354,6 +354,18 @@ It's off by default, and the default target is `127.0.0.1:8888`.
 - **Brow:** NEXT's brow is signed around its rest (raised above zero, lowered below), and its
   recenter measures the rest. The module (4.0.0) reads `/…EyeBrow` as a brow lowerer with no input
   for a raised brow, so only the lowered side is sent, as `0..1`; a resting or raised brow sends 0.
+- **What the module takes over:** the Babble module decides at its start whether it provides the
+  eyes, the face or both, and ignores the rest. LunaTrack asks for what a model is chosen for, so
+  an eye tracker of another module stays in use without an eye model here. There are two ways:
+  - **Module 4.0.0 and older** go by `IsEyeSupported` in their `BabbleConfig.json`. While eye data
+    is sent and that is false, **Settings > Tracking** shows a button that turns it on
+    (`src-tauri/src/vrcft.rs`). VRCFaceTracking has to restart to notice.
+  - **Newer modules** take `/vrcft/initialize` with two booleans, eyes then face. It goes out every
+    second while output is on, also without values, because the module waits for it only 10 s after
+    its start. It is sent only to this PC and without a prefix, since the module accepts nothing
+    else. Older modules ignore it. A change restarts the module, so a pause or a reload of a model
+    doesn't count as one. The settings file of such a module may still say false, and the button
+    then shows although the eyes already work.
 - **Missing data:** only active axes are sent. Sending stops when nothing is active and resumes by
   itself. Nothing listening at the target is normal while VRCFaceTracking is closed, so it isn't
   shown as an error.

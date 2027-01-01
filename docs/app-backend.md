@@ -770,6 +770,8 @@ Every command is registered in `lib.rs` through `tauri::generate_handler!`. The 
 | `stop_recording` | none | `RecordingStateView` | Ends the recording once its file is written out. |
 | `start_replay` | `looping: boolean` | `RecordingStateView \| null` | Opens the file dialog on the recordings folder and plays the chosen file to the models and the page in place of the live frames. Null when the dialog was closed. |
 | `stop_replay` | none | `RecordingStateView` | Ends the replay; live frames come back. |
+| `get_vrcft_module` | none | `{ eyes: boolean \| null }` | Whether VRCFaceTracking's Babble module takes eye data, from its `BabbleConfig.json` under `VRCFaceTracking/CustomLibs` in the roaming data folder. Null without a file that can be read. |
+| `enable_vrcft_eyes` | none | `{ eyes: boolean \| null }` | Turns eye data on in that file and keeps its other settings. Rejects when the file isn't there or can't be changed. VRCFaceTracking notices when it starts the next time. See `docs/tracking.md`. |
 | `get_vr_status` | none | `VrStatus` | `{ runtime: 'unsupported' \| 'missing' \| 'installed'; hmdPresent; connected; ipdMm: number \| null; test: 'off' \| 'center' \| 'grid'; preview: boolean; error: string \| null; autoConnect: boolean }`. The thread connects by itself whenever SteamVR runs (`autoConnect`); `disconnect_vr` turns that off until the next `connect_vr`. While disconnected it checks SteamVR again without starting it. See `docs/vr.md`. |
 | `connect_vr` | none | `VrStatus` | Connects as an overlay app, starting SteamVR if it isn't running. A failure lands in `error`, not a rejection. |
 | `disconnect_vr` | none | `VrStatus` | Removes the overlays and lets go of SteamVR. |
