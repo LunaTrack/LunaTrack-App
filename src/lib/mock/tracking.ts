@@ -12,7 +12,8 @@ import type {
     SlotView,
     TrackingSlot,
     TrackingState,
-    TrackingStats
+    TrackingStats,
+    VrcftModule
 } from '../api/types'
 import { kindsOfSlot, slotOfKind } from '../state/tracking'
 
@@ -76,6 +77,9 @@ export function createTrackingHandlers(): Record<string, (args: Args) => unknown
     let counter = 0
     let swap: CalibrationSwap = { count: 0, slot: null, restored: false }
     let output: OutputSettings = { enabled: false, host: '127.0.0.1', port: 8888, prefix: '' }
+
+    // Off at first, as in module 4.0.0, so the button that turns it on can be seen
+    const vrcftModule: VrcftModule = { eyes: false }
 
     // Bumped on every change of a slot, so a load that was overtaken does not mark the slot running
     const loads: Record<TrackingSlot, number> = { eye: 0, face: 0 }
@@ -321,6 +325,12 @@ export function createTrackingHandlers(): Record<string, (args: Args) => unknown
             output = next
 
             return view()
+        },
+        get_vrcft_module: () => ({ ...vrcftModule }),
+        enable_vrcft_eyes: () => {
+            vrcftModule.eyes = true
+
+            return { ...vrcftModule }
         }
     }
 }
